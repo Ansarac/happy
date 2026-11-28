@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.chat.ComposerModes
 import com.slopus.happy.model.SessionMetadata
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRig
 import com.slopus.happy.model.providerIconKind
 import com.slopus.happy.model.settings.ModeOption
@@ -132,6 +133,8 @@ fun ComposerModeChips(
     var open by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     var anchorCenterY by remember { mutableIntStateOf(0) }
     val canOpenModel = modes.canChangeModel && modes.availableModels.isNotEmpty()
+    // A pi session with no catalog of its own has no model to name or pick: no chip, not a greyed one.
+    val showModel = !metadata.isPi() || canOpenModel
     val showEffort = modes.canChangeEffort && modes.availableEffortLevels.isNotEmpty()
     fun toggle(picker: ComposerPicker) {
         haptics.light()
@@ -145,7 +148,7 @@ fun ComposerModeChips(
             horizontalArrangement = Arrangement.spacedBy(ComposerPickerSpec.chipGap),
         ) {
             // The model takes what is left and gives way first; its chip hugs its label at the end.
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            if (showModel) Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 val modelTitle = stringResource(R.string.agent_input_model_title)
                 Box(
                     modifier = Modifier

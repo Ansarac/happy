@@ -2,6 +2,7 @@ package com.slopus.happy.chat
 
 import androidx.compose.runtime.Immutable
 import com.slopus.happy.model.SessionMetadata
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRig
 import com.slopus.happy.model.isRigV1
 import com.slopus.happy.model.qualifyRigModelKey
@@ -63,6 +64,7 @@ object ComposerModeResolver {
         overrides: AgentDefaultOverrides?,
         translate: (Int) -> String,
     ): ComposerModes {
+        if (metadata.isPi()) return resolvePi(metadata!!, mirror, translate)
         val flavor = metadata?.flavor
         val rig = metadata.isRig()
         val defaults = AgentDefaults.resolve(overrides, flavor, metadata?.version)
@@ -104,6 +106,24 @@ object ComposerModeResolver {
             canChangePermission = metadata.rigPermissionSelectionEnabled(),
             canChangeModel = metadata.rigModelSelectionEnabled(),
             canChangeEffort = metadata.rigReasoningSelectionEnabled(),
+        )
+    }
+
+    /**
+     * A pi session offers a picker only for a catalog it publishes, each on
+     * its own, and never an effort: no Claude list, default or override
+     * stands in for what it doesn't say.
+     */
+    private fun resolvePi(metadata: SessionMetadata, mirror: ComposerMirror, translate: (Int) -> String): ComposerModes {
+        val modes = ModeOptions.availablePermissionModes(metadata.flavor, metadata, translate, mirror.permissionMode)
+        val models = ModeOptions.availableModels(metadata.flavor, metadata, translate, mirror.modelMode)
+        return ComposerModes(
+            availableModes = modes,
+            permissionMode = ModeOptions.resolveCurrentOption(modes, listOf(mirror.permissionMode, metadata.currentOperatingModeCode)),
+            availableModels = models,
+            modelMode = ModeOptions.resolveCurrentOption(models, listOf(mirror.modelMode, metadata.currentModelCode)),
+            canChangePermission = modes.isNotEmpty(),
+            canChangeModel = models.isNotEmpty(),
         )
     }
 

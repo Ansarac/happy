@@ -125,4 +125,37 @@ class AgentDefaultsTest {
         assertEquals(1, Versions.compareWithPrerelease("2026.12.1", "2026.9.30"))
         assertEquals(1, Versions.compareWithPrerelease("2027.1.1", "2026.12.9"))
     }
+
+
+    /** A pi session is not a Claude one: no Claude default, override, version gate or retirement. */
+    @Test
+    fun piBorrowsNothingFromClaude() {
+        val claudeOverrides = overrides(
+            AgentKey.Claude to AgentDefaultOverride(permissionMode = "auto", modelMode = "claude-haiku-5-5", effortLevel = "max"),
+        )
+        for (version in listOf(null, "0.1.0", "0.10.0", "1.2.0", "not-a-version")) {
+            assertEquals(AgentDefaultConfig("default", "default", null), AgentDefaults.codeDefaults("pi", version))
+            assertEquals(AgentDefaultConfig("default", "default", null), AgentDefaults.resolve(claudeOverrides, "pi", version))
+        }
+        assertEquals(AgentDefaultOverride(), AgentDefaults.override(claudeOverrides, "pi"))
+        for (field in AgentDefaultField.entries) {
+            assertFalse(AgentDefaults.hasOverride(claudeOverrides, "pi", field))
+            assertEquals(null, AgentDefaults.overrideValue(claudeOverrides, "pi", field))
+        }
+        assertEquals("claude-opus-5[1m]", AgentDefaults.retireModelMode("pi", "claude-opus-5[1m]"))
+        assertFalse(AgentDefaults.isClaude("pi"))
+        // Nothing set for pi lands in Claude's overrides.
+        assertEquals(claudeOverrides, AgentDefaults.set(claudeOverrides, "pi", AgentDefaultField.ModelMode, "x"))
+        assertEquals(AgentDefaultOverrides(), AgentDefaults.set(null, "pi", AgentDefaultField.PermissionMode, "auto"))
+        // Claude is untouched.
+        assertEquals("auto", AgentDefaults.resolve(claudeOverrides, "claude", "1.3.0").permissionMode)
+        assertEquals("claude-haiku-5-5", AgentDefaults.resolve(claudeOverrides, "claude", "1.3.0").modelMode)
+    }
+
+    @Test
+    fun unknownFlavorsStillMeanClaude() {
+        assertEquals(AgentKey.Claude, AgentKey.normalize("pi"))
+        assertEquals(AgentKey.Claude, AgentKey.normalize("future-harness"))
+        assertEquals("claude-opus-5-5", AgentDefaults.codeDefaults("future-harness", "1.3.0").modelMode)
+    }
 }

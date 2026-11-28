@@ -215,7 +215,7 @@ private fun ChatRoute(
     // SessionView.tsx `shouldShowCliWarning`: an outdated CLI not yet acknowledged on this machine.
     val cliVersion = metadata?.version
     val machineId = metadata?.machineId
-    val showCliWarning = isCliOutdated(cliVersion) && !(machineId != null && local.acknowledgedCliVersions[machineId] == cliVersion)
+    val showCliWarning = isCliOutdated(cliVersion, metadata?.flavor) && !(machineId != null && local.acknowledgedCliVersions[machineId] == cliVersion)
     val machine by rememberMachine(graph, machineId)
     var resuming by remember { mutableStateOf(false) }
     val resumer = remember(graph) { SessionResumer.of(graph) }

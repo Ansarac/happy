@@ -75,6 +75,19 @@ class PendingChatsTest {
         assertEquals(AgentType.Claude, newSessionLikeSession(session("""{"path":"/p","host":"h"}"""), null).draft.agentType)
     }
 
+    /** pi is not startable: a chat like a pi one is a Claude draft without pi's picks. */
+    @Test
+    fun aNewChatLikeAPiOneIsClaudeWithoutPisPicks() {
+        val draft = newSessionLikeSession(
+            session("""{"path":"/p","host":"h","flavor":"pi","models":[{"code":"m1","value":"M1"}]}"""),
+            ComposerMirror(draft = "", permissionMode = "plan", modelMode = "m1", effortLevel = "high"),
+        ).draft
+        assertEquals(AgentType.Claude, draft.agentType)
+        assertNull(draft.permissionMode)
+        assertNull(draft.modelMode)
+        assertNull(draft.effortLevel)
+    }
+
     @Test
     fun aHappyAgentChatIsToldItsWorkspaceElseItsProject() {
         val client = """"client":{"id":"rig","name":"Happy Agent","version":"1"}"""

@@ -4,6 +4,7 @@ import com.slopus.happy.model.Machine
 import com.slopus.happy.model.Session
 import com.slopus.happy.model.canLeaveTask
 import com.slopus.happy.model.forkSource
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRig
 import com.slopus.happy.model.isTask
 import com.slopus.happy.model.taskCanArchive
@@ -20,12 +21,12 @@ data class ResumeAvailability(val canResume: Boolean, val canShowResume: Boolean
 
 /**
  * Resume is for a Happy CLI session that is no longer connected. It shows,
- * greyed with a reason, when something is missing; it hides entirely for Rig,
+ * greyed with a reason, when something is missing; it hides entirely for Rig and pi,
  * for an opted-out session, and for a daemon that doesn't publish the RPC.
  */
 fun resumeAvailability(session: Session, machine: Machine?): ResumeAvailability {
     val metadata = session.metadata
-    if (metadata.isRig() || metadata?.capabilities?.resume == false) return ResumeAvailability.Hidden
+    if (metadata.isRig() || metadata.isPi() || metadata?.capabilities?.resume == false) return ResumeAvailability.Hidden
     if (session.isOnline) return ResumeAvailability.Hidden
     if (metadata?.machineId.isNullOrEmpty()) return ResumeAvailability.blocked(ResumeBlock.MissingMachine)
     if (metadata.claudeSessionId.isNullOrEmpty() && metadata.codexThreadId.isNullOrEmpty()) {

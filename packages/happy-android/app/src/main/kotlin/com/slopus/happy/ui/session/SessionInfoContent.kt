@@ -124,7 +124,7 @@ internal fun SessionInfoContent(
     val resume = resumeAvailability(session, machine)
     val canFork = canForkSession(session, machine, continuationExperiments)
     val forkSource = session.forkSource()
-    val outdated = isCliOutdated(metadata?.version)
+    val outdated = isCliOutdated(metadata?.version, metadata?.flavor)
     val resumeSubtitle = when (resume.block) {
         ResumeBlock.MissingMachine -> stringResource(R.string.session_info_resume_session_missing_machine)
         ResumeBlock.MissingBackendId -> stringResource(R.string.session_info_resume_session_missing_backend_id)

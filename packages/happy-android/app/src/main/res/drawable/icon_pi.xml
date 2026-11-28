@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The pi mark (https://pi.dev/favicon.svg, monochrome): ten unit squares on a 4x4 grid. Tinted by the badge. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="4"
+    android:viewportHeight="4">
+    <path
+        android:fillColor="#000000"
+        android:pathData="M0,0h3v1h-3z M0,1h1v1h-1z M2,1h1v1h-1z M0,2h2v1h-2z M3,2h1v1h-1z M0,3h1v1h-1z M3,3h1v1h-1z" />
+</vector>

@@ -49,6 +49,29 @@ class SessionInfoTest {
         assertFalse(isCliOutdated("2026.11.1-preview.2"))
     }
 
+    @Test fun aPiSessionIsNeverAnOutdatedCli() {
+        // Its version is the pi-happy extension's: 0.1.0 compares below 0.10.0 as a happy-cli's would.
+        assertFalse(isCliOutdated("0.1.0", "pi"))
+        assertFalse(isCliOutdated("0.9.9", "pi"))
+        assertTrue(isCliOutdated("0.1.0", "claude"))
+        assertTrue(isCliOutdated("0.1.0", null))
+        assertTrue(isCliOutdated("0.1.0", "pig"))
+    }
+
+    @Test fun nameAndResumeOfAPiSession() {
+        assertEquals("Pi", metadata { put("flavor", "pi"); put("version", "0.1.0") }.aiProviderName())
+        assertEquals("Pi", AgentType.harnessName("pi"))
+        assertEquals("Claude Code", AgentType.harnessName("claude"))
+        assertEquals("future", AgentType.harnessName("future"))
+        assertNull(metadata(path = "/tmp/project") { put("flavor", "pi") }.resumeCommand())
+        // Even with a Claude id in its metadata, a pi session is never offered `happy claude --resume`.
+        assertNull(metadata(path = "/tmp/project") { put("flavor", "pi"); put("claudeSessionId", claudeId) }.resumeCommandBlock())
+        assertTrue(metadata { put("flavor", "pi") }.isPi())
+        assertFalse(rigMetadata { put("flavor", "pi") }.isPi())
+        assertFalse(metadata { put("flavor", "claude") }.isPi())
+        assertFalse(metadata().isPi())
+    }
+
     @Test fun sandboxAndPermissionSummaries() {
         assertEquals(SandboxSummary.Disabled, sandboxSummary(null, null))
         assertEquals(SandboxSummary.Disabled, sandboxSummary(JsonNull, null))
