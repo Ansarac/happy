@@ -173,40 +173,42 @@ on npm in this fork's versions, so:
 Every task adds or updates tests; all tests pass before the next task.
 
 ### Phase 1: Import and build
-- [ ] Copy `packages/pi-happy` from `upstream/ex3ndr/pi-plugin-system`
+- [x] Copy `packages/pi-happy` from `upstream/ex3ndr/pi-plugin-system`
       (`478700eeb`); keep `vendor/VENDORED_FROM.md` and add the source commit.
-- [ ] pnpm workspace, scripts, peer dependencies (deltas 1, 2).
-- [ ] `happy-agent` subpath exports (delta 5).
-- [ ] Typecheck against pi 1.7 and this fork's `happy-wire` (delta 6).
-- [ ] Unit and mock-server integration tests green.
+- [x] pnpm workspace, scripts, peer dependencies (deltas 1, 2).
+- [x] `happy-agent` subpath exports (delta 5).
+- [x] Typecheck against pi 1.7 and this fork's `happy-wire` (delta 6).
+- [x] Unit and mock-server integration tests green.
 
 ### Phase 2: pi 1.x behaviour
-- [ ] Session lifecycle by `reason` (delta 3), tests for startup, new,
+- [x] Session lifecycle by `reason` (delta 3), tests for startup, new,
       resume, fork, reload, quit.
-- [ ] Terminal user messages to the phone without echo (delta 4), tests both
+- [x] Terminal user messages to the phone without echo (delta 4), tests both
       directions.
-- [ ] Tool results and errors on the phone (delta 12).
-- [ ] No stale `ctx`/`pi` after session replacement or reload (delta 13).
-- [ ] Server URL default (delta 8).
-- [ ] No duplicate inbound messages (delta 10), test with a socket update
+- [x] Tool results and errors on the phone (delta 12).
+- [x] No stale `ctx`/`pi` after session replacement or reload (delta 13).
+- [x] Server URL default (delta 8).
+- [x] No duplicate inbound messages (delta 10), test with a socket update
       arriving during a fetch.
 
 ### Phase 3: Daemon
-- [ ] `sessionTracking.ts` in `happy-cli` with same-PID replacement; existing
+- [x] `sessionTracking.ts` in `happy-cli` with same-PID replacement; existing
       daemon tests plus the PR's `daemon-session-tracking.test.ts`.
 
 ### Phase 4a: App
 Runs in parallel with Phases 2 and 3; it touches only `happy-app`.
-- [ ] `flavor: 'pi'`: own name/icon instead of the unknown-flavor fallback
+- [x] `flavor: 'pi'`: own name/icon instead of the unknown-flavor fallback
       (`packages/happy-app/sources/utils/avatarHarness.ts` and the agent
-      lists).
-- [ ] Agent key for `pi`, no Claude model/permission controls, no Claude
+      lists). Badge: the monochrome mark of `https://pi.dev/favicon.svg`.
+- [x] Agent key for `pi`, no Claude model/permission controls, no Claude
       overrides or CLI-version gate on sends (delta 11).
 - [ ] Session protocol from flavor `pi` renders without gaps (thinking, tool
       cards).
 - [ ] Ship through the `release` skill (OTA), not from this worktree.
 
 ### Phase 4b: Real-world verification
+- [ ] Local smoke test without a phone: this fork's server, `pi -e ...` in a
+      terminal, `happy-agent` as the phone (list, send, history).
 - [ ] forge (Linux) and Windows: `pi -e ...` against this fork's server, app
       on Android. Matrix below.
 - [ ] Packaging decision and bundle (Packaging).
@@ -219,7 +221,9 @@ Runs in parallel with Phases 2 and 3; it touches only `happy-app`.
 - Push notifications at turn end and on `ui_prompt_start`.
 - One Happy session per pi session file across `/resume`.
 - Start a pi session from the app (daemon spawns `pi` in a terminal
-  multiplexer); needs app changes.
+  multiplexer); needs app changes. The daemon rejects a second session id
+  from a PID it spawned (`sessionTracking.ts`, anti-hijack); narrow that to
+  `registeringPids` for daemon-spawned pi, or `/new` there is ignored.
 
 ## Verification matrix (Phase 4b)
 
