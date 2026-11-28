@@ -17,6 +17,8 @@ data class CliAvailability(
     /** Rig runs its own Happy-connected daemon. */
     val rig: Boolean?,
     val detectedAt: Long,
+    /** The pi coding agent with its happy extension; only an explicit report offers it. */
+    val pi: Boolean? = null,
 )
 
 @Immutable
@@ -106,6 +108,7 @@ data class MachineMetadata(
                         agy = o.optional("agy", Read.boolean),
                         rig = o.optional("rig", Read.boolean),
                         detectedAt = o.required("detectedAt", Read.long),
+                        pi = o.optional("pi", Read.boolean),
                     )
                 },
             ),

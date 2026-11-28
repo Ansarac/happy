@@ -59,6 +59,7 @@ class PendingChatsTest {
         val request = newSessionLikeSession(
             session("""{"path":"/home/u/proj/sub","host":"h","homeDir":"/home/u","machineId":"m1","flavor":"codex"}"""),
             ComposerMirror(draft = "typed", permissionMode = "read-only", modelMode = "gpt-5", effortLevel = "high"),
+            piAvailable = false,
         )
         val draft = request.draft
         assertNull(request.target)
@@ -72,20 +73,41 @@ class PendingChatsTest {
         assertEquals(SessionType.Simple, draft.sessionType)
         assertNull(draft.worktreeKey)
 
-        assertEquals(AgentType.Claude, newSessionLikeSession(session("""{"path":"/p","host":"h"}"""), null).draft.agentType)
+        assertEquals(AgentType.Claude, newSessionLikeSession(session("""{"path":"/p","host":"h"}"""), null, piAvailable = false).draft.agentType)
     }
 
-    /** pi is not startable: a chat like a pi one is a Claude draft without pi's picks. */
+    /** A computer that offers pi: a chat like a pi one is a pi draft, picked, and without pi's picks (they are codes of that session's catalogs). */
     @Test
-    fun aNewChatLikeAPiOneIsClaudeWithoutPisPicks() {
-        val draft = newSessionLikeSession(
-            session("""{"path":"/p","host":"h","flavor":"pi","models":[{"code":"m1","value":"M1"}]}"""),
-            ComposerMirror(draft = "", permissionMode = "plan", modelMode = "m1", effortLevel = "high"),
-        ).draft
-        assertEquals(AgentType.Claude, draft.agentType)
+    fun aNewChatLikeAPiOneIsAPiDraftWithoutPisPicksWherePiIsOffered() {
+        val metadata = """{"path":"/p","host":"h","machineId":"m1","flavor":"pi","models":[{"code":"m1","value":"M1"}]}"""
+        val mirror = ComposerMirror(draft = "", permissionMode = "plan", modelMode = "m1", effortLevel = "high")
+        val draft = newSessionLikeSession(session(metadata), mirror, piAvailable = true).draft
+        assertEquals(AgentType.Pi, draft.agentType)
+        assertEquals(AgentType.Pi, draft.pickedAgentType)
+        assertEquals("m1", draft.selectedMachineId)
         assertNull(draft.permissionMode)
         assertNull(draft.modelMode)
         assertNull(draft.effortLevel)
+    }
+
+    /** Where the computer does not offer pi (or says nothing), the draft is Claude's, as before pi was startable. */
+    @Test
+    fun aNewChatLikeAPiOneIsClaudeWithoutPisPicksElsewhere() {
+        val metadata = """{"path":"/p","host":"h","flavor":"pi","models":[{"code":"m1","value":"M1"}]}"""
+        val mirror = ComposerMirror(draft = "", permissionMode = "plan", modelMode = "m1", effortLevel = "high")
+        run {
+            val draft = newSessionLikeSession(session(metadata), mirror, piAvailable = false).draft
+            assertEquals(AgentType.Claude, draft.agentType)
+            assertNull(draft.pickedAgentType)
+            assertNull(draft.permissionMode)
+            assertNull(draft.modelMode)
+            assertNull(draft.effortLevel)
+        }
+        // A pi flavor on a Happy Agent session is Happy's, never Pi.
+        val client = """"client":{"id":"rig","name":"Happy Agent","version":"1"}"""
+        assertEquals(AgentType.Rig, newSessionLikeSession(session("""{"path":"/p","host":"h","flavor":"pi",$client}"""), null, piAvailable = true).draft.agentType)
+        // Other harnesses never become Pi through the wire lookup.
+        assertEquals(AgentType.Codex, newSessionLikeSession(session("""{"path":"/p","host":"h","flavor":"codex"}"""), null, piAvailable = true).draft.agentType)
     }
 
     @Test
@@ -94,16 +116,17 @@ class PendingChatsTest {
         val workspace = newSessionLikeSession(
             session("""{"path":"/p","host":"h",$client,"workspace":{"id":"w1","kind":"workspace","name":"W"},"project":{"id":"p1","kind":"project","name":"P"},"permissionMode":"yolo"}"""),
             null,
+            piAvailable = false,
         )
         assertEquals(AgentType.Rig, workspace.draft.agentType)
         assertEquals(SpawnTargetOverride(HappyAgentSpawnTarget.Workspace("w1")), workspace.target)
         assertEquals("yolo", workspace.draft.permissionMode)
 
-        val project = newSessionLikeSession(session("""{"path":"/p","host":"h",$client,"project":{"id":"p1","kind":"project","name":"P"}}"""), null)
+        val project = newSessionLikeSession(session("""{"path":"/p","host":"h",$client,"project":{"id":"p1","kind":"project","name":"P"}}"""), null, piAvailable = false)
         assertEquals(SpawnTargetOverride(HappyAgentSpawnTarget.Project("p1")), project.target)
 
         // Neither: a plain directory, said explicitly.
-        assertEquals(SpawnTargetOverride(null), newSessionLikeSession(session("""{"path":"/p","host":"h",$client}"""), null).target)
+        assertEquals(SpawnTargetOverride(null), newSessionLikeSession(session("""{"path":"/p","host":"h",$client}"""), null, piAvailable = false).target)
     }
 
     /** storageTypes.ts AgentGoalStatusSchema: only an active goal from a known source, its capabilities as booleans. */

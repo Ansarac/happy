@@ -24,11 +24,13 @@ import com.slopus.happy.R
 import com.slopus.happy.chat.ChatSessionInfo
 import com.slopus.happy.chat.ChatState
 import com.slopus.happy.model.AgentGoalAction
+import com.slopus.happy.model.AgentType
 import com.slopus.happy.model.PendingChat
 import com.slopus.happy.model.PendingChatStatus
 import com.slopus.happy.model.Session
 import com.slopus.happy.model.formatPathRelativeToHome
 import com.slopus.happy.model.forkSource
+import com.slopus.happy.model.isHarnessAvailable
 import com.slopus.happy.model.isPendingChatId
 import com.slopus.happy.model.newSessionLikeSession
 import com.slopus.happy.model.pendingChatsBeside
@@ -198,8 +200,10 @@ fun rememberSessionScreenSlots(
                     val open = services.session(selectedId) ?: services.session(anchorId)
                     if (open != null) {
                         val mirror = graph.account.value?.composer?.mirrors?.value?.get(open.id)
+                        val cli = services.machine(open.metadata?.machineId)?.metadata?.cliAvailability
+                        val piAvailable = isHarnessAvailable(cli, happyAgentAvailable = false, key = AgentType.Pi)
                         val chat = services.pendingChatStarter(context.applicationContext)
-                            .open(open.id, checkout.tabs.map { it.id }, newSessionLikeSession(open, mirror))
+                            .open(open.id, checkout.tabs.map { it.id }, newSessionLikeSession(open, mirror, piAvailable))
                         onSwitch(chat.id)
                     }
                 },

@@ -153,4 +153,54 @@ class ModeOptionsTest {
         assertEquals(listOf("auto"), ModeOptions.availablePermissionModes("pi", auto, translate).map { it.key })
         assertTrue(ModeOptions.effortLevelsForModel("pi", "m1", modelsOnly).isEmpty())
     }
+
+    @Test
+    fun piThinkingLevelsComeFromTheModelThenTheSessionAndNeverClaude() {
+        val metadata = pi {
+            putJson("models", """[{"code":"m1","value":"M1","thinkingLevels":["off","minimal","low","medium","high","xhigh","max"],"defaultThinkingLevel":"medium"},{"code":"m2","value":"M2"}]""")
+            putJson("thoughtLevels", """[{"code":"off","value":"Off"},{"code":"high","value":"High"}]""")
+        }
+        assertEquals(listOf("off", "minimal", "low", "medium", "high", "xhigh", "max"), ModeOptions.effortLevelsForModel("pi", "m1", metadata).map { it.key })
+        assertEquals(
+            listOf("Off", "Minimal", "Low", "Medium", "High", "xHigh", "Max"),
+            ModeOptions.effortLevelsForModel("pi", "m1", metadata).map { it.name },
+        )
+        assertEquals(listOf("off", "high"), ModeOptions.effortLevelsForModel("pi", "m2", metadata).map { it.key })
+        assertEquals(listOf("off", "high"), ModeOptions.effortLevelsForModel("pi", null, metadata).map { it.key })
+        // The published default rides on the model row, so a model change can reset to it.
+        assertEquals("medium", ModeOptions.availableModels("pi", metadata, translate).first { it.key == "m1" }.defaultThinkingLevel)
+        // Without any level list, none; the flavor alone (no session) gives Claude's none for pi too.
+        assertTrue(ModeOptions.effortLevelsForModel("pi", "m1", pi { putJson("models", """[{"code":"m1","value":"M1"}]""") }).isEmpty())
+        assertTrue(ModeOptions.effortLevelsForModel("pi", "m1").isEmpty())
+    }
+
+    /** `thinkingLevels: []` is the model saying it has no levels; only an absent list leans on the session's. */
+    @Test
+    fun anEmptyPiThinkingLevelsListMeansNoLevels() {
+        val metadata = pi {
+            putJson("models", """[{"code":"m1","value":"M1","thinkingLevels":[]},{"code":"m3","value":"M3"}]""")
+            putJson("thoughtLevels", """[{"code":"off","value":"Off"},{"code":"high","value":"High"}]""")
+        }
+        assertTrue(ModeOptions.effortLevelsForModel("pi", "m1", metadata).isEmpty())
+        assertEquals(listOf("off", "high"), ModeOptions.effortLevelsForModel("pi", "m3", metadata).map { it.key })
+    }
+
+    private fun published(flavor: String): SessionMetadata = requireNotNull(
+        SessionMetadata.parse(
+            buildJsonObject {
+                put("path", "/repo"); put("host", "h"); put("flavor", flavor); put("version", "0.1.0")
+                putJson("models", """[{"code":"m1","value":"M1","defaultThinkingLevel":"high"}]""")
+            },
+        ),
+    )
+
+    /** Only pi's published models carry a default thinking level; every other flavor's rows are as before it existed. */
+    @Test
+    fun onlyPiModelsCarryTheirPublishedDefaultThinkingLevel() {
+        assertEquals("high", ModeOptions.availableModels("pi", published("pi"), translate).single().defaultThinkingLevel)
+        for (flavor in listOf("claude", "codex", "agy")) {
+            val models = ModeOptions.availableModels(flavor, published(flavor), translate)
+            assertTrue(flavor, models.isNotEmpty() && models.all { it.defaultThinkingLevel == null })
+        }
+    }
 }

@@ -114,6 +114,7 @@ object HomeModelFixtures {
         openclaw: Boolean = false,
         agy: Boolean? = null,
         rig: Boolean? = null,
+        pi: Boolean? = null,
     ) = putJsonObject("cliAvailability") {
         put("claude", claude)
         put("codex", codex)
@@ -121,6 +122,7 @@ object HomeModelFixtures {
         put("openclaw", openclaw)
         agy?.let { put("agy", it) }
         rig?.let { put("rig", it) }
+        pi?.let { put("pi", it) }
         put("detectedAt", 1)
     }
 

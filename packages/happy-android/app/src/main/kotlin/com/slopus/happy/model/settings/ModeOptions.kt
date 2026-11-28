@@ -214,7 +214,21 @@ object ModeOptions {
      */
     fun effortLevelsForModel(flavor: String?, modelKey: String?, metadata: SessionMetadata?): List<ModeOption> {
         if (metadata.isRigV1()) return rigReasoningLevels(metadata, modelKey).map { ModeOption(it, effortDisplayName(it)) }
+        if (isPiFlavor(flavor) && metadata != null && !metadata.isRig()) return piThinkingLevels(metadata, modelKey).map { ModeOption(it, effortDisplayName(it)) }
         return effortLevelsForModel(flavor, modelKey)
+    }
+
+    /**
+     * A pi session's thinking levels (off, minimal, low, medium, high, xhigh,
+     * max, as pi names them): the model's own `thinkingLevels` (an empty list
+     * means the model has no levels: no effort picker, no effort sent), else,
+     * only where the model publishes none (`thinkingLevels` absent),
+     * the session's `thoughtLevels`, else none. Never Claude's scale.
+     */
+    private fun piThinkingLevels(metadata: SessionMetadata, modelKey: String?): List<String> {
+        val own = metadata.models.orEmpty().find { it.code == modelKey }?.thinkingLevels
+        if (own != null) return own
+        return metadata.thoughtLevels.orEmpty().map { it.code }
     }
 
     // rig.ts getRigReasoningLevels; Sync's copy is in sync/RigCapabilities.kt.
@@ -229,8 +243,9 @@ object ModeOptions {
     fun metadataOptions(options: List<CodeOption>?): List<ModeOption> =
         options.orEmpty().map { ModeOption(it.code, it.value, it.description) }
 
-    private fun metadataModels(models: List<ModelEntry>?): List<ModeOption> =
-        models.orEmpty().map { ModeOption(it.code, it.value, it.description) }
+    /** [pi]: a pi session's models carry their `defaultThinkingLevel`; every other flavor's do not. */
+    private fun metadataModels(models: List<ModelEntry>?, pi: Boolean): List<ModeOption> =
+        models.orEmpty().map { ModeOption(it.code, it.value, it.description, defaultThinkingLevel = if (pi) it.defaultThinkingLevel else null) }
 
     /** filterPermissionModesForCli: the hardcoded lists only; a published catalog matches its own CLI. */
     fun filterPermissionModesForCli(modes: List<ModeOption>, cliVersion: String?): List<ModeOption> =
@@ -366,7 +381,7 @@ object ModeOptions {
             }
             return models
         }
-        val published = metadataModels(metadata?.models)
+        val published = metadataModels(metadata?.models, pi = isPiFlavor(flavor) && !metadata.isRig())
         // Pi lists only the models it publishes, never Claude's.
         if (isPiFlavor(flavor) && !metadata.isRig()) return published
         if (published.isNotEmpty()) {

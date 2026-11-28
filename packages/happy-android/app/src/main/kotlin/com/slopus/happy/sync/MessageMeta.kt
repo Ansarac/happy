@@ -13,6 +13,7 @@ import com.slopus.happy.model.rigModels
 import com.slopus.happy.model.rigSelectedModel
 import com.slopus.happy.model.settings.AgentDefaultOverrides
 import com.slopus.happy.model.settings.AgentDefaults
+import com.slopus.happy.model.settings.ModeOptions
 import com.slopus.happy.model.settings.Versions
 
 /**
@@ -121,13 +122,17 @@ object MessageMetaResolver {
     /**
      * A pi session: only what the user picked from a catalog the session itself
      * publishes (`models`, `operatingModes`), each checked on its own. No saved
-     * agent default, no Claude model, no effort, and no CLI-version gate: its
-     * `version` is the extension's.
+     * agent default, no Claude model, and no CLI-version gate: its `version` is
+     * the extension's. The thinking level goes when the user picked it and it
+     * is one of the levels of the model the message runs on (the picked model,
+     * else the session's current one).
      */
     private fun piMode(metadata: SessionMetadata, mirror: ComposerMirror): MessageModeMeta {
         val permissionMode = mirror.permissionMode?.takeIf { picked -> metadata.operatingModes.orEmpty().any { it.code == picked } }
         val model = mirror.modelMode?.takeIf { picked -> metadata.models.orEmpty().any { it.code == picked } }
-        return MessageModeMeta(permissionMode = permissionMode, model = model?.let { Present(it) })
+        val levels = ModeOptions.effortLevelsForModel(metadata.flavor, model ?: metadata.currentModelCode, metadata)
+        val effort = mirror.effortLevel?.takeIf { picked -> levels.any { it.key == picked } }
+        return MessageModeMeta(permissionMode = permissionMode, model = model?.let { Present(it) }, effort = effort?.let { Present(it) })
     }
 
     /** Happy Agent: the composer mirror (draft, then lastMode), the deprecated display fields only last. */

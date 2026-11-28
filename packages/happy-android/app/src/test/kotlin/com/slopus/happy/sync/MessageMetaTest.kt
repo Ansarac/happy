@@ -229,4 +229,45 @@ class MessageMetaTest {
         assertThrows(UnsupportedPermissionModeException::class.java) { mode(metadata("claude", "1.2.0"), "auto") }
         assertEquals(meta(permissionMode = "auto", model = "claude-haiku-5-5", effort = "max"), mode(metadata("claude", "1.3.0"), overrides = claudeOverrides))
     }
+
+    /** A pi session's catalogs as pi-happy publishes them: models with their own thinking levels, and the session's current ones. */
+    private fun piThinking(
+        models: String = """[{"code":"m1","value":"M1","thinkingLevels":["off","low","high"],"defaultThinkingLevel":"low"},{"code":"m2","value":"M2","thinkingLevels":["low","medium","xhigh"],"defaultThinkingLevel":"medium"},{"code":"m3","value":"M3"}]""",
+        thoughtLevels: String? = """[{"code":"off","value":"Off"},{"code":"minimal","value":"Minimal"},{"code":"max","value":"Max"}]""",
+        currentModelCode: String? = "m1",
+        currentThoughtLevelCode: String? = "off",
+    ): SessionMetadata = SessionMetadata.parse(buildJsonObject {
+        put("path", "/repo"); put("host", "mac"); put("flavor", "pi"); put("version", "0.1.0")
+        put("models", HappyJson.parseToJsonElement(models))
+        thoughtLevels?.let { put("thoughtLevels", HappyJson.parseToJsonElement(it)) }
+        currentModelCode?.let { put("currentModelCode", it) }
+        currentThoughtLevelCode?.let { put("currentThoughtLevelCode", it) }
+    })!!
+
+    @Test
+    fun aPiSessionSendsAThinkingLevelOfTheModelItRunsOn() {
+        // The picked model's own levels decide.
+        assertEquals(meta(model = "m2", effort = "xhigh"), mode(piThinking(), modelMode = "m2", effortLevel = "xhigh", overrides = claudeOverrides))
+        assertEquals(meta(model = "m2"), mode(piThinking(), modelMode = "m2", effortLevel = "high"))
+        // No model pick: the session's current model's levels.
+        assertEquals(meta(effort = "off"), mode(piThinking(), effortLevel = "off"))
+        assertEquals(MessageModeMeta(), mode(piThinking(), effortLevel = "xhigh"))
+        // A model that publishes none leans on the session's thoughtLevels.
+        assertEquals(meta(model = "m3", effort = "minimal"), mode(piThinking(), modelMode = "m3", effortLevel = "minimal"))
+        assertEquals(meta(model = "m3"), mode(piThinking(thoughtLevels = null, currentThoughtLevelCode = null), modelMode = "m3", effortLevel = "minimal"))
+        // Another harness's or an unknown level never goes out; neither does a pick without any level list.
+        assertEquals(meta(model = "m1"), mode(piThinking(), modelMode = "m1", effortLevel = "ultra"))
+        assertEquals(MessageModeMeta(), mode(pi(), effortLevel = "high"))
+        // Nothing is sent that was not picked: the session's current level is not a pick.
+        assertEquals(MessageModeMeta(), mode(piThinking()))
+    }
+
+    @Test
+    fun aPiModelWithEmptyThinkingLevelsSendsNoEffortWhateverTheSessionOffers() {
+        val metadata = piThinking(models = """[{"code":"m1","value":"M1","thinkingLevels":[]},{"code":"m3","value":"M3"}]""")
+        assertEquals(meta(model = "m1"), mode(metadata, modelMode = "m1", effortLevel = "off"))
+        assertEquals(MessageModeMeta(), mode(metadata, effortLevel = "off"))
+        // A model that publishes no list at all still leans on the session's.
+        assertEquals(meta(model = "m3", effort = "off"), mode(metadata, modelMode = "m3", effortLevel = "off"))
+    }
 }
