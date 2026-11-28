@@ -28,6 +28,7 @@ import { getPermissionModeMenuLabel, getPermissionModeShortLabel } from '@/utils
 import { getUsageLimitDisplayPercentage, getUsageLimitRows, formatUsageLimitResetTime, type UsageLimitsLike } from '@/utils/sessionStatusBar';
 import { Theme } from '@/theme';
 import { t } from '@/text';
+import { shouldHideModelChip } from './agentInputModelChip';
 import { Metadata } from '@/sync/storageTypes';
 import { isRunningOnMac } from '@/utils/platform';
 import { MobileGlassSurface } from './MobileGlass';
@@ -2074,9 +2075,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     sits against the send button and the pair does
                                     not drift when either label changes width. */}
                                 <View style={{ flex: 1 }} />
-                                {/* No models means nothing to show or pick (a pi
-                                    session that publishes none): no dead chip. */}
-                                {availableModels.length === 0 ? null : useNativeSettingsMenus && modelProviderSettingsGroups.length > 0 ? (
+                                {/* A pi session that publishes no models has
+                                    nothing to show or pick: no dead chip. Other
+                                    flavors keep a disabled chip (rig, before its
+                                    catalog arrives) so the layout does not jump. */}
+                                {shouldHideModelChip(props.metadata?.flavor, availableModels.length) ? null : useNativeSettingsMenus && modelProviderSettingsGroups.length > 0 ? (
                                     <NativeSettingsMenu
                                         accessibilityLabel={t('agentInput.model.title')}
                                         groups={modelProviderSettingsGroups}

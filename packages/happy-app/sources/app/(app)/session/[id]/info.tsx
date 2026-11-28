@@ -401,7 +401,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                             icon={<Ionicons name="folder-outline" size={29} color="#5856D6" />}
                             showChevron={false}
                         />
-                        {session.metadata.version && (
+                        {session.metadata.version && !isPiFlavor(session.metadata.flavor) && (
                             <Item
                                 title={t('sessionInfo.cliVersion')}
                                 subtitle={session.metadata.version}

@@ -26,6 +26,10 @@ function createMetadata(overrides: Partial<Metadata> = {}): Metadata {
   };
 }
 
+function createPiMetadata(overrides: Partial<Metadata> = {}): Metadata {
+  return createMetadata({ flavor: 'pi', ...overrides });
+}
+
 function createEncryption(fill: number, overrides: Partial<SessionEncryptionData> = {}): SessionEncryptionData {
   return {
     encryptionKey: new Uint8Array(32).fill(fill),
@@ -57,9 +61,9 @@ describe('daemon session tracking', () => {
   const webhook = (sessionId: string, metadata: Metadata, encryption?: SessionEncryptionData) =>
     onHappySessionWebhook(pidToTrackedSession, pidToAwaiter, sessionId, metadata, encryption, options);
 
-  it('replaces externally-started sessions when the same pid reports a different session id', () => {
-    const firstMetadata = createMetadata({ machineId: 'machine-a' });
-    const secondMetadata = createMetadata({ machineId: 'machine-b', name: 'switched-session' });
+  it('replaces externally-started pi sessions when the same pid reports a different session id', () => {
+    const firstMetadata = createPiMetadata({ machineId: 'machine-a' });
+    const secondMetadata = createPiMetadata({ machineId: 'machine-b', name: 'switched-session' });
 
     webhook('session-1', firstMetadata);
     webhook('session-2', secondMetadata);
@@ -74,10 +78,74 @@ describe('daemon session tracking', () => {
     });
   });
 
+  describe('same-pid replacement is pi-only', () => {
+    const notReplaced = (tracked: TrackedSession | undefined, id: string, metadata: Metadata) => {
+      expect(pidToTrackedSession.get(4242)).toBe(tracked);
+      expect(tracked?.happySessionId).toBe(id);
+      expect(tracked?.happySessionMetadataFromLocalWebhook).toBe(metadata);
+    };
+
+    it.each(['claude', 'codex', 'gemini', 'rig', undefined])('ignores a different session id from %s on a tracked external pid', (flavor) => {
+      const firstMetadata = createMetadata({ flavor });
+      webhook('session-1', firstMetadata, createEncryption(1));
+      const tracked = pidToTrackedSession.get(4242);
+
+      webhook('session-2', createMetadata({ flavor, name: 'hijack' }), createEncryption(2));
+
+      notReplaced(tracked, 'session-1', firstMetadata);
+      expect(tracked?.encryption?.encryptionKey[0]).toBe(1);
+      expect(store.removePersistedSession).not.toHaveBeenCalled();
+    });
+
+    it('ignores a pi report against a tracked non-pi external pid', () => {
+      const firstMetadata = createMetadata({ flavor: 'claude' });
+      webhook('session-1', firstMetadata);
+      const tracked = pidToTrackedSession.get(4242);
+
+      webhook('session-2', createPiMetadata());
+
+      notReplaced(tracked, 'session-1', firstMetadata);
+      expect(store.removePersistedSession).not.toHaveBeenCalled();
+    });
+
+    it('ignores a non-pi report against a tracked pi external pid', () => {
+      const firstMetadata = createPiMetadata();
+      webhook('session-1', firstMetadata);
+      const tracked = pidToTrackedSession.get(4242);
+
+      webhook('session-2', createMetadata({ flavor: 'claude' }));
+
+      notReplaced(tracked, 'session-1', firstMetadata);
+      expect(store.removePersistedSession).not.toHaveBeenCalled();
+    });
+
+    it('still replaces when both the report and the tracked entry are pi', () => {
+      webhook('session-1', createPiMetadata());
+      const secondMetadata = createPiMetadata({ name: 'next' });
+      webhook('session-2', secondMetadata);
+
+      expect(pidToTrackedSession.get(4242)?.happySessionId).toBe('session-2');
+      expect(pidToTrackedSession.get(4242)?.happySessionMetadataFromLocalWebhook).toBe(secondMetadata);
+      expect(store.removePersistedSession).toHaveBeenCalledWith('session-1');
+    });
+
+    it('never lets a pi report replace the id of a daemon-spawned pid', () => {
+      const trackedSession: TrackedSession = {
+        startedBy: 'daemon', pid: 4242, happySessionId: 'daemon-session',
+        happySessionMetadataFromLocalWebhook: createPiMetadata(),
+      };
+      pidToTrackedSession.set(4242, trackedSession);
+
+      webhook('other-session', createPiMetadata());
+
+      expect(trackedSession.happySessionId).toBe('daemon-session');
+    });
+  });
+
   it('keeps the tracked object, so a lookup by the new session id finds it and the old id no longer does', () => {
-    webhook('session-1', createMetadata());
+    webhook('session-1', createPiMetadata());
     const tracked = pidToTrackedSession.get(4242);
-    webhook('session-2', createMetadata({ name: 'next' }));
+    webhook('session-2', createPiMetadata({ name: 'next' }));
 
     const byId = (id: string) => [...pidToTrackedSession.values()].find((s) => s.happySessionId === id);
     expect(byId('session-2')).toBe(tracked);
@@ -179,15 +247,15 @@ describe('daemon session tracking', () => {
     });
 
     it('does not carry the old session key over to a replacement session', () => {
-      webhook('session-1', createMetadata(), createEncryption(1));
-      webhook('session-2', createMetadata({ name: 'next' }));
+      webhook('session-1', createPiMetadata(), createEncryption(1));
+      webhook('session-2', createPiMetadata({ name: 'next' }));
       expect(pidToTrackedSession.get(4242)?.encryption).toBeUndefined();
     });
 
     it('replaces tracked encryption and persists the new session, then forgets the old one', () => {
       const secondEncryption = createEncryption(2);
-      const secondMetadata = createMetadata({ name: 'next' });
-      webhook('session-1', createMetadata(), createEncryption(1));
+      const secondMetadata = createPiMetadata({ name: 'next' });
+      webhook('session-1', createPiMetadata(), createEncryption(1));
       webhook('session-2', secondMetadata, secondEncryption);
 
       expect(pidToTrackedSession.get(4242)?.encryption).toBe(secondEncryption);
@@ -200,11 +268,11 @@ describe('daemon session tracking', () => {
     });
 
     it('also drops the old session from the finished-session cache', () => {
-      webhook('session-1', createMetadata());
+      webhook('session-1', createPiMetadata());
       options.sessionIdToFinishedSession.set('session-1', { startedBy: 'persisted', happySessionId: 'session-1', pid: 0 });
       options.sessionIdToFinishedSession.set('other', { startedBy: 'persisted', happySessionId: 'other', pid: 0 });
 
-      webhook('session-2', createMetadata());
+      webhook('session-2', createPiMetadata());
 
       expect([...options.sessionIdToFinishedSession.keys()]).toEqual(['other']);
     });

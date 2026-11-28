@@ -29,10 +29,13 @@ const defaultStore: SessionTrackingStore = { persistSession, removePersistedSess
  * - Daemon-spawned PID: fill in the session and resolve the spawn awaiter. A
  *   reconnect child reserved for one session id rejects any other id.
  * - Unknown PID: track it as externally started.
- * - Externally started PID reporting a different session id (pi replaces its
+ * - Externally started pi PID reporting a different session id (pi replaces its
  *   Happy session on /new, /resume and /fork, keeping its PID): replace the
  *   tracked session id, metadata and encryption, and forget what the daemon
- *   kept for the old session.
+ *   kept for the old session. Both the report and the tracked entry must be
+ *   flavor 'pi'; the webhook is unauthenticated, so no other flavor can take
+ *   over a tracked PID this way.
+ * - Any other externally started PID reporting a different session id: ignored.
  * - Externally started PID repeating its session id: tracking is unchanged.
  *
  * When `encryption` is given it is persisted for the reported session.
@@ -60,6 +63,9 @@ export function onHappySessionWebhook(
   const existingSession = pidToTrackedSession.get(pid);
   // A reconnect child is reserved for one identity before it reports in.
   // Reject mismatches before persisting any metadata or key material.
+  // A daemon-spawned PID never accepts a replacement id, which blocks anyone
+  // posting to the unauthenticated webhook from hijacking it. Daemon-spawned pi
+  // (later work) would need this narrowed to registeringPids.
   if (existingSession?.startedBy === 'daemon' && existingSession.happySessionId && existingSession.happySessionId !== sessionId) {
     logger.debug(`[DAEMON RUN] Ignoring webhook for unexpected session ${sessionId} from reconnect PID ${pid}`);
     return;
@@ -109,6 +115,12 @@ export function onHappySessionWebhook(
   }
 
   if (existingSession.happySessionId !== sessionId) {
+    // Only pi swaps its Happy session under a fixed PID. Anything else, or a
+    // pi report against a non-pi entry, keeps the original behavior: ignore.
+    if (sessionMetadata.flavor !== 'pi' || existingSession.happySessionMetadataFromLocalWebhook?.flavor !== 'pi') {
+      logger.debug(`[DAEMON RUN] Ignoring webhook for session ${sessionId} from tracked external PID ${pid} (session ${existingSession.happySessionId ?? 'unknown'}): replacement is pi-only`);
+      return;
+    }
     const previousSessionId = existingSession.happySessionId;
     existingSession.happySessionId = sessionId;
     existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;

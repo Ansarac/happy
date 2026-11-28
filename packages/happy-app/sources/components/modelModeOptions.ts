@@ -215,7 +215,7 @@ export function includeConfiguredModel(
     models: ModelMode[],
     configuredModelKey: string | null | undefined,
 ): ModelMode[] {
-    const isClaude = flavor !== 'rig' && !isPiFlavor(flavor) && normalizeAgentKey(flavor) === 'claude';
+    const isClaude = flavor !== 'rig' && normalizeAgentKey(flavor) === 'claude';
     const key = retireModelMode(flavor, configuredModelKey);
     if (
         (flavor !== 'codex' && flavor !== 'agy' && !isClaude)
