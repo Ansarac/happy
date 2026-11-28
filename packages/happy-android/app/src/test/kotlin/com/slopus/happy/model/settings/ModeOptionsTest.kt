@@ -1,6 +1,11 @@
 package com.slopus.happy.model.settings
 
 import com.slopus.happy.R
+import com.slopus.happy.model.SessionMetadata
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -114,5 +119,38 @@ class ModeOptionsTest {
         assertEquals(emptyList<ModeOption>(), ModeOptions.effortLevelsForModel("agy", "Orchestrator (Carbon)"))
         assertEquals(emptyList<ModeOption>(), ModeOptions.effortLevelsForModel("agy", "GPT-OSS 120B (Medium)"))
         assertEquals(emptyList<ModeOption>(), ModeOptions.effortLevelsForModel("gemini", "gemini-2.5-pro"))
+    }
+
+
+    private fun pi(extra: JsonObjectBuilder.() -> Unit = {}) =
+        requireNotNull(
+            SessionMetadata.parse(
+                buildJsonObject {
+                    put("path", "/repo"); put("host", "h"); put("flavor", "pi"); put("version", "0.1.0"); extra()
+                },
+            ),
+        )
+
+    private fun JsonObjectBuilder.putJson(key: String, json: String) = put(key, Json.parseToJsonElement(json))
+
+    @Test
+    fun piListsOnlyWhatItPublishesAndEachCatalogOnItsOwn() {
+        val bare = pi()
+        assertTrue(ModeOptions.availablePermissionModes("pi", bare, translate).isEmpty())
+        assertTrue(ModeOptions.availableModels("pi", bare, translate).isEmpty())
+        // A saved or selected key does not conjure a Claude row.
+        assertTrue(ModeOptions.availableModels("pi", bare, translate, "claude-opus-5-5").isEmpty())
+
+        val modelsOnly = pi { putJson("models", """[{"code":"m1","value":"Model one"}]""") }
+        assertEquals(listOf("m1"), ModeOptions.availableModels("pi", modelsOnly, translate).map { it.key })
+        assertTrue(ModeOptions.availablePermissionModes("pi", modelsOnly, translate).isEmpty())
+
+        val modesOnly = pi { putJson("operatingModes", """[{"code":"plan","value":"plan"},{"code":"x","value":"Default"}]""") }
+        assertEquals(listOf("plan", "x"), ModeOptions.availablePermissionModes("pi", modesOnly, translate).map { it.key })
+        assertTrue(ModeOptions.availableModels("pi", modesOnly, translate).isEmpty())
+        // No CLI-version filter: 0.1.0 is the extension's version.
+        val auto = pi { putJson("operatingModes", """[{"code":"auto","value":"Auto"}]""") }
+        assertEquals(listOf("auto"), ModeOptions.availablePermissionModes("pi", auto, translate).map { it.key })
+        assertTrue(ModeOptions.effortLevelsForModel("pi", "m1", modelsOnly).isEmpty())
     }
 }

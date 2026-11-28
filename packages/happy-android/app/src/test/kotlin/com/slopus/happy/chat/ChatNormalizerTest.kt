@@ -218,4 +218,29 @@ class ChatNormalizerTest {
         assertEquals(true, messagePlanMode(listOf(call("exit_plan_mode"), call("enter_plan_mode"))))
         assertNull(messagePlanMode(listOf(call("Read"), userMsg("u", "hi"))))
     }
+
+    /** What the pi coding agent's pi-happy extension writes: direct `role: "session"` envelopes, tool names in pi's own lowercase. */
+    @Test fun `pi session envelopes`() {
+        fun pi(data: String) = normalize("""{"role":"session","content":$data}""")
+        val user = pi("""{"id":"p-u","time":1,"role":"user","ev":{"t":"text","text":"list the files"}}""")!!
+        assertEquals(Body.User("list the files"), user.body)
+
+        val text = pi("""{"id":"p-t","time":2,"role":"agent","turn":"pi-turn-1","ev":{"t":"text","text":"Sure."}}""")!!
+        assertEquals(AgentContent.Text("Sure.", "p-t", null), text.content.single())
+        assertEquals("pi-turn-1", text.turn)
+
+        val start = pi("""{"id":"p-s","time":3,"role":"agent","turn":"pi-turn-1","ev":{"t":"tool-call-start","call":"tc-1","name":"bash","title":"bash","description":"ls -la","args":{"command":"ls -la"}}}""")!!
+        assertEquals(
+            AgentContent.ToolUse("tc-1", "bash", "bash", json("""{"command":"ls -la"}"""), "ls -la", "p-s", null),
+            start.content.single(),
+        )
+        val done = pi("""{"id":"p-e","time":4,"role":"agent","turn":"pi-turn-1","ev":{"t":"tool-call-end","call":"tc-1","result":"total 0","isError":false}}""")!!
+        assertEquals(AgentContent.ToolResult("tc-1", JsonPrimitive("total 0"), false, "p-e", null), done.content.single())
+        val failed = pi("""{"id":"p-f","time":5,"role":"agent","turn":"pi-turn-1","ev":{"t":"tool-call-end","call":"tc-2","result":"command not found","isError":true}}""")!!
+        assertEquals(AgentContent.ToolResult("tc-2", JsonPrimitive("command not found"), true, "p-f", null), failed.content.single())
+
+        assertEquals(Body.Event(AgentEvent.Ready), pi("""{"id":"p-1","time":6,"role":"agent","turn":"pi-turn-1","ev":{"t":"turn-end","status":"completed"}}""")!!.body)
+        assertEquals(Body.Event(AgentEvent.TurnFailed), pi("""{"id":"p-2","time":7,"role":"agent","turn":"pi-turn-2","ev":{"t":"turn-end","status":"failed"}}""")!!.body)
+        assertEquals(Body.Event(AgentEvent.Ready), pi("""{"id":"p-3","time":8,"role":"agent","turn":"pi-turn-3","ev":{"t":"turn-end","status":"cancelled"}}""")!!.body)
+    }
 }

@@ -254,4 +254,54 @@ class ComposerModesTest {
             ComposerModeResolver.patch(AgentModeField.EFFORT_LEVEL, ModeOption("low", "Low"), rig(), ComposerMirror()),
         )
     }
+
+
+    private fun pi(extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) = plain("pi") { put("version", "0.1.0"); extra() }
+
+    private val claudeOverrides = AgentDefaultOverrides.parse(
+        Json.parseToJsonElement("""{"claude":{"permissionMode":"auto","modelMode":"claude-haiku-5-5","effortLevel":"max"}}"""),
+    )
+
+    @Test
+    fun aPiSessionWithNoCatalogsOffersNoPickers() {
+        val modes = ComposerModeResolver.resolve(pi(), ComposerMirror(), claudeOverrides, translate)
+        assertEquals(ComposerModes(), modes)
+        assertFalse(modes.canChangePermission || modes.canChangeModel || modes.canChangeEffort)
+        // A stale Claude-looking pick in the mirror shows nothing either.
+        val stale = ComposerModeResolver.resolve(pi(), ComposerMirror(permissionMode = "auto", modelMode = "claude-opus-5-5", effortLevel = "high"), claudeOverrides, translate)
+        assertEquals(ComposerModes(), stale)
+    }
+
+    @Test
+    fun aPiSessionGatesModelsAndModesIndependently() {
+        val models = Json.parseToJsonElement("""[{"code":"m1","value":"Model one"},{"code":"m2","value":"Model two"}]""")
+        val operating = Json.parseToJsonElement("""[{"code":"plan","value":"Plan"},{"code":"edit","value":"Edit"}]""")
+
+        val modelsOnly = ComposerModeResolver.resolve(pi { put("models", models); put("currentModelCode", "m2") }, ComposerMirror(), claudeOverrides, translate)
+        assertTrue(modelsOnly.canChangeModel)
+        assertFalse(modelsOnly.canChangePermission)
+        assertTrue(modelsOnly.availableModes.isEmpty())
+        assertEquals("m2", modelsOnly.modelMode?.key)
+        assertTrue(modelsOnly.availableEffortLevels.isEmpty() && !modelsOnly.canChangeEffort)
+
+        val modesOnly = ComposerModeResolver.resolve(
+            pi { put("operatingModes", operating); put("currentOperatingModeCode", "plan") }, ComposerMirror(permissionMode = "edit"), claudeOverrides, translate,
+        )
+        assertTrue(modesOnly.canChangePermission)
+        assertFalse(modesOnly.canChangeModel)
+        assertTrue(modesOnly.availableModels.isEmpty())
+        assertEquals("edit", modesOnly.permissionMode?.key)
+        assertEquals(listOf("plan", "edit"), modesOnly.availableModes.map { it.key }.sorted().reversed())
+        // A pick outside the catalog is not shown.
+        assertNull(ComposerModeResolver.resolve(pi { put("operatingModes", operating) }, ComposerMirror(permissionMode = "auto"), claudeOverrides, translate).permissionMode)
+    }
+
+    @Test
+    fun otherFlavorsKeepTheirPickersWhenCatalogsAreEmpty() {
+        for (flavor in listOf("claude", "codex", "gemini", "agy", "openclaw")) {
+            val modes = ComposerModeResolver.resolve(plain(flavor), ComposerMirror(), null, translate)
+            assertTrue(flavor, modes.canChangeModel && modes.canChangePermission && modes.canChangeEffort)
+            assertTrue(flavor, modes.availableModels.isNotEmpty() && modes.availableModes.isNotEmpty())
+        }
+    }
 }

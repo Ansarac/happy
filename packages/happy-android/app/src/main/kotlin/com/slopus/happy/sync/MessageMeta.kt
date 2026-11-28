@@ -3,6 +3,7 @@ package com.slopus.happy.sync
 import com.slopus.happy.model.AgentAttention
 import com.slopus.happy.model.SessionMetadata
 import com.slopus.happy.model.SessionState
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRigV1
 import com.slopus.happy.model.qualifyRigModelKey
 import com.slopus.happy.model.resolveSessionState
@@ -69,6 +70,7 @@ object MessageMetaResolver {
      */
     fun mode(metadata: SessionMetadata?, mirror: ComposerMirror, overrides: AgentDefaultOverrides?): MessageModeMeta {
         if (metadata.isRigV1()) return rigMode(metadata!!, mirror)
+        if (metadata.isPi()) return piMode(metadata!!, mirror)
 
         val flavor = metadata?.flavor
         val agentOverrides = AgentDefaults.override(overrides, flavor)
@@ -114,6 +116,18 @@ object MessageMetaResolver {
             model = model,
             effort = effort?.let { Present(it) },
         )
+    }
+
+    /**
+     * A pi session: only what the user picked from a catalog the session itself
+     * publishes (`models`, `operatingModes`), each checked on its own. No saved
+     * agent default, no Claude model, no effort, and no CLI-version gate: its
+     * `version` is the extension's.
+     */
+    private fun piMode(metadata: SessionMetadata, mirror: ComposerMirror): MessageModeMeta {
+        val permissionMode = mirror.permissionMode?.takeIf { picked -> metadata.operatingModes.orEmpty().any { it.code == picked } }
+        val model = mirror.modelMode?.takeIf { picked -> metadata.models.orEmpty().any { it.code == picked } }
+        return MessageModeMeta(permissionMode = permissionMode, model = model?.let { Present(it) })
     }
 
     /** Happy Agent: the composer mirror (draft, then lastMode), the deprecated display fields only last. */

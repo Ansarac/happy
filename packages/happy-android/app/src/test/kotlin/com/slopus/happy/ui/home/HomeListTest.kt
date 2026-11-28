@@ -316,6 +316,11 @@ class HomeListTest {
         )
         assertEquals(ResumeAvailability.blocked(ResumeBlock.MissingMachine), resumeAvailability(session("s", active = false), resumeMachine))
         assertEquals(ResumeAvailability.Hidden, resumeAvailability(session("s", metadata = rigMetadata(), active = false), resumeMachine))
+        // Pi is neither started nor resumed from the app, online or not, with or without a machine.
+        val pi = session("s", metadata = metadata { put("flavor", "pi"); put("version", "0.1.0"); put("machineId", "m1") }, active = false)
+        assertEquals(ResumeAvailability.Hidden, resumeAvailability(pi, resumeMachine))
+        assertEquals(ResumeAvailability.Hidden, resumeAvailability(pi, null))
+        assertFalse(SessionActionId.Resume in sessionActionIds(pi, resumeMachine, continuationExperiments = true, devMode = false))
     }
 
     @Test fun sessionMenuListsItsActionsInOrder() {

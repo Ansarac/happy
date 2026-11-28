@@ -1,5 +1,6 @@
 package com.slopus.happy.model.settings
 
+import com.slopus.happy.model.isPiFlavor
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -142,8 +143,12 @@ object AgentDefaults {
         return modelMode
     }
 
+    /** A pi session starts with no pick of its own: nothing of Claude's, and no CLI-version gate. */
+    private val piDefaults = AgentDefaultConfig("default", "default", null)
+
     /** getCodeAgentDefaults. */
     fun codeDefaults(flavor: String?, cliVersion: String? = null): AgentDefaultConfig {
+        if (isPiFlavor(flavor)) return piDefaults
         val agent = AgentKey.normalize(flavor)
         val defaults = codeAgentDefaults.getValue(agent)
         return defaults.copy(
@@ -157,12 +162,13 @@ object AgentDefaults {
 
     /** retireModelMode: Claude only; other harnesses own their model keys. */
     fun retireModelMode(flavor: String?, mode: String?): String? {
-        if (mode.isNullOrEmpty() || flavor == "rig" || AgentKey.normalize(flavor) != AgentKey.Claude) return mode
+        if (mode.isNullOrEmpty() || flavor == "rig" || isPiFlavor(flavor) || AgentKey.normalize(flavor) != AgentKey.Claude) return mode
         return retiredClaudeModelModes[mode] ?: mode
     }
 
-    /** getAgentDefaultOverride: the agent's override with retired keys mapped. */
+    /** getAgentDefaultOverride: the agent's override with retired keys mapped; pi has none (it is not Claude). */
     fun override(overrides: AgentDefaultOverrides?, flavor: String?): AgentDefaultOverride {
+        if (isPiFlavor(flavor)) return AgentDefaultOverride()
         val override = overrides?.agents?.get(AgentKey.normalize(flavor)) ?: AgentDefaultOverride()
         return override.copy(
             permissionMode = retirePermissionMode(override.permissionMode),
@@ -208,6 +214,8 @@ object AgentDefaults {
      * agent left with none of the three fields is dropped, unknown keys and all.
      */
     fun set(overrides: AgentDefaultOverrides?, flavor: String?, field: AgentDefaultField, value: String?): AgentDefaultOverrides {
+        // Pi has no defaults to set; never write them into Claude's.
+        if (isPiFlavor(flavor)) return overrides ?: AgentDefaultOverrides()
         val key = AgentKey.normalize(flavor)
         val current = (overrides?.agents?.get(key) ?: AgentDefaultOverride()).with(field, value)
         val agents = (overrides?.agents ?: emptyMap()).toMutableMap()

@@ -13,8 +13,12 @@ import kotlinx.serialization.json.booleanOrNull
 /** versionUtils.ts `MINIMUM_CLI_VERSION` */
 const val MINIMUM_CLI_VERSION = "0.10.0"
 
-/** info.tsx `isCliOutdated`: a CLI version below [MINIMUM_CLI_VERSION]. */
-fun isCliOutdated(version: String?): Boolean = !version.isNullOrEmpty() && Versions.compare(version, MINIMUM_CLI_VERSION) < 0
+/**
+ * info.tsx `isCliOutdated`: a CLI version below [MINIMUM_CLI_VERSION]. Never
+ * for a pi session, whose `version` is its extension's, not a happy-cli's.
+ */
+fun isCliOutdated(version: String?, flavor: String? = null): Boolean =
+    !isPiFlavor(flavor) && !version.isNullOrEmpty() && Versions.compare(version, MINIMUM_CLI_VERSION) < 0
 
 /** resumeCommand.ts `ResumeCommandBlock` */
 data class ResumeCommandBlock(val lines: List<String>, val copyText: String)
@@ -23,7 +27,7 @@ private fun SessionMetadata.isWindows() = os?.lowercase() == "win32"
 
 /** resumeCommand.ts `buildResumeCommandBlock`: cd into the folder, then `happy claude|codex --resume`. */
 fun SessionMetadata?.resumeCommandBlock(): ResumeCommandBlock? {
-    if (this == null || client?.id == "rig" || (raw["capabilities"] as? JsonObject)?.get("resume") == JsonPrimitive(false)) return null
+    if (this == null || client?.id == "rig" || isPiFlavor(flavor) || (raw["capabilities"] as? JsonObject)?.get("resume") == JsonPrimitive(false)) return null
     val invocation = when {
         (flavor == "codex" || flavor == "openai" || flavor == "gpt") && !codexThreadId.isNullOrEmpty() -> "happy codex --resume $codexThreadId"
         !claudeSessionId.isNullOrEmpty() -> "happy claude --resume $claudeSessionId"
@@ -82,6 +86,7 @@ fun SessionMetadata.aiProviderName(): String {
         "gpt", "openai" -> "Codex"
         "gemini" -> "Gemini"
         "openclaw" -> "OpenClaw"
+        PI_FLAVOR -> PI_DISPLAY_NAME
         else -> flavor
     }
 }

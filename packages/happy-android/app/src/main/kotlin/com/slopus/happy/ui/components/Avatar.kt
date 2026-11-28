@@ -67,7 +67,8 @@ object AvatarTags {
 internal fun harnessBadgeSizes(size: Int, harness: AvatarHarness): Pair<Int, Int> {
     val circle = (size * 0.42).roundToInt()
     val icon = when (harness) {
-        AvatarHarness.Rig -> (size * 0.26).roundToInt()
+        // Pi's mark is square, as Rig's: its corners reach sqrt(2) further than a round icon's edge.
+        AvatarHarness.Rig, AvatarHarness.Pi -> (size * 0.26).roundToInt()
         AvatarHarness.Codex -> (size * 0.3).roundToInt()
         AvatarHarness.Claude -> (size * 0.34).roundToInt()
         AvatarHarness.Agy -> (size * 0.42).roundToInt()
@@ -91,7 +92,7 @@ internal fun harnessBadgeSizes(size: Int, harness: AvatarHarness): Pair<Int, Int
  * With [badgeLocation] opted in by the matching setting, a harness badge
  * sits bottom-right, 2 outside the avatar: a surface circle of
  * round(size × 0.42) with 2 padding and a soft shadow, holding the harness
- * icon (Happy 0.26, Codex 0.30, Claude 0.34, Antigravity 0.42 of size).
+ * icon (Happy and Pi 0.26, Codex 0.30, Claude 0.34, Antigravity 0.42 of size).
  * [bot] is kept for callers; a bot without a picture wears its placeholder
  * too, as on happy-ios.
  */
@@ -162,11 +163,12 @@ fun Avatar(
                             AvatarHarness.Codex -> R.drawable.icon_gpt
                             AvatarHarness.Agy -> R.drawable.icon_agy
                             AvatarHarness.Rig -> R.drawable.happy_logo
+                            AvatarHarness.Pi -> R.drawable.icon_pi
                         },
                     ),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    colorFilter = if (harness == AvatarHarness.Codex || harness == AvatarHarness.Rig) ColorFilter.tint(colors.text) else null,
+                    colorFilter = if (harness == AvatarHarness.Codex || harness == AvatarHarness.Rig || harness == AvatarHarness.Pi) ColorFilter.tint(colors.text) else null,
                     modifier = Modifier.size(icon.dp),
                 )
             }

@@ -5,6 +5,8 @@ import com.slopus.happy.R
 import com.slopus.happy.model.CodeOption
 import com.slopus.happy.model.ModelEntry
 import com.slopus.happy.model.SessionMetadata
+import com.slopus.happy.model.isPiFlavor
+import com.slopus.happy.model.isRig
 import com.slopus.happy.model.isRigV1
 import com.slopus.happy.model.rigCurrentModel
 import com.slopus.happy.model.rigModels
@@ -275,7 +277,8 @@ object ModeOptions {
      * operating modes, ranked, with the current mode first and disabled when
      * the catalog lacks it. Claude, Codex, OpenClaw and agy get their
      * hardcoded lists, less what the session's CLI cannot parse; anything
-     * else its metadata's modes, else Claude's.
+     * else its metadata's modes, else Claude's. A pi session: its metadata's
+     * modes alone, possibly none.
      */
     fun availablePermissionModes(
         flavor: String?,
@@ -294,6 +297,8 @@ object ModeOptions {
             }
             return modes
         }
+        // Pi lists only the modes it publishes, never Claude's.
+        if (isPiFlavor(flavor) && !metadata.isRig()) return sortPermissionModes(hackModes(metadataOptions(metadata?.operatingModes)))
         if (flavor == "claude" || flavor == "codex" || flavor == "openclaw" || flavor == "agy") {
             return hackModes(filterPermissionModesForCli(permissionModes(flavor, translate), metadata?.version))
         }
@@ -362,6 +367,8 @@ object ModeOptions {
             return models
         }
         val published = metadataModels(metadata?.models)
+        // Pi lists only the models it publishes, never Claude's.
+        if (isPiFlavor(flavor) && !metadata.isRig()) return published
         if (published.isNotEmpty()) {
             if (flavor == "codex" && published.none { it.key == "default" }) return listOf(ModeOption("default", "default model")) + published
             return published
