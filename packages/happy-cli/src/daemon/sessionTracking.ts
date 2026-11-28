@@ -21,6 +21,22 @@ export interface SessionWebhookOptions {
   store?: SessionTrackingStore;
 }
 
+function mayReplaceSession(existing: TrackedSession, report: Metadata): boolean {
+  if (report.flavor !== 'pi') {
+    return false;
+  }
+  const tracked = existing.happySessionMetadataFromLocalWebhook;
+  // For a daemon-spawned entry only the daemon's own record counts; a
+  // self-reported flavor proves nothing.
+  const trackedIsPi = existing.startedBy === 'daemon'
+    ? existing.spawnedAgent === 'pi'
+    : tracked?.flavor === 'pi';
+  if (!trackedIsPi) {
+    return false;
+  }
+  return !(tracked?.machineId && report.machineId && tracked.machineId !== report.machineId);
+}
+
 const defaultStore: SessionTrackingStore = { persistSession, removePersistedSession };
 
 /**
@@ -29,13 +45,19 @@ const defaultStore: SessionTrackingStore = { persistSession, removePersistedSess
  * - Daemon-spawned PID: fill in the session and resolve the spawn awaiter. A
  *   reconnect child reserved for one session id rejects any other id.
  * - Unknown PID: track it as externally started.
- * - Externally started pi PID reporting a different session id (pi replaces its
- *   Happy session on /new, /resume and /fork, keeping its PID): replace the
- *   tracked session id, metadata and encryption, and forget what the daemon
- *   kept for the old session. Both the report and the tracked entry must be
- *   flavor 'pi'; the webhook is unauthenticated, so no other flavor can take
- *   over a tracked PID this way.
- * - Any other externally started PID reporting a different session id: ignored.
+ * - Tracked pi PID, daemon-spawned or not, reporting a different session id
+ *   (pi replaces its Happy session on /new, /resume and /fork, keeping its
+ *   PID): replace the tracked session id, metadata and encryption, keep
+ *   `startedBy`, and forget what the daemon kept for the old session. The
+ *   webhook is unauthenticated, so this is tightly gated: the report must be
+ *   flavor 'pi'; a daemon-spawned entry must have been started as pi by the
+ *   daemon itself (`spawnedAgent`, never a self-reported flavor); an external
+ *   entry must itself be flavor 'pi'; and when both carry a machineId they must
+ *   match. A daemon-spawned entry takes its first report whatever it says (it
+ *   has no id yet), so a report that races the legitimate first one wins that
+ *   slot; the legitimate report is then a replacement and is accepted only if
+ *   its machineId matches.
+ * - Any other tracked PID reporting a different session id: ignored.
  * - Externally started PID repeating its session id: tracking is unchanged.
  *
  * When `encryption` is given it is persisted for the reported session.
@@ -61,26 +83,20 @@ export function onHappySessionWebhook(
   logger.debug(`[DAEMON RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
 
   const existingSession = pidToTrackedSession.get(pid);
-  // A reconnect child is reserved for one identity before it reports in.
-  // Reject mismatches before persisting any metadata or key material.
-  // A daemon-spawned PID never accepts a replacement id, which blocks anyone
-  // posting to the unauthenticated webhook from hijacking it. Daemon-spawned pi
-  // (later work) would need this narrowed to registeringPids.
-  if (existingSession?.startedBy === 'daemon' && existingSession.happySessionId && existingSession.happySessionId !== sessionId) {
-    logger.debug(`[DAEMON RUN] Ignoring webhook for unexpected session ${sessionId} from reconnect PID ${pid}`);
-    return;
-  }
+  const isDaemonSpawned = existingSession?.startedBy === 'daemon';
+  // A daemon-spawned entry has no id until its first report, which is not a
+  // change; a reconnect child is reserved for one id before it reports in.
+  const isSessionIdChange = !!existingSession
+    && existingSession.happySessionId !== sessionId
+    && (!isDaemonSpawned || !!existingSession.happySessionId);
 
-  // A tracked external PID reporting a different session id is replaced only
-  // by pi (pi -> pi). Anything else, including a pi report against a non-pi
-  // entry, is ignored. Decide before persisting: the webhook is
-  // unauthenticated, so an ignored report must not leave its key on disk.
-  const isExternalSessionIdChange = !!existingSession
-    && existingSession.startedBy !== 'daemon'
-    && existingSession.happySessionId !== sessionId;
-  if (isExternalSessionIdChange
-    && (sessionMetadata.flavor !== 'pi' || existingSession.happySessionMetadataFromLocalWebhook?.flavor !== 'pi')) {
-    logger.debug(`[DAEMON RUN] Ignoring webhook for session ${sessionId} from tracked external PID ${pid} (session ${existingSession.happySessionId ?? 'unknown'}): replacement is pi-only`);
+  // A tracked PID reporting a different session id is replaced only by pi
+  // (pi -> pi), whoever started it. Anything else is ignored: the webhook is
+  // unauthenticated, so nobody else may take over a tracked PID, and a
+  // reconnect child never accepts another id. Decide before persisting: an
+  // ignored report must not leave its key on disk.
+  if (isSessionIdChange && !mayReplaceSession(existingSession, sessionMetadata)) {
+    logger.debug(`[DAEMON RUN] Ignoring webhook for session ${sessionId} from tracked PID ${pid} (session ${existingSession.happySessionId ?? 'unknown'}): replacement not allowed`);
     return;
   }
 
@@ -98,7 +114,7 @@ export function onHappySessionWebhook(
     });
   }
 
-  if (existingSession && existingSession.startedBy === 'daemon') {
+  if (existingSession && isDaemonSpawned && !isSessionIdChange) {
     // Update daemon-spawned session with reported data
     existingSession.happySessionId = sessionId;
     existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;
@@ -127,7 +143,7 @@ export function onHappySessionWebhook(
     return;
   }
 
-  if (existingSession.happySessionId !== sessionId) {
+  if (isSessionIdChange) {
     const previousSessionId = existingSession.happySessionId;
     existingSession.happySessionId = sessionId;
     existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;

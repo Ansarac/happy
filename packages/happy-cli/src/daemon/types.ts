@@ -22,6 +22,11 @@ export interface TrackedSession {
   happySessionMetadataFromLocalWebhook?: Metadata;
   encryption?: SessionEncryptionData;
   pid: number;
+  /**
+   * Set by the daemon, never by a report: the agent the daemon itself started
+   * in this PID's pane. Gates session-id replacement on this entry.
+   */
+  spawnedAgent?: 'pi';
   childProcess?: ChildProcess;
   error?: string;
   directoryCreated?: boolean;

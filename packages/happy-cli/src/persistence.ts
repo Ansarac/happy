@@ -46,6 +46,8 @@ interface Settings {
   sandboxConfig?: SandboxConfig
   serverUrl?: string
   webappUrl?: string
+  /** Absolute path (or ~/...) of the pi-happy extension entry, used by the daemon to start pi sessions. */
+  piExtensionPath?: string
 }
 
 const defaultSettings: Settings = {

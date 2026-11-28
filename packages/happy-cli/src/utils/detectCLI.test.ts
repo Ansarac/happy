@@ -41,4 +41,29 @@ describe('CLI availability detection', () => {
 
     expect(detectCLIAvailability().agy).toBe(true);
   });
+
+  it('reports pi when the pi command exists, on POSIX', () => {
+    expect(detectCLIAvailability().pi).toBe(false);
+
+    mockedExecSync.mockImplementation((command) => {
+      if (String(command).includes('command -v pi ')) return Buffer.from('');
+      throw new Error('not installed');
+    });
+
+    const availability = detectCLIAvailability();
+    expect(availability.pi).toBe(true);
+    expect(availability.claude).toBe(false);
+  });
+
+  it('reports pi through Get-Command on Windows', () => {
+    mockedPlatform.mockReturnValue('win32');
+    expect(detectCLIAvailability().pi).toBe(false);
+
+    mockedExecSync.mockImplementation((command) => {
+      if (String(command).includes('Get-Command pi ')) return Buffer.from('');
+      throw new Error('not installed');
+    });
+
+    expect(detectCLIAvailability().pi).toBe(true);
+  });
 });

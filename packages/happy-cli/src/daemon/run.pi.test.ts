@@ -1,0 +1,219 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  handlers: null as any,
+  webhook: null as any,
+  children: null as any,
+  access: vi.fn(),
+  mkdir: vi.fn(),
+  readSettings: vi.fn(),
+  isTmuxAvailable: vi.fn(),
+  spawnInTmux: vi.fn(),
+  spawn: vi.fn(),
+  logger: { debug: vi.fn(), debugLargeJson: vi.fn(), warn: vi.fn() },
+}));
+
+vi.mock('axios', () => ({ default: { get: vi.fn() } }));
+vi.mock('os', async (importOriginal) => {
+  const original = await importOriginal<typeof import('os')>();
+  return { ...original, default: { ...original, homedir: () => '/home/person' } };
+});
+vi.mock('fs/promises', () => ({ default: { access: mocks.access, mkdir: mocks.mkdir } }));
+vi.mock('@/ui/logger', () => ({ logger: mocks.logger }));
+vi.mock('@/configuration', () => ({ configuration: { serverUrl: 'http://test.invalid', happyHomeDir: '/test-home' } }));
+vi.mock('@/ui/auth', () => ({ authAndSetupMachineIfNeeded: async () => ({ credentials: { token: 'test-token' }, machineId: 'machine-1' }) }));
+vi.mock('@/ui/doctor', () => ({ getEnvironmentInfo: () => ({}) }));
+vi.mock('@/utils/caffeinate', () => ({ startCaffeinate: () => false, stopCaffeinate: vi.fn() }));
+vi.mock('@/utils/detectCLI', () => ({ detectCLIAvailability: () => ({}) }));
+vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawn }));
+vi.mock('@/utils/tmux', () => ({
+  isTmuxAvailable: mocks.isTmuxAvailable,
+  getTmuxUtilities: () => ({ spawnInTmux: mocks.spawnInTmux }),
+  parseTmuxSessionIdentifier: vi.fn(),
+  formatTmuxSessionIdentifier: vi.fn(),
+}));
+vi.mock('@/resume/localHappyAgentAuth', () => ({ detectResumeSupport: () => ({}), hasLocalHappyAgentAuth: () => false }));
+vi.mock('./happyTerminalBoot', () => ({ startHappyTerminalDaemon: vi.fn() }));
+vi.mock('@/persistence', () => ({
+  readPersistedSessions: () => ({}),
+  readSettings: mocks.readSettings,
+  persistSession: vi.fn(), removePersistedSession: vi.fn(), markSessionStopped: vi.fn(), writeDaemonState: vi.fn(), readDaemonState: vi.fn(),
+  acquireDaemonLock: async () => ({}), releaseDaemonLock: vi.fn(),
+}));
+vi.mock('./controlClient', () => ({
+  isDaemonRunningCurrentlyInstalledHappyVersion: async () => false,
+  stopDaemon: vi.fn(), cleanupDaemonState: vi.fn(),
+}));
+vi.mock('./controlServer', () => ({ startDaemonControlServer: async (options: any) => {
+  mocks.webhook = options.onHappySessionWebhook;
+  mocks.children = options.getChildren;
+  return { port: 0, stop: vi.fn() };
+} }));
+vi.mock('@/api/api', () => ({ ApiClient: { create: async () => ({
+  getOrCreateMachine: async () => ({ id: 'machine-1' }),
+  machineSyncClient: () => ({
+    setRPCHandlers: (handlers: any) => { mocks.handlers = handlers; },
+    // Stop boot after capturing the real spawn closure, before heartbeat timers.
+    connect: () => { throw new Error('test boot complete'); },
+  }),
+}) } }));
+
+import { startDaemon } from './run';
+
+const EXTENSION = '/opt/pi-happy/extensions/index.ts';
+const piMetadata = { path: '/project', machineId: 'machine-1', flavor: 'pi', hostPid: 777 };
+
+describe('daemon pi spawn', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mocks.access.mockResolvedValue(undefined);
+    mocks.mkdir.mockResolvedValue(undefined);
+    mocks.isTmuxAvailable.mockResolvedValue(true);
+    mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath: EXTENSION });
+    mocks.spawnInTmux.mockResolvedValue({ success: true, sessionId: 'work:happy-1-pi', pid: 777 });
+    // Never register real process handlers or exit.
+    vi.spyOn(process, 'on').mockReturnValue(process);
+    vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('test exit'); });
+    await expect(startDaemon()).rejects.toThrow('test exit');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const spawnPi = (extra: Record<string, unknown> = {}) =>
+    mocks.handlers.spawnSession({ directory: '/project', agent: 'pi', ...extra });
+
+  it('errors without spawning when tmux is missing, even with TMUX_SESSION_NAME set', async () => {
+    mocks.isTmuxAvailable.mockResolvedValue(false);
+    expect(await spawnPi({ environmentVariables: { TMUX_SESSION_NAME: 'work' } })).toEqual({
+      type: 'error',
+      errorMessage: 'pi sessions run in tmux, and tmux was not found on this machine. Install tmux and try again.',
+    });
+    expect(mocks.spawnInTmux).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '', '   '])('errors when piExtensionPath is %j', async (piExtensionPath) => {
+    mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath });
+    expect(await spawnPi()).toMatchObject({
+      type: 'error',
+      errorMessage: expect.stringContaining('/test-home/settings.json'),
+    });
+    expect(mocks.spawnInTmux).not.toHaveBeenCalled();
+  });
+
+  it.each(['index.ts', './extensions/index.ts', '../pi-happy/index.ts', '~user/index.ts'])('errors when piExtensionPath %j is not absolute', async (piExtensionPath) => {
+    mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath });
+    const result = await spawnPi();
+    expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('absolute') });
+    expect((result as any).errorMessage).toContain(piExtensionPath);
+    expect(mocks.spawnInTmux).not.toHaveBeenCalled();
+  });
+
+  describe('pre-checks run before the directory is created', () => {
+    const missingDirectory = () => mocks.access.mockImplementation(async (path: string) => {
+      if (path === '/new/project') throw new Error('ENOENT');
+    });
+    const spawnInNewDirectory = () => spawnPi({ directory: '/new/project' });
+
+    it('leaves no directory when tmux is missing', async () => {
+      missingDirectory();
+      mocks.isTmuxAvailable.mockResolvedValue(false);
+      expect(await spawnInNewDirectory()).toMatchObject({ type: 'error' });
+      expect(mocks.mkdir).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, 'relative/index.ts'])('leaves no directory when piExtensionPath is %j', async (piExtensionPath) => {
+      missingDirectory();
+      mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath });
+      expect(await spawnInNewDirectory()).toMatchObject({ type: 'error' });
+      expect(mocks.mkdir).not.toHaveBeenCalled();
+    });
+
+    it('leaves no directory when the extension file does not exist', async () => {
+      mocks.access.mockImplementation(async (path: string) => {
+        if (path === '/new/project' || path === EXTENSION) throw new Error('ENOENT');
+      });
+      expect(await spawnInNewDirectory()).toMatchObject({ type: 'error' });
+      expect(mocks.mkdir).not.toHaveBeenCalled();
+    });
+
+    it('still creates the directory once the checks pass', async () => {
+      missingDirectory();
+      const pending = spawnInNewDirectory();
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      expect(mocks.mkdir).toHaveBeenCalledWith('/new/project', { recursive: true });
+      mocks.webhook('pi-session-1', piMetadata);
+      expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+    });
+  });
+
+  it('errors when the extension file does not exist', async () => {
+    mocks.access.mockImplementation(async (path: string) => {
+      if (path === EXTENSION) throw new Error('ENOENT');
+    });
+    const result = await spawnPi();
+    expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringContaining(EXTENSION) });
+    expect((result as any).errorMessage).toContain('piExtensionPath');
+    expect(mocks.spawnInTmux).not.toHaveBeenCalled();
+  });
+
+  it('starts pi in tmux with the extension and daemon env, and resolves on the first webhook', async () => {
+    const pending = spawnPi({ environmentVariables: { TMUX_SESSION_NAME: 'work', FOO: 'bar' } });
+    await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+
+    const [commands, tmuxOptions, env] = mocks.spawnInTmux.mock.calls[0];
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatch(/exec pi -e '\/opt\/pi-happy\/extensions\/index\.ts'$/);
+    expect(tmuxOptions).toMatchObject({ sessionName: 'work', cwd: '/project', windowName: expect.stringMatching(/-pi$/) });
+    expect(env).toMatchObject({
+      HAPPY_STARTED_BY: 'daemon',
+      HAPPY_HOME_DIR: '/test-home',
+      HAPPY_SERVER_URL: 'http://test.invalid',
+      FOO: 'bar',
+    });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+
+    // Tracked by the pane pid, not resolved before pi reports in.
+    expect(mocks.children().map((child: any) => child.pid)).toEqual([777]);
+    // Set by the daemon, which is what later allows /new to replace the id.
+    expect(mocks.children()[0].spawnedAgent).toBe('pi');
+    mocks.webhook('pi-session-1', piMetadata);
+    expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+
+    // /new in the same pane replaces the tracked session.
+    mocks.webhook('pi-session-2', piMetadata);
+    expect(mocks.children()).toHaveLength(1);
+    expect(mocks.children()[0]).toMatchObject({ startedBy: 'daemon', happySessionId: 'pi-session-2' });
+  });
+
+  it('uses the first existing tmux session and expands ~ in the extension path', async () => {
+    mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath: "~/it's/index.ts" });
+    const pending = spawnPi();
+    await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+
+    expect(mocks.access).toHaveBeenCalledWith("/home/person/it's/index.ts");
+    const [commands, tmuxOptions] = mocks.spawnInTmux.mock.calls[0];
+    expect(commands[0]).toContain(`exec pi -e '/home/person/it'\\''s/index.ts'`);
+    expect(tmuxOptions.sessionName).toBe('');
+    mocks.webhook('pi-session-1', piMetadata);
+    expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+  });
+
+  it('returns the tmux error without falling back to a regular spawn', async () => {
+    mocks.spawnInTmux.mockResolvedValue({ success: false, error: 'no server running' });
+    const result = await spawnPi({ environmentVariables: { TMUX_SESSION_NAME: 'work' } });
+    expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('no server running') });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.children()).toHaveLength(0);
+  });
+
+  it('times out when pi never reports in', async () => {
+    vi.useFakeTimers();
+    const pending = spawnPi();
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('timeout') });
+  });
+});

@@ -63,7 +63,7 @@ describe('daemon session tracking', () => {
 
   it('replaces externally-started pi sessions when the same pid reports a different session id', () => {
     const firstMetadata = createPiMetadata({ machineId: 'machine-a' });
-    const secondMetadata = createPiMetadata({ machineId: 'machine-b', name: 'switched-session' });
+    const secondMetadata = createPiMetadata({ machineId: 'machine-a', name: 'switched-session' });
 
     webhook('session-1', firstMetadata);
     webhook('session-2', secondMetadata);
@@ -119,6 +119,18 @@ describe('daemon session tracking', () => {
       expect(store.removePersistedSession).not.toHaveBeenCalled();
     });
 
+    it('ignores a pi report with a different machineId against an external pi pid', () => {
+      const firstMetadata = createPiMetadata({ machineId: 'machine-a' });
+      webhook('session-1', firstMetadata);
+      const tracked = pidToTrackedSession.get(4242);
+
+      webhook('session-2', createPiMetadata({ machineId: 'machine-b' }), createEncryption(2));
+
+      notReplaced(tracked, 'session-1', firstMetadata);
+      expect(store.persistSession).not.toHaveBeenCalled();
+      expect(store.removePersistedSession).not.toHaveBeenCalled();
+    });
+
     it('still replaces when both the report and the tracked entry are pi', () => {
       webhook('session-1', createPiMetadata());
       const secondMetadata = createPiMetadata({ name: 'next' });
@@ -129,16 +141,164 @@ describe('daemon session tracking', () => {
       expect(store.removePersistedSession).toHaveBeenCalledWith('session-1');
     });
 
-    it('never lets a pi report replace the id of a daemon-spawned pid', () => {
-      const trackedSession: TrackedSession = {
-        startedBy: 'daemon', pid: 4242, happySessionId: 'daemon-session',
-        happySessionMetadataFromLocalWebhook: createPiMetadata(),
+    describe('daemon-spawned pid', () => {
+      const daemonPi = (overrides: Partial<TrackedSession> = {}): TrackedSession => {
+        const tracked: TrackedSession = {
+          startedBy: 'daemon', pid: 4242, happySessionId: 'daemon-session', spawnedAgent: 'pi',
+          happySessionMetadataFromLocalWebhook: createPiMetadata(), ...overrides,
+        };
+        pidToTrackedSession.set(4242, tracked);
+        return tracked;
       };
-      pidToTrackedSession.set(4242, trackedSession);
 
-      webhook('other-session', createPiMetadata());
+      it('replaces a daemon pi session when the same pid reports a new pi session, forgetting the old one', () => {
+        const tracked = daemonPi({ encryption: createEncryption(1) });
+        options.sessionIdToFinishedSession.set('daemon-session', { startedBy: 'persisted', happySessionId: 'daemon-session', pid: 0 });
+        const nextMetadata = createPiMetadata({ name: 'after /new' });
+        const nextEncryption = createEncryption(2);
 
-      expect(trackedSession.happySessionId).toBe('daemon-session');
+        webhook('next-session', nextMetadata, nextEncryption);
+
+        expect(pidToTrackedSession.get(4242)).toBe(tracked);
+        expect(tracked.startedBy).toBe('daemon');
+        expect(tracked.happySessionId).toBe('next-session');
+        expect(tracked.happySessionMetadataFromLocalWebhook).toBe(nextMetadata);
+        expect(tracked.encryption).toBe(nextEncryption);
+        expect(store.persistSession).toHaveBeenCalledWith('next-session', expect.objectContaining({ metadata: nextMetadata }));
+        expect(store.removePersistedSession).toHaveBeenCalledWith('daemon-session');
+        expect(options.sessionIdToFinishedSession.has('daemon-session')).toBe(false);
+      });
+
+      it('does not carry the old key over when the replacement report has no encryption', () => {
+        const tracked = daemonPi({ encryption: createEncryption(1) });
+        webhook('next-session', createPiMetadata());
+        expect(tracked.encryption).toBeUndefined();
+      });
+
+      it('ignores a non-pi report against a daemon pi entry', () => {
+        const tracked = daemonPi();
+        const metadata = tracked.happySessionMetadataFromLocalWebhook;
+
+        webhook('other-session', createMetadata({ flavor: 'claude' }), createEncryption(2));
+
+        expect(tracked.happySessionId).toBe('daemon-session');
+        expect(tracked.happySessionMetadataFromLocalWebhook).toBe(metadata);
+        expect(store.persistSession).not.toHaveBeenCalled();
+        expect(store.removePersistedSession).not.toHaveBeenCalled();
+      });
+
+      it('ignores a forged pi report against a daemon claude entry', () => {
+        const metadata = createMetadata({ flavor: 'claude' });
+        const tracked = daemonPi({ spawnedAgent: undefined, happySessionMetadataFromLocalWebhook: metadata });
+
+        webhook('other-session', createPiMetadata(), createEncryption(2));
+
+        expect(tracked.happySessionId).toBe('daemon-session');
+        expect(tracked.happySessionMetadataFromLocalWebhook).toBe(metadata);
+        expect(store.persistSession).not.toHaveBeenCalled();
+        expect(store.removePersistedSession).not.toHaveBeenCalled();
+      });
+
+      it('ignores a pi report against a daemon entry that merely self-reported flavor pi (no spawnedAgent)', () => {
+        const metadata = createPiMetadata();
+        const tracked = daemonPi({ spawnedAgent: undefined, happySessionMetadataFromLocalWebhook: metadata });
+
+        webhook('other-session', createPiMetadata(), createEncryption(2));
+
+        expect(tracked.happySessionId).toBe('daemon-session');
+        expect(tracked.happySessionMetadataFromLocalWebhook).toBe(metadata);
+        expect(store.persistSession).not.toHaveBeenCalled();
+        expect(store.removePersistedSession).not.toHaveBeenCalled();
+      });
+
+      it('ignores a different claude session id reported for a daemon claude entry', () => {
+        const metadata = createMetadata({ flavor: 'claude' });
+        const tracked = daemonPi({ spawnedAgent: undefined, happySessionMetadataFromLocalWebhook: metadata });
+
+        webhook('other-session', createMetadata({ flavor: 'claude', name: 'hijack' }), createEncryption(2));
+
+        expect(tracked.happySessionId).toBe('daemon-session');
+        expect(tracked.happySessionMetadataFromLocalWebhook).toBe(metadata);
+        expect(store.persistSession).not.toHaveBeenCalled();
+        expect(store.removePersistedSession).not.toHaveBeenCalled();
+      });
+
+      it('ignores a pi report with a different machineId against a daemon pi entry', () => {
+        const metadata = createPiMetadata({ machineId: 'machine-a' });
+        const tracked = daemonPi({ happySessionMetadataFromLocalWebhook: metadata });
+
+        webhook('other-session', createPiMetadata({ machineId: 'machine-b' }), createEncryption(2));
+
+        expect(tracked.happySessionId).toBe('daemon-session');
+        expect(tracked.happySessionMetadataFromLocalWebhook).toBe(metadata);
+        expect(store.persistSession).not.toHaveBeenCalled();
+      });
+
+      it('accepts a pi replacement when only one side carries a machineId', () => {
+        const tracked = daemonPi({ happySessionMetadataFromLocalWebhook: createPiMetadata() });
+        webhook('next-session', createPiMetadata({ machineId: 'machine-a' }));
+        expect(tracked.happySessionId).toBe('next-session');
+      });
+
+      // Documents the residual race: a daemon entry has no id before its first
+      // report, so whichever report arrives first fills it (the webhook cannot
+      // tell a forgery from the real session). The legitimate report then counts
+      // as a replacement: accepted when machineIds agree, ignored when the
+      // forgery carried a different one.
+      describe('racing pi report before the legitimate first report', () => {
+        const pending = () => {
+          const tracked = daemonPi({ happySessionId: undefined, happySessionMetadataFromLocalWebhook: undefined });
+          const awaiter = vi.fn();
+          pidToAwaiter.set(4242, awaiter);
+          return { tracked, awaiter };
+        };
+
+        it('takes the racing report as the first report; the legitimate report then replaces it when machineIds agree', () => {
+          const { tracked, awaiter } = pending();
+
+          webhook('forged-session', createPiMetadata({ machineId: 'machine-a' }));
+          expect(tracked.happySessionId).toBe('forged-session');
+          expect(awaiter).toHaveBeenCalledWith(tracked);
+
+          webhook('real-session', createPiMetadata({ machineId: 'machine-a' }));
+          expect(tracked.happySessionId).toBe('real-session');
+          expect(store.removePersistedSession).toHaveBeenCalledWith('forged-session');
+          expect(awaiter).toHaveBeenCalledTimes(1);
+        });
+
+        it('keeps the racing report when the legitimate one has a different machineId', () => {
+          const { tracked } = pending();
+
+          webhook('forged-session', createPiMetadata({ machineId: 'machine-x' }));
+          webhook('real-session', createPiMetadata({ machineId: 'machine-a' }));
+
+          expect(tracked.happySessionId).toBe('forged-session');
+        });
+      });
+
+      it('ignores a pi report against a reconnect child that has no metadata yet', () => {
+        const tracked = daemonPi({ spawnedAgent: undefined, happySessionMetadataFromLocalWebhook: undefined });
+        webhook('other-session', createPiMetadata(), createEncryption(2));
+        expect(tracked.happySessionId).toBe('daemon-session');
+        expect(store.persistSession).not.toHaveBeenCalled();
+      });
+
+      it('lets the first report resolve the spawn awaiter, then replaces on a later new session', () => {
+        const tracked = daemonPi({ happySessionId: undefined, happySessionMetadataFromLocalWebhook: undefined });
+        const awaiter = vi.fn();
+        pidToAwaiter.set(4242, awaiter);
+
+        webhook('first-session', createPiMetadata());
+        expect(awaiter).toHaveBeenCalledTimes(1);
+        expect(awaiter).toHaveBeenCalledWith(tracked);
+        expect(tracked.happySessionId).toBe('first-session');
+        expect(store.removePersistedSession).not.toHaveBeenCalled();
+
+        webhook('second-session', createPiMetadata({ name: 'next' }));
+        expect(awaiter).toHaveBeenCalledTimes(1);
+        expect(tracked.happySessionId).toBe('second-session');
+        expect(store.removePersistedSession).toHaveBeenCalledWith('first-session');
+      });
     });
   });
 
