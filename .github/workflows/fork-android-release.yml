@@ -4,14 +4,21 @@ name: Android Release
 # com.slopus.happy.preview, "Happy (preview)") from this fork's android/main
 # (upstream main + fork patches) and publishes the APK as a GitHub Release.
 #
-# Signed with the fork's own preview key (secrets HAPPY_PREVIEW_*), so every
-# build installs over the previous one and keeps the login. versionCode is
-# minutes since 2026-01-01 UTC, so it always grows. Obtainium can track this
-# repo's latest release (the CLI releases are prereleases, never Latest).
+# Versions are the fork's own X.Y.Z (from 2.0.0; the React Native app was
+# 1.x), given at dispatch and higher than every earlier android-v* release.
+# Names: tag android-vX.Y.Z, title "Happy Android vX.Y.Z", asset
+# happy-android-vX.Y.Z.apk. versionCode = 1000000 + X*10000 + Y*100 + Z, so it
+# grows with the version. Signed with the fork's preview key (secrets
+# HAPPY_PREVIEW_*): every build installs over the previous one and keeps the
+# login. Obtainium can track this repo's latest release (the CLI releases are
+# prereleases, never Latest).
 
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: Version X.Y.Z (Y, Z below 100), higher than the last android-v* release
+        required: true
       ref:
         description: Branch, tag or commit of Ansarac/happy
         default: android/main
@@ -40,19 +47,31 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      - name: Version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^([1-9][0-9]*)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] || { echo "version must be X.Y.Z with Y, Z below 100, got '$VERSION'"; exit 1; }
+          code=$(( 1000000 + BASH_REMATCH[1] * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName' | sed -n 's/^android-v//p' | sort -V | tail -1)
+          if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$VERSION" | sort -V | tail -1)" != "$VERSION" -o "$last" = "$VERSION" ]; then
+            echo "version $VERSION is not above the last release $last"; exit 1
+          fi
+          echo "HAPPY_VERSION_NAME=$VERSION" >> "$GITHUB_ENV"
+          echo "HAPPY_VERSION_CODE=$code" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Signing key and version
+      - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.HAPPY_PREVIEW_KEYSTORE_BASE64 }}
         run: |
           test -n "$KEYSTORE_BASE64" || { echo "secret HAPPY_PREVIEW_KEYSTORE_BASE64 is missing"; exit 1; }
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/preview.jks"
           echo "HAPPY_PREVIEW_KEYSTORE=$RUNNER_TEMP/preview.jks" >> "$GITHUB_ENV"
-          echo "HAPPY_VERSION_CODE=$(( ($(date -u +%s) - 1767225600) / 60 ))" >> "$GITHUB_ENV"
       - name: Assemble preview
         env:
           HAPPY_PREVIEW_KEYSTORE_PASSWORD: ${{ secrets.HAPPY_PREVIEW_KEYSTORE_PASSWORD }}
@@ -67,19 +86,17 @@ jobs:
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
           cert=$("$apksigner" verify --print-certs "$src" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
           test "$cert" = "$EXPECTED_CERT_SHA256" || { echo "unexpected signing certificate: $cert"; exit 1; }
-          version_name=$(sed -n 's/^val defaultVersionName = "\(.*\)"$/\1/p' app/build.gradle.kts)
-          sha=$(git rev-parse --short HEAD)
-          tag="android-${version_name}-${HAPPY_VERSION_CODE}"
-          dst="app/build/outputs/apk/preview/happy-preview-${version_name}-${HAPPY_VERSION_CODE}.apk"
           rm -f "$RUNNER_TEMP/preview.jks"
+          dst="app/build/outputs/apk/preview/happy-android-v${HAPPY_VERSION_NAME}.apk"
           mv "$src" "$dst"
-          { echo "path=packages/happy-android/$dst"; echo "tag=$tag"; echo "sha=$sha"; echo "version_name=$version_name"; } >> "$GITHUB_OUTPUT"
+          upstream=$(sed -n 's/^val defaultVersionName = "\(.*\)"$/\1/p' app/build.gradle.kts)
+          { echo "path=packages/happy-android/$dst"; echo "sha=$(git rev-parse --short HEAD)"; echo "upstream=$upstream"; } >> "$GITHUB_OUTPUT"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: .
         run: |
-          gh release create "${{ steps.apk.outputs.tag }}" "${{ steps.apk.outputs.path }}" \
+          gh release create "android-v${HAPPY_VERSION_NAME}" "${{ steps.apk.outputs.path }}" \
             --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" --latest \
-            --title "Happy Android ${{ steps.apk.outputs.version_name }} (${HAPPY_VERSION_CODE})" \
-            --notes "Native Android client, preview variant (com.slopus.happy.preview), from \`${{ inputs.ref }}\` at ${{ steps.apk.outputs.sha }}. Signed with the fork's preview key: installs over the previous build and keeps the login."
+            --title "Happy Android v${HAPPY_VERSION_NAME}" \
+            --notes "Native Android client (com.slopus.happy.preview, versionCode ${HAPPY_VERSION_CODE}) from \`${{ inputs.ref }}\` at ${{ steps.apk.outputs.sha }}, on upstream ${{ steps.apk.outputs.upstream }}. Signed with the fork's preview key: installs over the previous build and keeps the login."
