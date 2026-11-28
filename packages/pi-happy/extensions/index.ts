@@ -29,7 +29,7 @@ import {
   type PiHappyEventMap,
   type PiHappyExtensionContext,
   type PiHappyLiveRefs,
-  type PiHappyTurnEndEvent,
+  type PiHappyAgentEndEvent,
 } from './types';
 import {
   ConnectionUIManager,
@@ -222,31 +222,20 @@ function hasStringDelta(
   return event.type === type && typeof event.delta === 'string';
 }
 
-function isFailedTurn(event: PiHappyTurnEndEvent): boolean {
-  return isAssistantMessage(event.message) && event.message.stopReason === 'error';
-}
+/**
+ * Status of a finished pi run, from its last assistant message. pi's `agent_end`
+ * carries the messages the run produced; a run that failed or was aborted ends on
+ * an assistant message with stopReason 'error' or 'aborted'.
+ */
+export function inferRunEndStatus(event: Pick<PiHappyAgentEndEvent, 'messages'>): SessionTurnEndStatus {
+  const messages = Array.isArray(event.messages) ? event.messages : [];
+  const last = [...messages].reverse().find(isAssistantMessage);
 
-function isCancelledTurn(event: PiHappyTurnEndEvent, ctx: Pick<PiHappyExtensionContext, 'isIdle'>): boolean {
-  if (isAssistantMessage(event.message) && event.message.stopReason === 'aborted') {
-    return true;
-  }
-
-  return ctx.isIdle()
-    && event.toolResults.length === 0
-    && isAssistantMessage(event.message)
-    && Array.isArray(event.message.content)
-    && event.message.content.length === 0;
-}
-
-export function inferTurnEndStatus(
-  event: PiHappyTurnEndEvent,
-  ctx: Pick<PiHappyExtensionContext, 'isIdle'>,
-): SessionTurnEndStatus {
-  if (isFailedTurn(event)) {
+  if (last?.stopReason === 'error') {
     return 'failed';
   }
 
-  return isCancelledTurn(event, ctx) ? 'cancelled' : 'completed';
+  return last?.stopReason === 'aborted' ? 'cancelled' : 'completed';
 }
 
 async function maybeNotifyDaemon(runtime: BridgeRuntime, daemonStateFile: string): Promise<void> {
@@ -430,6 +419,12 @@ async function connectNewSession(
   }
 }
 
+/**
+ * Longest a reload may wait for the server when refreshing metadata. pi awaits
+ * session_start without a timeout, so an unreachable server must not hold it up.
+ */
+export const RELOAD_METADATA_BUDGET_MS = 4_000;
+
 /** reload: the Happy session continues; only the live pi/ctx and UI binding change. */
 async function keepSessionAcrossReload(
   pi: PiExtensionApiLike,
@@ -441,7 +436,7 @@ async function keepSessionAcrossReload(
 
   // Tools, commands and the model can differ after a reload.
   const patch = collectMetadataPatch(pi, ctx);
-  await client.updateMetadata(metadata => ({ ...metadata, ...patch }));
+  await client.updateMetadata(metadata => ({ ...metadata, ...patch }), { budgetMs: RELOAD_METADATA_BUDGET_MS });
 }
 
 function bindUiManager(runtime: BridgeRuntime, ctx: PiHappyExtensionContext): ConnectionUIManager {
@@ -642,34 +637,26 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
   // Agent events
   // ---------------------------------------------------------------------------
 
+  // One Happy turn spans one pi run (agent_start .. agent_end). pi's turn_start and
+  // turn_end fire per LLM call, so a prompt that uses tools would otherwise show up
+  // as several turns and several "ready" events in the app. Steer and follow-up
+  // messages typed during a run are drained inside the same run.
   registerSafeHandler('agent_start', async (_event, _ctx) => {
     runtime.thinking = true;
     runtime.client?.keepAlive(true, 'local');
+
+    if (runtime.mapper) {
+      sendEnvelopes(runtime, runtime.mapper.startTurn());
+    }
   });
 
-  registerSafeHandler('agent_end', async (_event, _ctx) => {
+  registerSafeHandler('agent_end', async (event, _ctx) => {
     runtime.thinking = false;
     runtime.client?.keepAlive(false, 'local');
-  });
 
-  // ---------------------------------------------------------------------------
-  // Turn events
-  // ---------------------------------------------------------------------------
-
-  registerSafeHandler('turn_start', async (_event, _ctx) => {
-    if (!runtime.mapper) {
-      return;
+    if (runtime.mapper) {
+      sendEnvelopes(runtime, runtime.mapper.endTurn(inferRunEndStatus(event)));
     }
-
-    sendEnvelopes(runtime, runtime.mapper.startTurn());
-  });
-
-  registerSafeHandler('turn_end', async (event, ctx) => {
-    if (!runtime.mapper) {
-      return;
-    }
-
-    sendEnvelopes(runtime, runtime.mapper.endTurn(inferTurnEndStatus(event, ctx)));
   });
 
   // ---------------------------------------------------------------------------

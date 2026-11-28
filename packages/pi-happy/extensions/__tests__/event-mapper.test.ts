@@ -263,7 +263,7 @@ describe('PiSessionMapper', () => {
         expect(envelope.turn).toBe(turn);
       }
 
-      // pi's own turn_start after the lazy open is a no-op; turn_end closes it.
+      // agent_start after the lazy open is a no-op; agent_end closes it.
       expect(mapper.startTurn()).toEqual([]);
       expect(mapper.endTurn('completed').at(-1)).toMatchObject({ turn, ev: { t: 'turn-end' } });
     });

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   getConnectionStatusLabel,
-  inferTurnEndStatus,
+  inferRunEndStatus,
   PI_HAPPY_CONNECTED_STATUS,
   PI_HAPPY_CONNECTING_STATUS,
   PI_HAPPY_DISCONNECTED_STATUS,
@@ -18,29 +18,15 @@ describe('pi-happy index helpers', () => {
     expect(getConnectionStatusLabel(ConnectionState.Offline)).toBe(PI_HAPPY_OFFLINE_STATUS);
   });
 
-  it('marks aborted turns as cancelled', () => {
-    expect(inferTurnEndStatus({
-      message: {
-        role: 'assistant',
-        stopReason: 'aborted',
-        content: [],
-      },
-      toolResults: [],
-    }, {
-      isIdle: () => true,
+  it('marks aborted runs as cancelled', () => {
+    expect(inferRunEndStatus({
+      messages: [{ role: 'assistant', stopReason: 'aborted', content: [] }],
     })).toBe('cancelled');
   });
 
-  it('defaults non-aborted turns to completed', () => {
-    expect(inferTurnEndStatus({
-      message: {
-        role: 'assistant',
-        stopReason: 'stop',
-        content: [{ type: 'text', text: 'done' }],
-      },
-      toolResults: [{ toolCallId: 'tool-1' }],
-    }, {
-      isIdle: () => true,
+  it('defaults other runs to completed', () => {
+    expect(inferRunEndStatus({
+      messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'done' }] }],
     })).toBe('completed');
   });
 });

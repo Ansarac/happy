@@ -72,19 +72,8 @@ export interface PiHappyAgentStartEvent {
 
 export interface PiHappyAgentEndEvent {
   type?: 'agent_end';
-}
-
-export interface PiHappyTurnStartEvent {
-  type?: 'turn_start';
-  turnIndex?: number;
-  timestamp?: number;
-}
-
-export interface PiHappyTurnEndEvent {
-  type?: 'turn_end';
-  turnIndex?: number;
-  message: unknown;
-  toolResults: unknown[];
+  /** Messages the run produced (pi `AgentEndEvent.messages`). */
+  messages?: unknown[];
 }
 
 export type PiHappyAssistantMessageEvent =
@@ -135,8 +124,6 @@ export interface PiHappyEventMap {
   input: PiHappyInputEvent;
   agent_start: PiHappyAgentStartEvent;
   agent_end: PiHappyAgentEndEvent;
-  turn_start: PiHappyTurnStartEvent;
-  turn_end: PiHappyTurnEndEvent;
   message_update: PiHappyMessageUpdateEvent;
   tool_execution_start: PiHappyToolExecutionStartEvent;
   tool_execution_end: PiHappyToolExecutionEndEvent;

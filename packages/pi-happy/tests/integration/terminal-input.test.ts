@@ -91,7 +91,7 @@ describe.sequential('pi-happy integration: terminal input and tool results', () 
   it('sends tool output and the error flag to the server', async () => {
     const { harness, session } = await startSession();
 
-    await harness.dispatch('turn_start', { turnIndex: 0 });
+    await harness.dispatch('agent_start', {});
     await harness.dispatch('tool_execution_start', { toolCallId: 't1', toolName: 'bash', args: { command: 'false' } });
     await harness.dispatch('tool_execution_end', {
       toolCallId: 't1',

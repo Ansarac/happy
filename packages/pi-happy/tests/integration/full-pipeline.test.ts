@@ -91,7 +91,6 @@ describe.sequential('pi-happy integration: full pipeline', () => {
     });
 
     await harness.dispatch('agent_start', {});
-    await harness.dispatch('turn_start', { turnIndex: 0 });
 
     for (const chunk of ['Hello', ' ', 'from', ' ', 'pi']) {
       await harness.dispatch('message_update', {
@@ -114,15 +113,9 @@ describe.sequential('pi-happy integration: full pipeline', () => {
       });
     }
 
-    await harness.dispatch('turn_end', {
-      message: {
-        role: 'assistant',
-        stopReason: 'stop',
-        content: [{ type: 'text', text: 'Done now' }],
-      },
-      toolResults: [{ toolCallId: 'tool-1' }],
+    await harness.dispatch('agent_end', {
+      messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Done now' }] }],
     });
-    await harness.dispatch('agent_end', {});
 
     await waitFor(
       () => server!.getSessionEnvelopes(session.id).length >= 6,

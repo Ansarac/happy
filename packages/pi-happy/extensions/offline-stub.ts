@@ -5,6 +5,11 @@ import type { SessionEnvelope, UserMessage } from '@slopus/happy-wire';
 import { ConnectionState } from './types';
 import type { HappySessionAgentState, HappySessionMetadata } from './happy-session-client';
 
+export interface UpdateMetadataOptions {
+  /** Upper bound in ms for the whole update, retries included; the update is dropped when it runs out. */
+  budgetMs?: number;
+}
+
 export interface HappySessionClientLike {
   readonly sessionId: string;
   readonly rpcHandlerManager: {
@@ -23,7 +28,7 @@ export interface HappySessionClientLike {
   sendSessionProtocolMessage(envelope: SessionEnvelope): void;
   keepAlive(thinking: boolean, mode?: 'local' | 'remote'): void;
   sendSessionDeath(): void;
-  updateMetadata(handler: (metadata: HappySessionMetadata) => HappySessionMetadata): Promise<void>;
+  updateMetadata(handler: (metadata: HappySessionMetadata) => HappySessionMetadata, options?: UpdateMetadataOptions): Promise<void>;
   updateAgentState(handler: (agentState: HappySessionAgentState | null) => HappySessionAgentState | null): Promise<void>;
   updateLifecycleState(state: string): Promise<void>;
   flush(): Promise<void>;
@@ -96,9 +101,12 @@ export class OfflineHappySessionStub extends EventEmitter implements HappySessio
     this.liveClient?.sendSessionDeath();
   }
 
-  async updateMetadata(handler: (metadata: HappySessionMetadata) => HappySessionMetadata): Promise<void> {
+  async updateMetadata(
+    handler: (metadata: HappySessionMetadata) => HappySessionMetadata,
+    options?: UpdateMetadataOptions,
+  ): Promise<void> {
     if (this.liveClient) {
-      await this.liveClient.updateMetadata(handler);
+      await this.liveClient.updateMetadata(handler, options);
       this.metadata = this.liveClient.getMetadata();
       return;
     }

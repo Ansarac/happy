@@ -16,7 +16,7 @@ import {
 import { io, type Socket } from 'socket.io-client';
 
 import type { PiHappyCredentials } from './credentials';
-import { createOfflineSessionStub, type HappySessionClientLike } from './offline-stub';
+import { createOfflineSessionStub, type HappySessionClientLike, type UpdateMetadataOptions } from './offline-stub';
 import { ConnectionState } from './types';
 import { AsyncLock } from '../vendor/async-lock';
 import { describeError, logger } from '../vendor/logger';
@@ -574,14 +574,30 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
     this.socket.emit('session-end', { sid: this.sessionId, time: Date.now() });
   }
 
-  async updateMetadata(handler: (metadata: HappySessionMetadata) => HappySessionMetadata): Promise<void> {
-    await this.metadataLock.inLock(async () => {
+  /**
+   * `options.budgetMs` bounds the whole call (lock wait, acks and retries). Without
+   * it the update retries until it succeeds or the client is closed. When the
+   * budget runs out the update is dropped, the retry loop stops, and the promise
+   * resolves.
+   */
+  async updateMetadata(
+    handler: (metadata: HappySessionMetadata) => HappySessionMetadata,
+    options: UpdateMetadataOptions = {},
+  ): Promise<void> {
+    const deadline = options.budgetMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + options.budgetMs;
+
+    const run = this.metadataLock.inLock(async () => {
       await backoff(async () => {
         if (this.closed) {
           return;
         }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          logger.debug('[HappySessionClient] metadata update budget exhausted; dropping update');
+          return;
+        }
         const updated = handler(this.metadata);
-        const answer = await this.socket.timeout(ACK_TIMEOUT_MS).emitWithAck('update-metadata', {
+        const answer = await this.socket.timeout(Math.min(ACK_TIMEOUT_MS, remaining)).emitWithAck('update-metadata', {
           sid: this.sessionId,
           expectedVersion: this.metadataVersion,
           metadata: encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated)),
@@ -602,6 +618,16 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
         }
       });
     });
+
+    if (!Number.isFinite(deadline)) {
+      await run;
+      return;
+    }
+
+    // The loop notices the deadline on its next attempt (after at most one backoff
+    // pause); the caller must not wait for that.
+    run.catch(() => undefined);
+    await withTimer(Math.max(0, deadline - Date.now()), wait => Promise.race([run, wait]));
   }
 
   async updateAgentState(

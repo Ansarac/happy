@@ -48,7 +48,8 @@ vi.mock('axios', () => ({
 }));
 
 import piHappyExtension, {
-  inferTurnEndStatus,
+  inferRunEndStatus,
+  RELOAD_METADATA_BUDGET_MS,
   PI_HAPPY_CONNECTED_STATUS,
   PI_HAPPY_DISCONNECTED_STATUS,
   PI_HAPPY_NOT_LOGGED_IN_STATUS,
@@ -306,21 +307,14 @@ describe('pi-happy event wiring', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(client.keepAlive).toHaveBeenCalledWith(true, 'local');
 
-    await handlers.turn_start?.({}, ctx);
     await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'Hello' } }, ctx);
     await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: ' world' } }, ctx);
     await handlers.tool_execution_start?.({ toolCallId: 'tool-1', toolName: 'bash', args: { command: 'ls -la' } }, ctx);
     await handlers.tool_execution_end?.({ toolCallId: 'tool-1' }, ctx);
     await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'Done.' } }, ctx);
-    await handlers.turn_end?.({
-      message: {
-        role: 'assistant',
-        stopReason: 'stop',
-        content: [{ type: 'text', text: 'Done.' }],
-      },
-      toolResults: [{ toolCallId: 'tool-1' }],
+    await handlers.agent_end?.({
+      messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Done.' }] }],
     }, ctx);
-    await handlers.agent_end?.({}, ctx);
 
     expect(client.sentEnvelopes.map(envelope => envelope.ev.t)).toEqual([
       'turn-start',
@@ -431,7 +425,7 @@ describe('pi-happy event wiring', () => {
         expectArchived(first!);
         expectUntouched(second!);
 
-        await handlers.turn_start?.({}, ctx);
+        await handlers.agent_start?.({}, ctx);
         expect(first!.sentEnvelopes).toHaveLength(0);
         expect(second!.sentEnvelopes).toHaveLength(1);
         expect(second!.sentEnvelopes[0]).toMatchObject({ ev: { t: 'turn-start' } });
@@ -481,9 +475,27 @@ describe('pi-happy event wiring', () => {
       expectUntouched(first!);
       expect(first!.getMetadata()).toMatchObject({ tools: ['read', 'bash', 'new-tool'] });
 
-      await handlers.turn_start?.({}, ctx);
+      await handlers.agent_start?.({}, ctx);
       expect(first!.sentEnvelopes).toHaveLength(1);
       expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+    });
+
+    it('session_start reload bounds the metadata refresh', async () => {
+      configure();
+      const [first] = queueClients(1);
+      const { pi, handlers } = createPiApiStub();
+      const ctx = createContext();
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+      first!.updateMetadata.mockClear();
+      await handlers.session_shutdown?.({ reason: 'reload' }, ctx);
+      await handlers.session_start?.({ reason: 'reload' }, ctx);
+
+      expect(RELOAD_METADATA_BUDGET_MS).toBeGreaterThanOrEqual(3_000);
+      expect(RELOAD_METADATA_BUDGET_MS).toBeLessThanOrEqual(5_000);
+      expect(first!.updateMetadata).toHaveBeenCalledTimes(1);
+      expect(first!.updateMetadata).toHaveBeenCalledWith(expect.any(Function), { budgetMs: RELOAD_METADATA_BUDGET_MS });
     });
 
     it('session_shutdown quit archives, sends session-end, flushes and closes the client', async () => {
@@ -564,7 +576,7 @@ describe('pi-happy event wiring', () => {
         expectUntouched(first!);
 
         // Outbound events from the new runner reach the same Happy client.
-        await fresh.handlers.turn_start?.({}, newCtx);
+        await fresh.handlers.agent_start?.({}, newCtx);
         expect(first!.sentEnvelopes).toHaveLength(1);
 
         // Phone -> pi goes to the new pi and ctx, never the stale ones.
@@ -679,7 +691,7 @@ describe('pi-happy event wiring', () => {
       const { client, pi, ctx } = await start();
       (ctx.isIdle as ReturnType<typeof vi.fn>).mockReturnValue(false);
 
-      await pi.handlers.turn_start?.({}, ctx);
+      await pi.handlers.agent_start?.({}, ctx);
       await pi.handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'Working on it' } }, ctx);
       await pi.handlers.input?.({ text: 'also run the tests', source: 'interactive', streamingBehavior: 'steer' }, ctx);
 
@@ -774,7 +786,7 @@ describe('pi-happy event wiring', () => {
     it('sends the tool output and error flag on tool-call-end', async () => {
       const { client, handlers, ctx } = await start();
 
-      await handlers.turn_start?.({}, ctx);
+      await handlers.agent_start?.({}, ctx);
       await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'bash', args: { command: 'cat nope' } }, ctx);
       await handlers.tool_execution_end?.({
         toolCallId: 't1',
@@ -798,7 +810,7 @@ describe('pi-happy event wiring', () => {
     it('does not send cards for nested tool calls', async () => {
       const { client, handlers, ctx } = await start();
 
-      await handlers.turn_start?.({}, ctx);
+      await handlers.agent_start?.({}, ctx);
       await handlers.tool_execution_start?.({ toolCallId: 'p', toolName: 'execute', args: {} }, ctx);
       await handlers.tool_execution_start?.({ toolCallId: 'c', toolName: 'read', args: {}, parentToolCallId: 'p' }, ctx);
       await handlers.tool_execution_end?.({ toolCallId: 'c', toolName: 'read', result: 'x', isError: false, parentToolCallId: 'p' }, ctx);
@@ -810,14 +822,11 @@ describe('pi-happy event wiring', () => {
     it('every agent envelope carries a turn, even when the client joined mid-turn', async () => {
       const { client, handlers, ctx } = await start();
 
-      // No turn_start seen (e.g. /happy-connect or a session created mid-turn).
+      // No agent_start seen (e.g. /happy-connect or a session created mid-turn).
       await handlers.message_update?.({ assistantMessageEvent: { type: 'thinking_delta', delta: 'hmm' } }, ctx);
       await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'bash', args: {} }, ctx);
       await handlers.tool_execution_end?.({ toolCallId: 't1', toolName: 'bash', result: 'ok', isError: false }, ctx);
-      await handlers.turn_end?.({
-        message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x' }] },
-        toolResults: [{}],
-      }, ctx);
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x' }] }] }, ctx);
 
       const agentEnvelopes = client.sentEnvelopes.filter(e => e.role === 'agent');
       expect(agentEnvelopes.length).toBeGreaterThan(3);
@@ -936,7 +945,7 @@ describe('pi-happy event wiring', () => {
 
         piHappyExtension(pi);
         await handlers.session_start?.({ reason: 'startup' }, ctx);
-        await handlers.turn_start?.({}, ctx);
+        await handlers.agent_start?.({}, ctx);
 
         expect(output).toEqual([]);
       });
@@ -1016,7 +1025,7 @@ describe('pi-happy event wiring', () => {
 
         expect(mockAxiosPost).not.toHaveBeenCalled();
         expect(notifications(ctx)).not.toContain('📱 Happy: Reconnected!');
-        await handlers.turn_start?.({}, ctx);
+        await handlers.agent_start?.({}, ctx);
         expect(recovered.sentEnvelopes).toHaveLength(0);
       });
 
@@ -1037,7 +1046,7 @@ describe('pi-happy event wiring', () => {
         const recovered = new FakeSessionClient('session-recovered', ConnectionState.Connected, { flavor: 'pi' });
         await onSessionSwap(recovered);
 
-        await handlers.turn_start?.({}, ctx);
+        await handlers.agent_start?.({}, ctx);
         expect(second!.sentEnvelopes).toHaveLength(1);
         expect(recovered.sentEnvelopes).toHaveLength(0);
         expect(mockAxiosPost).not.toHaveBeenCalledWith(
@@ -1073,19 +1082,34 @@ describe('pi-happy event wiring', () => {
     });
 
     describe('turn status and open turns on shutdown (finding 6)', () => {
-      const idle = { isIdle: () => true };
+      const run = (stopReason: string, content: unknown[] = [{ type: 'text', text: 'x' }]) =>
+        ({ messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', stopReason, content }] });
 
       it('stopReason error is failed, aborted is cancelled, stop is completed', () => {
-        const turn = (stopReason: string, content: unknown[] = [{ type: 'text', text: 'x' }]) =>
-          ({ message: { role: 'assistant', stopReason, content }, toolResults: [] });
-
-        expect(inferTurnEndStatus(turn('error'), idle)).toBe('failed');
-        expect(inferTurnEndStatus(turn('error', []), idle)).toBe('failed');
-        expect(inferTurnEndStatus(turn('aborted'), idle)).toBe('cancelled');
-        expect(inferTurnEndStatus(turn('stop'), idle)).toBe('completed');
+        expect(inferRunEndStatus(run('error'))).toBe('failed');
+        expect(inferRunEndStatus(run('error', []))).toBe('failed');
+        expect(inferRunEndStatus(run('aborted'))).toBe('cancelled');
+        expect(inferRunEndStatus(run('stop'))).toBe('completed');
+        expect(inferRunEndStatus(run('toolUse'))).toBe('completed');
       });
 
-      it('turn_end with an errored assistant message sends turn-end failed', async () => {
+      it('the status comes from the last assistant message of the run', () => {
+        const tool = { role: 'toolResult', toolCallId: 't1', content: [] };
+        expect(inferRunEndStatus({
+          messages: [
+            { role: 'assistant', stopReason: 'error', content: [] },
+            { role: 'assistant', stopReason: 'stop', content: [] },
+            tool,
+          ],
+        })).toBe('completed');
+        expect(inferRunEndStatus({
+          messages: [{ role: 'assistant', stopReason: 'toolUse', content: [] }, tool, { role: 'assistant', stopReason: 'aborted', content: [] }],
+        })).toBe('cancelled');
+        expect(inferRunEndStatus({ messages: [] })).toBe('completed');
+        expect(inferRunEndStatus({})).toBe('completed');
+      });
+
+      it('agent_end with an errored assistant message sends turn-end failed', async () => {
         configure();
         const [first] = queueClients(1);
         const { pi, handlers } = createPiApiStub();
@@ -1093,10 +1117,76 @@ describe('pi-happy event wiring', () => {
         piHappyExtension(pi);
         await handlers.session_start?.({ reason: 'startup' }, ctx);
 
-        await handlers.turn_start?.({}, ctx);
-        await handlers.turn_end?.({ message: { role: 'assistant', stopReason: 'error', content: [] }, toolResults: [] }, ctx);
+        await handlers.agent_start?.({}, ctx);
+        await handlers.agent_end?.({ messages: [{ role: 'assistant', stopReason: 'error', content: [] }] }, ctx);
 
         expect(first!.sentEnvelopes.at(-1)).toMatchObject({ ev: { t: 'turn-end', status: 'failed' } });
+      });
+
+      it('agent_end with an aborted assistant message sends turn-end cancelled', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        await handlers.agent_start?.({}, ctx);
+        await handlers.agent_end?.({ messages: [{ role: 'assistant', stopReason: 'aborted', content: [] }] }, ctx);
+
+        expect(first!.sentEnvelopes.at(-1)).toMatchObject({ ev: { t: 'turn-end', status: 'cancelled' } });
+      });
+
+      it('one prompt with tool use and a steer message is one Happy turn, closed at agent_end', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        const assistant = (stopReason: string) => ({ role: 'assistant', stopReason, content: [] });
+        await handlers.agent_start?.({}, ctx);
+        // pi's per-LLM-call turn_start / turn_end are not mapped at all.
+        expect(Object.keys(handlers)).not.toContain('turn_start');
+        expect(Object.keys(handlers)).not.toContain('turn_end');
+        // LLM call 1: text and a tool call
+        await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'looking' } }, ctx);
+        await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'read', args: {} }, ctx);
+        await handlers.tool_execution_end?.({ toolCallId: 't1', toolName: 'read', result: 'ok', isError: false }, ctx);
+        // a steer message typed during the run
+        await handlers.input?.({ text: 'and the tests', source: 'interactive', streamingBehavior: 'steer' }, ctx);
+        // LLM call 2
+        await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'done' } }, ctx);
+        await handlers.agent_end?.({ messages: [assistant('toolUse'), assistant('stop')] }, ctx);
+
+        const agent = first!.sentEnvelopes.filter(e => e.role === 'agent');
+        expect(agent.map(e => e.ev.t)).toEqual(['turn-start', 'text', 'tool-call-start', 'tool-call-end', 'text', 'turn-end']);
+        expect(new Set(agent.map(e => e.turn)).size).toBe(1);
+        expect(agent.at(-1)).toMatchObject({ ev: { t: 'turn-end', status: 'completed' } });
+        expect(first!.sentEnvelopes.filter(e => e.role === 'user')).toHaveLength(1);
+
+        // The next prompt is a new turn.
+        await handlers.agent_start?.({}, ctx);
+        const starts = first!.sentEnvelopes.filter(e => e.ev.t === 'turn-start');
+        expect(starts).toHaveLength(2);
+        expect(starts[1].turn).not.toBe(starts[0].turn);
+      });
+
+      it('agent_end fails the tool calls that are still open', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        await handlers.agent_start?.({}, ctx);
+        await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'bash', args: {} }, ctx);
+        await handlers.agent_end?.({ messages: [{ role: 'assistant', stopReason: 'aborted', content: [] }] }, ctx);
+
+        expect(first!.sentEnvelopes.map(e => e.ev.t)).toEqual(['turn-start', 'tool-call-start', 'tool-call-end', 'turn-end']);
+        expect(first!.sentEnvelopes[2]).toMatchObject({ ev: { t: 'tool-call-end', isError: true } });
       });
 
       it('quit closes an open turn as cancelled and fails its running tool call, before archiving', async () => {
@@ -1107,7 +1197,7 @@ describe('pi-happy event wiring', () => {
         piHappyExtension(pi);
         await handlers.session_start?.({ reason: 'startup' }, ctx);
 
-        await handlers.turn_start?.({}, ctx);
+        await handlers.agent_start?.({}, ctx);
         await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'working' } }, ctx);
         await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'bash', args: {} }, ctx);
         await handlers.session_shutdown?.({ reason: 'quit' }, ctx);
@@ -1132,13 +1222,10 @@ describe('pi-happy event wiring', () => {
         piHappyExtension(stub.pi);
         await stub.handlers.session_start?.({ reason: 'startup' }, ctx);
 
-        await stub.handlers.turn_start?.({}, ctx);
+        await stub.handlers.agent_start?.({}, ctx);
         await commands.get('happy-connect')!.handler('', ctx);
         await stub.handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'x' } }, ctx);
-        await stub.handlers.turn_end?.({
-          message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x' }] },
-          toolResults: [],
-        }, ctx);
+        await stub.handlers.agent_end?.({ messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x' }] }] }, ctx);
 
         expect(first!.sentEnvelopes.map(e => e.ev.t)).toEqual(['turn-start', 'text', 'turn-end']);
         expect(new Set(first!.sentEnvelopes.map(e => e.turn)).size).toBe(1);
@@ -1157,7 +1244,7 @@ describe('pi-happy event wiring', () => {
         await commands.get('happy-connect')!.handler('', ctx);
         mockLoadCredentials.mockResolvedValue(createCredentials());
         const [late] = queueClients(1);
-        await stub.handlers.turn_start?.({}, ctx);
+        await stub.handlers.agent_start?.({}, ctx);
 
         expect(late!.sentEnvelopes).toHaveLength(0);
         expect(mockCreateWithOfflineFallback).not.toHaveBeenCalled();
@@ -1185,7 +1272,7 @@ describe('pi-happy event wiring', () => {
         offline!.deliverUserMessage('from the closed one');
         expect(stub.sendUserMessage).toHaveBeenCalledTimes(2);
 
-        await stub.handlers.turn_start?.({}, ctx);
+        await stub.handlers.agent_start?.({}, ctx);
         expect(second!.sentEnvelopes).toHaveLength(1);
         expect(offline!.sentEnvelopes).toHaveLength(0);
       });

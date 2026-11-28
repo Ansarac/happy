@@ -82,7 +82,7 @@ describe.sequential('pi-happy integration: session switching', () => {
       secondSession.id,
     ]);
 
-    await harness.dispatch('turn_start', { turnIndex: 1 });
+    await harness.dispatch('agent_start', {});
     await waitFor(
       () => server!.getSessionEnvelopes(secondSession.id).length >= 1,
       10_000,
@@ -121,7 +121,7 @@ describe.sequential('pi-happy integration: session switching', () => {
     piHappyExtension(after.pi);
     await after.dispatch('session_start', { reason: 'reload' });
 
-    await after.dispatch('turn_start', { turnIndex: 1 });
+    await after.dispatch('agent_start', {});
     await waitFor(
       () => server!.getSessionEnvelopes(session.id).some(envelope => envelope.ev.t === 'turn-start'),
       10_000, 20, 'Expected outbound traffic on the same session after reload',

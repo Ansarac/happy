@@ -106,7 +106,7 @@ describe.sequential('pi-happy integration: offline and reconnect flows', () => {
     await server.waitForSocketConnection(session.id);
     await waitFor(() => harness.latestStatus() === STATUS_CONNECTED, 10_000, 20, 'Expected initial connected status');
 
-    await harness.dispatch('turn_start', { turnIndex: 0 });
+    await harness.dispatch('agent_start', {});
     await waitFor(
       () => server!.getSessionEnvelopes(session.id).length >= 1,
       10_000,

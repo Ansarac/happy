@@ -168,7 +168,7 @@ export class PiSessionMapper {
 
   /**
    * The app drops agent envelopes that carry no turn id. A client created in the
-   * middle of a turn (reconnect, /happy-connect) has not seen turn_start, so any
+   * middle of a turn (reconnect, /happy-connect) has not seen agent_start, so any
    * agent output opens a turn on demand.
    */
   private withOpenTurn(produce: () => SessionEnvelope[]): SessionEnvelope[] {

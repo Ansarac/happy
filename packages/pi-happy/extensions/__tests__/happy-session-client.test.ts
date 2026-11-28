@@ -768,6 +768,58 @@ describe('HappySessionClient', () => {
       expect(socketControl.socket.emitWithAck.mock.calls.length).toBeLessThanOrEqual(attemptsWhileOpen + 1);
     });
 
+    it('a budgeted metadata update gives up at the budget and its retry loop stops', async () => {
+      vi.useFakeTimers();
+      // Disconnected socket: every ack rejects after its timeout.
+      let timeoutMs = 0;
+      socketControl.socket.timeout.mockImplementation((ms: number) => {
+        timeoutMs = ms;
+        return socketControl.socket;
+      });
+      socketControl.socket.emitWithAck.mockImplementation(() => new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('operation has timed out')), timeoutMs);
+      }) as never);
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+      socketControl.socket.connected = false;
+
+      let done = false;
+      void client.updateMetadata(m => ({ ...m, tools: ['x'] }), { budgetMs: 4_000 }).then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(3_900);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(done).toBe(true);
+
+      // No ack waits longer than what was left of the budget.
+      expect(socketControl.socket.timeout.mock.calls.every(([ms]) => ms <= 4_000)).toBe(true);
+
+      // The loop is not still retrying in the background.
+      await vi.advanceTimersByTimeAsync(5_000);
+      const attempts = socketControl.socket.emitWithAck.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(socketControl.socket.emitWithAck.mock.calls.length).toBe(attempts);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a budgeted metadata update does not queue the archive behind a dead retry loop', async () => {
+      vi.useFakeTimers();
+      socketControl.socket.emitWithAck.mockRejectedValue(new Error('operation has timed out'));
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+
+      await Promise.all([
+        client.updateMetadata(m => m, { budgetMs: 1_000 }),
+        vi.advanceTimersByTimeAsync(1_000),
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const before = socketControl.socket.emitWithAck.mock.calls.length;
+
+      // The lock is free again: an unbudgeted update starts at once.
+      socketControl.socket.emitWithAck.mockResolvedValue({ result: 'success', version: 2, metadata: '' } as never);
+      void client.updateMetadata(m => m).catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(socketControl.socket.emitWithAck.mock.calls.length).toBe(before + 1);
+      await client.close();
+    });
+
     it('flush leaves no timer behind', async () => {
       vi.useFakeTimers();
       socketControl.socket.connected = true;

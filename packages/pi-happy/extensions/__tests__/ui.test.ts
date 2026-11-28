@@ -839,12 +839,9 @@ describe('piHappyExtension with UI, flag, and commands', () => {
       await handlers.session_start?.({ reason: 'startup' }, ctx);
 
       // Send some events that produce envelopes
-      await handlers.turn_start?.({}, ctx);
+      await handlers.agent_start?.({}, ctx);
       await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'Hello' } }, ctx);
-      await handlers.turn_end?.({
-        message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Hello' }] },
-        toolResults: [],
-      }, ctx);
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Hello' }] }] }, ctx);
 
       // Envelopes sent: turn-start, text, turn-end → 3
       expect(sentEnvelopes.length).toBeGreaterThanOrEqual(3);
