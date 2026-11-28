@@ -1,0 +1,208 @@
+# pi-happy: pi sessions in the Happy app
+
+## Goal
+
+Use the Happy app (this fork's builds, Android first) to follow and steer a
+**live, interactive pi session** running in a terminal, through this fork's own
+Happy server, with the same end-to-end encryption as the Happy CLI. Terminal and
+phone share one session: what is typed in either place shows in both.
+
+## Why this route
+
+Evaluated 2026-11-28 (pi 1.7.0) against the alternatives:
+
+| Option | Why not |
+|---|---|
+| Happier (happier-dev/happier) on this server | Its CLI needs routes this server lacks (`/v1/features`, `/v2/changes`, `/v1/account/encryption`, `/v2/sessions/:id/pending/*`, `.../messages/by-local-id/*`). It degrades on some 404s, but its compatibility policy covers only its own relays. A second relay means a second app and account. |
+| Paseo, Happier, HAPI | All drive pi as a child process (`pi --mode rpc`); the terminal TUI is not the session. |
+| pi-mobile, remote-pi, pirc, ... | No Happy app; most have no E2E with a self-hosted relay. |
+| `happy` wrapping pi like Claude | Happy's Claude path tails Claude's transcript and swaps a local/remote loop. pi already exposes everything through its extension API; wrapping would duplicate the TUI. |
+
+Upstream already started this: slopus/happy PR #918 (`ex3ndr/pi-plugin-system`,
+branched from upstream 2026-03-24, unmerged). One user ran it against a
+self-hosted server and reported one bug and its fix (PR comments). This plan
+ports that work onto this fork and pi 1.x.
+
+## Architecture
+
+```
+ terminal                                     phone
+┌──────────────────────────────┐            ┌──────────────┐
+│ pi (interactive TUI)          │            │ Happy app    │
+│  └─ pi-happy extension        │            │ (fork build) │
+│      ├─ EventMapper           │            └──────▲───────┘
+│      │   pi events → SessionEnvelope[]            │ E2E
+│      ├─ HappySessionClient    │  encrypted  ┌─────┴────────┐
+│      │   HTTP + Socket.IO  ───┼────────────►│ Happy server │
+│      ├─ InboundBridge         │◄────────────┤ (this fork)  │
+│      │   user msg → pi.sendUserMessage      └──────────────┘
+│      ├─ RPC handlers (files, bash, rg, abort)
+│      └─ SessionLifecycle ──── local webhook ──► happy daemon (optional)
+└──────────────────────────────┘
+```
+
+The extension is a **session client only**. It does not log in, spawn
+processes or own a machine identity: it reads `~/.happy/access.key` and
+`~/.happy/settings.json` written by `happy auth login` / the daemon, so the pi
+session appears under the same account and machine as Claude sessions.
+
+### Components (from PR #918, `packages/pi-happy/`)
+
+| Module | Role |
+|---|---|
+| `extensions/index.ts` | Entry: flag `--no-happy`, commands `/happy-status`, `/happy-connect`, `/happy-disconnect`, event wiring through `registerSafeHandler` (try/catch, failure counter, never blocks the agent loop). |
+| `extensions/event-mapper.ts` | Stateful pi → `SessionEnvelope` mapping (`@slopus/happy-wire` session protocol): text and thinking deltas, tool start/end, turn start/end with status. |
+| `extensions/happy-session-client.ts` | Creates the session (encrypted metadata and data key), Socket.IO connection, batched encrypted message send, cursor polling with `after_seq`, keepalive, RPC registration. |
+| `extensions/offline-stub.ts` | Starts offline, drops events, reconnects with backoff, then creates the real session. |
+| `extensions/inbound-messages.ts` | Phone messages → `pi.sendUserMessage()`; `deliverAs: "steer"` while streaming, a new turn when idle. |
+| `extensions/session-lifecycle.ts` | Metadata (`flavor: 'pi'`, `hostPid`, `path`, `machineId`, ...), daemon notification, archive on shutdown. |
+| `extensions/metadata-sync.ts` | Tools, commands, current model into metadata. |
+| `extensions/credentials*.ts`, `config.ts`, `settings.ts` | Legacy and dataKey credentials, `HAPPY_SERVER_URL`, `HAPPY_HOME_DIR`. |
+| `extensions/ui.ts` | Footer status and widget. |
+| `vendor/` | Copied from `happy-cli`: RPC handler manager, common handlers (read/write file, list dir, bash, ripgrep), path security, locks. |
+
+### Data flow
+
+- **pi → phone**: `message_update` (text/thinking deltas), `tool_execution_*`,
+  `turn_*`, `agent_*`, `model_select` → envelopes → encrypted → server → app.
+- **terminal input → phone**: `message_start` with `role: 'user'` → user
+  message envelope (missing in PR #918; see Port deltas).
+- **phone → pi**: server update → decrypt → `UserMessageSchema` →
+  `pi.sendUserMessage(text, { deliverAs })`. The echo of that message through
+  `message_start` must not be forwarded back (suppression flag).
+- **phone → machine**: RPC (files, bash, search, abort/kill) with the same
+  handlers and path checks as `happy-cli`. Same trust as a Claude session
+  today: a paired account is a shell on the machine.
+
+### Session lifecycle on pi 1.x
+
+pi 1.7 removed `session_switch`. One pi process can host several pi sessions
+over its life (`/new`, `/resume`, `/fork`):
+
+| pi event | Happy action |
+|---|---|
+| `session_start` `reason: startup` | create Happy session |
+| `session_start` `reason: new / resume / fork` | archive current Happy session, create a new one (same PID; daemon replaces its tracking) |
+| `session_start` `reason: reload` | keep the Happy session (extension reload) |
+| `session_shutdown` `reason: quit` | archive, `session-end`, close socket |
+| `session_shutdown` other reasons | ignore; the following `session_start` handles it |
+
+Resuming the *same* Happy session after `/resume` (one Happy session per pi
+session file) is a later improvement: store the Happy session id in the pi
+session via `pi.appendEntry` and reuse it.
+
+### Daemon
+
+PR #918 moves the daemon's session webhook into
+`happy-cli/src/daemon/sessionTracking.ts` and accepts a new session id for an
+already tracked PID (externally started). This fork's `daemon/run.ts` has 25
+commits since the PR's base, and its webhook also carries `encryption`, so the
+change is re-applied by hand, not cherry-picked. The daemon stays optional.
+
+### Packaging
+
+pi installs packages from npm, git or a local path, and loads TypeScript
+itself. The workspace dependencies (`happy-agent`, `@slopus/happy-wire`) are not
+on npm in this fork's versions, so:
+
+- development: `pi -e ./packages/pi-happy/extensions/index.ts`;
+- distribution: bundle `extensions/` and the workspace dependencies into one
+  ESM file (esbuild), keep `@earendil-works/*` and `typebox` external (pi
+  provides them; see pi `docs/packages.md`), publish the tarball on GitHub
+  Releases next to the CLI, install by unpacking it and `pi install <path>`.
+  Publishing to npm under a scope is the alternative; decide in Phase 4.
+
+## Port deltas against PR #918
+
+1. **Package manager**: this fork uses pnpm. Add `packages/pi-happy` to
+   `pnpm-workspace.yaml`; replace `yarn --cwd` scripts; drop the `yarn.lock`
+   change.
+2. **pi 1.x names**: peer dependencies `@mariozechner/pi-coding-agent`,
+   `@mariozechner/pi-tui`, `@sinclair/typebox` → `@earendil-works/pi-coding-agent`,
+   `@earendil-works/pi-tui`, `typebox`. Re-check every used type against
+   pi 1.7 `dist/core/extensions/types.d.ts`.
+3. **Events**: replace `session_switch` with `session_start.reason` and
+   `session_shutdown.reason` (table above). The other events used
+   (`agent_start/end`, `turn_start/end`, `message_update`,
+   `tool_execution_start/end`, `model_select`) exist in 1.7.
+4. **Terminal input to phone**: handle `message_start` for user messages,
+   with the suppression flag for phone-originated messages (PR comment by
+   jasondostal, 2026-05-14).
+5. **`happy-agent` exports**: add subpath exports `./api`, `./config`,
+   `./credentials`, `./encryption`, `./session`. The modules exist in this
+   fork's `packages/happy-agent/src`; check their signatures against what
+   pi-happy imports.
+6. **`happy-wire`**: this fork changed 18 files in `happy-wire`/`happy-agent`
+   since the PR base; re-check `SessionEnvelope`, `createEnvelope`,
+   `UserMessageSchema` usage.
+7. **Daemon**: re-apply the session-tracking change (above).
+8. **Server URL**: use the CLI's precedence (`happy-cli/src/configuration.ts`):
+   `HAPPY_SERVER_URL` > `serverUrl` in `~/.happy/settings.json` > upstream
+   default. PR #918 reads only the environment variable, so a self-hosted
+   server set through `settings.json` would be missed.
+9. **Windows**: vendored handlers come from `happy-cli`, which this fork tests
+   on Windows; check bash/rg handlers and path security under Git Bash and
+   cmd, and `HAPPY_HOME_DIR` resolution.
+
+## Phases
+
+Every task adds or updates tests; all tests pass before the next task.
+
+### Phase 1: Import and build
+- [ ] Copy `packages/pi-happy` from `slopus/pi-plugin-system`; keep
+      `vendor/VENDORED_FROM.md` and add the source commit.
+- [ ] pnpm workspace, scripts, peer dependencies (deltas 1, 2).
+- [ ] `happy-agent` subpath exports (delta 5).
+- [ ] Typecheck against pi 1.7 and this fork's `happy-wire` (delta 6).
+- [ ] Unit and mock-server integration tests green.
+
+### Phase 2: pi 1.x behaviour
+- [ ] Session lifecycle by `reason` (delta 3), tests for startup, new,
+      resume, fork, reload, quit.
+- [ ] Terminal user messages to the phone without echo (delta 4), tests both
+      directions.
+- [ ] Server URL default (delta 8).
+
+### Phase 3: Daemon
+- [ ] `sessionTracking.ts` in `happy-cli` with same-PID replacement; existing
+      daemon tests plus the PR's `daemon-session-tracking.test.ts`.
+
+### Phase 4: Real-world verification
+- [ ] forge (Linux) and Windows: `pi -e ...` against this fork's server, app
+      on Android. Matrix below.
+- [ ] Packaging decision and bundle (Packaging).
+- [ ] App: give `flavor: 'pi'` its own name/icon instead of the unknown-flavor
+      fallback (`packages/happy-app/sources/utils/avatarHarness.ts` and the
+      agent lists).
+
+### Phase 5: Later
+- Extension UI prompts on the phone: pi 1.7 emits `ui_prompt_start/end`
+  (select, confirm, input, editor, custom). Bridging the answers needs
+  wrapping `ctx.ui` or a pi API for answering; map to the app's permission
+  UI. Design separately.
+- Push notifications at turn end and on `ui_prompt_start`.
+- One Happy session per pi session file across `/resume`.
+- Start a pi session from the app (daemon spawns `pi` in a terminal
+  multiplexer); needs app changes.
+
+## Verification matrix (Phase 4)
+
+| Check | forge | Windows |
+|---|---|---|
+| Session appears under the right machine | | |
+| Streaming text, thinking, tool calls render | | |
+| Terminal prompt shows on phone, once | | |
+| Phone prompt runs; steer while streaming | | |
+| Abort from phone | | |
+| `/new`, `/resume`: old archived, new listed | | |
+| Server down at start, then up: reconnects | | |
+| File browse, bash, search RPC | | |
+| `--no-happy` and no credentials: no effect | | |
+
+## Open questions
+
+- Does the app render the session protocol from a non-Claude/Codex flavor
+  without gaps (thinking, tool cards)? Check in Phase 4 before changing the app.
+- Distribution: GitHub Releases tarball or a scoped npm package.
+- Should phone RPC (bash, file write) be opt-in for pi sessions? Today Claude
+  sessions expose the same handlers.
