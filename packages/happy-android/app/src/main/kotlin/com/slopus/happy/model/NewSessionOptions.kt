@@ -328,10 +328,15 @@ fun resolveNewSessionOptions(
     val targets = choices.sortedByDescending { it.online }.map(MachineTarget::of)
     val cliVersion = happyMachine?.metadata?.happyCliVersion
     val defaults = agentDefaults(agentType, rigCreation, overrides, cliVersion)
+    // Pi publishes its own catalogs once it runs: nothing to pick before, and never Claude's lists.
+    // The agent the start uses, as ComposeChat reads it, not the draft's.
+    val pi = startAgent == AgentType.Pi
     // The CLI daemon on the picked computer parses the mode; older ones drop prompts on modes they don't know.
-    val permissions = rigCreation?.permissionModes?.map { PickerOption(it.key, it.name, it.description) }
+    val permissions = if (pi) emptyList() else rigCreation?.permissionModes?.map { PickerOption(it.key, it.name, it.description) }
         ?: ModeOptions.permissionModes(agentType.wire, translate).filter { modeSupportedByCli(it, cliVersion) }.map { it.toPicker() }
-    val modelSections = if (rigCreation != null) {
+    val modelSections = if (pi) {
+        emptyList()
+    } else if (rigCreation != null) {
         rigCreation.models.groupBy { it.providerId }.map { (providerId, group) ->
             PickerSection(providerId, group.first().providerName, group.map { PickerOption(it.key, it.name) })
         }
@@ -347,8 +352,12 @@ fun resolveNewSessionOptions(
         listOf(draft.permissionMode, defaults.permissionMode, if (rigCreation != null) null else AgentDefaults.codeDefaults(agentType.wire, cliVersion).permissionMode),
     )
     val model = resolvePickerOption(modelOptions, listOf(AgentDefaults.retireModelMode(agentType.wire, draft.modelMode), defaults.modelMode))
-    val efforts = rigCreation?.effortsForModel(model?.key)?.map { PickerOption(it, it) }
-        ?: ModeOptions.effortLevelsForModel(agentType.wire, model?.key ?: "default").map { it.toPicker() }
+    val efforts = if (pi) {
+        emptyList()
+    } else {
+        rigCreation?.effortsForModel(model?.key)?.map { PickerOption(it, it) }
+            ?: ModeOptions.effortLevelsForModel(agentType.wire, model?.key ?: "default").map { it.toPicker() }
+    }
     val effortDefault = rigCreation?.defaultEffortForModel(model?.key) ?: defaults.effortLevel
     val effort = resolvePickerOption(efforts, listOf(draft.effortLevel, effortDefault))
 

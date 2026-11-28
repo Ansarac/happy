@@ -10,6 +10,7 @@ import com.slopus.happy.model.HomeModelFixtures.metadata
 import com.slopus.happy.model.HomeModelFixtures.rigMetadata
 import com.slopus.happy.model.HomeModelFixtures.session
 import com.slopus.happy.model.ProjectHomeRow
+import com.slopus.happy.model.Session
 import com.slopus.happy.model.SessionListGrouping
 import com.slopus.happy.model.forkSource
 import com.slopus.happy.model.Settings
@@ -326,11 +327,11 @@ class HomeListTest {
     @Test fun sessionMenuListsItsActionsInOrder() {
         val live = resumable(active = true) { put("path", "/repo") }
         assertEquals(
-            listOf(SessionActionId.Details, SessionActionId.Fork, SessionActionId.Duplicate, SessionActionId.Archive),
+            listOf(SessionActionId.Details, SessionActionId.Fork, SessionActionId.Duplicate, SessionActionId.Archive, SessionActionId.Delete),
             sessionActionIds(live, resumeMachine, continuationExperiments = true, devMode = false),
         )
         assertEquals(
-            listOf(SessionActionId.Details, SessionActionId.Resume, SessionActionId.CopyMetadata, SessionActionId.CopyMetadataAndLogs, SessionActionId.Archive),
+            listOf(SessionActionId.Details, SessionActionId.Resume, SessionActionId.CopyMetadata, SessionActionId.CopyMetadataAndLogs, SessionActionId.Archive, SessionActionId.Delete),
             sessionActionIds(resumable(), resumeMachine, continuationExperiments = false, devMode = true),
         )
         assertTrue(live.forkSource() is ForkSource.Claude)
@@ -345,4 +346,29 @@ class HomeListTest {
         assertEquals("12/31/25", formatSessionListTimestamp(LocalDate.of(2025, 12, 31).atStartOfDay(zone).toInstant().toEpochMilli(), now, zone, Locale.US))
     }
 
+    /** Delete ends every menu but a bot's or a task's, whatever the harness and whether or not the session still runs (a stale one counts as archived). */
+    @Test fun deleteIsInEveryMenuButABotsOrATasks() {
+        fun ids(session: Session) = sessionActionIds(session, null, continuationExperiments = false, devMode = false)
+        val flavors = listOf(null, "claude", "codex", "gemini", "agy", "openclaw", "pi")
+        for (flavor in flavors) {
+            for (active in listOf(true, false)) {
+                val s = session("s", metadata { flavor?.let { put("flavor", it) }; put("version", "0.1.0") }, active = active)
+                assertEquals("$flavor active=$active", SessionActionId.Delete, ids(s).last())
+                assertEquals(1, ids(s).count { it == SessionActionId.Delete })
+            }
+        }
+        val happyAgent = session("rig", rigMetadata())
+        assertEquals(listOf(SessionActionId.Details, SessionActionId.Archive, SessionActionId.Delete), ids(happyAgent))
+        assertTrue(canDeleteSession(happyAgent))
+
+        val bot = session("bot", metadata = metadata {
+            putJsonObject("bot") {
+                put("id", "b1"); put("name", "Helper"); put("username", "helper"); put("workspaceId", "w"); put("orderKey", "a")
+                put("systemKey", kotlinx.serialization.json.JsonNull)
+            }
+        })
+        assertFalse(canDeleteSession(bot))
+        assertFalse(SessionActionId.Delete in ids(bot))
+        // A task's menu is pinned in TasksHomeTest: no Delete there either.
+    }
 }

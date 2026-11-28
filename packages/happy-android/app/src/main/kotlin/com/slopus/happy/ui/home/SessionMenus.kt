@@ -36,6 +36,10 @@ class SessionMenus(
     private val confirmCleanup: suspend () -> Boolean = { false },
     /** On the press, before the machine is asked: a screen standing on the chat leaves first. */
     private val onBeforeArchive: (sessionId: String) -> Unit = {},
+    /** "Delete Session" and its warning: true when confirmed. */
+    private val confirmDelete: suspend () -> Boolean = { false },
+    /** Why a delete didn't go. */
+    private val showDeleteError: (String?) -> Unit = {},
 ) {
     /** useSessionActionAlert: "Session", one button per action, then Cancel. */
     fun open(sessionId: String) {
@@ -48,6 +52,19 @@ class SessionMenus(
         val session = services.session(sessionId) ?: return
         onBeforeArchive(sessionId)
         services.launch { report(services.archiver.archive(session) { services.cleanupWorktree(session, confirmCleanup) }) }
+    }
+
+    /** SessionInfo's delete, from the row: confirmed, its worktree asked about, then gone for good. Never a bot or a task. */
+    fun delete(sessionId: String) {
+        val session = services.session(sessionId) ?: return
+        if (!canDeleteSession(session)) return
+        services.launch {
+            if (!confirmDelete()) return@launch
+            onBeforeArchive(sessionId)
+            services.cleanupWorktree(session, confirmCleanup)
+            val result = services.archiver.delete(session)
+            if (!result.success) showDeleteError(result.message)
+        }
     }
 
     /** Leaves a task: out of this person's list, running on for the rest. */
@@ -97,6 +114,9 @@ internal fun rememberSessionMenus(
         cleanupDelete = stringResource(R.string.session_info_worktree_cleanup_delete),
         cleanupKeep = stringResource(R.string.session_info_worktree_cleanup_keep),
         archive = stringResource(R.string.session_archive_action),
+        delete = stringResource(R.string.session_info_delete_session),
+        deleteWarning = stringResource(R.string.session_info_delete_session_warning),
+        deleteFailed = stringResource(R.string.session_info_failed_to_delete_session),
         archiveTask = stringResource(R.string.task_archive),
         leaveTask = stringResource(R.string.task_leave),
         cancel = stringResource(R.string.common_cancel),
@@ -175,6 +195,7 @@ internal fun rememberSessionMenus(
                         }
                         SessionActionId.LeaveTask -> AlertButton(strings.leaveTask, destructive = true) { menus.leave(session.id) }
                         SessionActionId.Archive -> AlertButton(if (session.isTask) strings.archiveTask else strings.archive, destructive = true) { menus.archive(session.id) }
+                        SessionActionId.Delete -> AlertButton(strings.delete, destructive = true) { menus.delete(session.id) }
                     }
                 }
                 Alert(strings.title, null, buttons + AlertButton(strings.cancel)).also(showAlert)
@@ -185,6 +206,8 @@ internal fun rememberSessionMenus(
                 confirm(showAlert, strings.cleanupTitle, strings.cleanupMessage, strings.cleanupDelete, strings.cleanupKeep, destructive = true)
             },
             onBeforeArchive = onBeforeArchive,
+            confirmDelete = { confirm(showAlert, strings.delete, strings.deleteWarning, strings.delete, strings.cancel, destructive = true) },
+            showDeleteError = { message -> error(message ?: strings.deleteFailed) },
         )
         menus
     }
@@ -202,6 +225,9 @@ private data class SessionMenuStrings(
     val cleanupDelete: String,
     val cleanupKeep: String,
     val archive: String,
+    val delete: String,
+    val deleteWarning: String,
+    val deleteFailed: String,
     val archiveTask: String,
     val leaveTask: String,
     val cancel: String,

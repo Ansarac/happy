@@ -304,4 +304,130 @@ class ComposerModesTest {
             assertTrue(flavor, modes.availableModels.isNotEmpty() && modes.availableModes.isNotEmpty())
         }
     }
+
+    private fun piThinking(extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) = pi {
+        put(
+            "models",
+            Json.parseToJsonElement(
+                """[{"code":"m1","value":"M1","thinkingLevels":["off","low","high"],"defaultThinkingLevel":"low"},""" +
+                    """{"code":"m2","value":"M2","thinkingLevels":["low","medium","xhigh","max"],"defaultThinkingLevel":"medium"},{"code":"m3","value":"M3"}]""",
+            ),
+        )
+        put("thoughtLevels", Json.parseToJsonElement("""[{"code":"off","value":"Off"},{"code":"minimal","value":"Minimal"}]"""))
+        put("currentModelCode", "m1")
+        put("currentThoughtLevelCode", "off")
+        extra()
+    }
+
+    @Test
+    fun aPiSessionOffersTheSelectedModelsThinkingLevels() {
+        val current = ComposerModeResolver.resolve(piThinking(), ComposerMirror(), claudeOverrides, translate)
+        assertTrue(current.canChangeEffort)
+        assertEquals(listOf("off", "low", "high"), current.availableEffortLevels.map { it.key })
+        assertEquals(listOf("Off", "Low", "High"), current.availableEffortLevels.map { it.name })
+        // The session's own level shows until something is picked.
+        assertEquals("off", current.effortLevel?.key)
+
+        val picked = ComposerModeResolver.resolve(piThinking(), ComposerMirror(modelMode = "m2", effortLevel = "xhigh"), claudeOverrides, translate)
+        assertEquals(listOf("low", "medium", "xhigh", "max"), picked.availableEffortLevels.map { it.key })
+        assertEquals(listOf("Low", "Medium", "xHigh", "Max"), picked.availableEffortLevels.map { it.name })
+        assertEquals("xhigh", picked.effortLevel?.key)
+
+        // A pick the model's levels lack is not shown; the session's level (when offered) is.
+        val stale = ComposerModeResolver.resolve(piThinking(), ComposerMirror(modelMode = "m2", effortLevel = "off"), claudeOverrides, translate)
+        assertNull(stale.effortLevel)
+
+        // A model with no levels of its own uses the session's list.
+        val bare = ComposerModeResolver.resolve(piThinking(), ComposerMirror(modelMode = "m3"), claudeOverrides, translate)
+        assertEquals(listOf("off", "minimal"), bare.availableEffortLevels.map { it.key })
+        assertEquals("Minimal", bare.availableEffortLevels.last().name)
+        assertEquals("off", bare.effortLevel?.key)
+
+        // No levels anywhere: no picker, and none borrowed from Claude (whose overrides say max).
+        val none = ComposerModeResolver.resolve(pi { put("models", Json.parseToJsonElement("""[{"code":"m1","value":"M1"}]""")) }, ComposerMirror(effortLevel = "max"), claudeOverrides, translate)
+        assertTrue(none.availableEffortLevels.isEmpty())
+        assertFalse(none.canChangeEffort)
+        assertNull(none.effortLevel)
+    }
+
+    @Test
+    fun aPiModelChangeKeepsALevelItOffersAndElseTakesTheModelsDefault() {
+        val metadata = piThinking()
+        val m2 = ModeOptions.availableModels("pi", metadata, translate).first { it.key == "m2" }
+        assertEquals("medium", m2.defaultThinkingLevel)
+        // "low" is on both: kept, nothing else written.
+        assertEquals(mapOf(AgentModeField.MODEL_MODE to "m2"), ComposerModeResolver.patch(AgentModeField.MODEL_MODE, m2, metadata, ComposerMirror(effortLevel = "low")))
+        // "high" is not on m2: reset to m2's default.
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "m2", AgentModeField.EFFORT_LEVEL to "medium"),
+            ComposerModeResolver.patch(AgentModeField.MODEL_MODE, m2, metadata, ComposerMirror(effortLevel = "high")),
+        )
+        // A model with no default clears the pick.
+        val m3 = ModeOptions.availableModels("pi", metadata, translate).first { it.key == "m3" }
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "m3", AgentModeField.EFFORT_LEVEL to null),
+            ComposerModeResolver.patch(AgentModeField.MODEL_MODE, m3, piThinking { put("thoughtLevels", Json.parseToJsonElement("""[{"code":"off","value":"Off"}]""")) }, ComposerMirror(effortLevel = "high")),
+        )
+        // No effort pick: only the model.
+        assertEquals(mapOf(AgentModeField.MODEL_MODE to "m2"), ComposerModeResolver.patch(AgentModeField.MODEL_MODE, m2, metadata, ComposerMirror()))
+        assertEquals(mapOf(AgentModeField.EFFORT_LEVEL to "high"), ComposerModeResolver.patch(AgentModeField.EFFORT_LEVEL, ModeOption("high", "High"), metadata, ComposerMirror()))
+    }
+
+    @Test
+    fun aPublishedCatalogShowsTheModelChipAndItsPicksAreTheSessionsOwn() {
+        val modes = ComposerModeResolver.resolve(piThinking(), ComposerMirror(modelMode = "m2"), claudeOverrides, translate)
+        assertTrue(modes.canChangeModel)
+        assertEquals(listOf("m1", "m2", "m3"), modes.availableModels.map { it.key })
+        assertEquals("M2", modes.modelMode?.name)
+        // The same catalog resolves the same way for a message: the pick is sent as meta.model.
+        assertEquals(Present("m2"), MessageMetaResolver.mode(piThinking(), ComposerMirror(modelMode = "m2"), claudeOverrides).model)
+    }
+
+    @Test
+    fun aModelChangeWritesOnlyADefaultTheComposerOffersElseClearsTheEffort() {
+        fun patch(flavor: String, model: ModeOption, effort: String, metadata: SessionMetadata = plain(flavor)) =
+            ComposerModeResolver.patch(AgentModeField.MODEL_MODE, model, metadata, ComposerMirror(effortLevel = effort))
+        // Codex: a default outside the hardcoded list is not written; the pick is cleared as before.
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "gpt-6-luna", AgentModeField.EFFORT_LEVEL to null),
+            patch("codex", ModeOption("gpt-6-luna", "Luna", defaultThinkingLevel = "ultra"), "ultra"),
+        )
+        // Agy likewise, and a model with no levels at all.
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "Gemini 3.8 Flash", AgentModeField.EFFORT_LEVEL to null),
+            patch("agy", ModeOption("Gemini 3.8 Flash", "Flash", defaultThinkingLevel = "xhigh"), "xhigh"),
+        )
+        // Codex: a default the model offers is written.
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "gpt-6-luna", AgentModeField.EFFORT_LEVEL to "medium"),
+            patch("codex", ModeOption("gpt-6-luna", "Luna", defaultThinkingLevel = "medium"), "ultra"),
+        )
+        // Pi: a default outside the model's thinkingLevels is not written; a valid one is.
+        val metadata = piThinking()
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "m2", AgentModeField.EFFORT_LEVEL to null),
+            patch("pi", ModeOption("m2", "M2", defaultThinkingLevel = "off"), "high", metadata),
+        )
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "m2", AgentModeField.EFFORT_LEVEL to "medium"),
+            patch("pi", ModeOption("m2", "M2", defaultThinkingLevel = "medium"), "high", metadata),
+        )
+    }
+
+    @Test
+    fun aPiModelWithEmptyThinkingLevelsOffersNoEffortEvenWithSessionLevels() {
+        val metadata = piThinking {
+            put("models", Json.parseToJsonElement("""[{"code":"m1","value":"M1","thinkingLevels":[],"defaultThinkingLevel":"low"}]"""))
+        }
+        val modes = ComposerModeResolver.resolve(metadata, ComposerMirror(effortLevel = "off"), claudeOverrides, translate)
+        assertTrue(modes.availableEffortLevels.isEmpty())
+        assertFalse(modes.canChangeEffort)
+        assertNull(modes.effortLevel)
+        // A switch to it clears the pick and writes no default.
+        val m1 = ModeOptions.availableModels("pi", metadata, translate).single()
+        assertEquals(
+            mapOf(AgentModeField.MODEL_MODE to "m1", AgentModeField.EFFORT_LEVEL to null),
+            ComposerModeResolver.patch(AgentModeField.MODEL_MODE, m1, metadata, ComposerMirror(effortLevel = "off")),
+        )
+    }
 }

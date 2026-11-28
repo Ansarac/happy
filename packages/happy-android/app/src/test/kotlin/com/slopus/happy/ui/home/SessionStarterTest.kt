@@ -480,4 +480,46 @@ class SessionStarterTest {
         assertEquals(listOf("s1" to "Own releases"), h.sent)
         assertEquals("", h.drafts.draft.value.input)
     }
+
+    private val piCli = machine("m1", machineMetadata { put("displayName", "Studio"); cliAvailability(claude = true, codex = true, pi = true) })
+
+    @Test fun piIsStartedWithNothingOfClaudesToSendOrPin() = runTest {
+        val h = harness(
+            listOf(piCli),
+            NewSessionDraft(
+                input = "hi", selectedMachineId = "m1", selectedPath = "~/code", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi,
+                permissionMode = "plan", modelMode = "claude-opus-5-5", effortLevel = "high",
+            ),
+        )
+        assertEquals(StartResult.Started("s1"), h.starter.start(confirmDirectory = yes))
+        val request = h.machines.spawns.single()
+        assertEquals("pi", request.agent)
+        assertEquals("m1", request.machineId)
+        assertEquals("/Users/dev/code", request.directory)
+        assertNull(request.permissionMode)
+        assertNull(request.modelMode)
+        assertNull(request.effortLevel)
+        assertEquals(listOf("s1" to "hi"), h.sent)
+        // Its catalogs come from the running session: nothing is pinned on it.
+        assertTrue(h.sender.pinned.isEmpty())
+    }
+
+    @Test fun piBecomesClaudeOnAComputerThatDoesNotReportIt() = runTest {
+        val h = harness(
+            draft = NewSessionDraft(selectedMachineId = "m1", selectedPath = "~/code", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi),
+        )
+        assertEquals(StartResult.Started("s1"), h.starter.start(confirmDirectory = yes))
+        assertEquals("claude", h.machines.spawns.single().agent)
+    }
+
+    @Test fun piCanBeStartedInANewWorktree() = runTest {
+        val h = harness(
+            listOf(piCli),
+            NewSessionDraft(selectedMachineId = "m1", selectedPath = "/Users/dev/code", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi, sessionType = SessionType.Worktree, worktreeKey = WorktreeSelection.NEW),
+        )
+        assertEquals(StartResult.Started("s1"), h.starter.start(confirmDirectory = yes))
+        assertEquals(listOf("m1" to "/Users/dev/code"), h.machines.worktrees)
+        assertEquals("/Users/dev/code/.dev/worktree/calm-river", h.machines.spawns.single().directory)
+        assertEquals("pi", h.machines.spawns.single().agent)
+    }
 }

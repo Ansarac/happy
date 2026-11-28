@@ -60,6 +60,7 @@ import com.slopus.happy.R
 import com.slopus.happy.chat.ChatSessionInfo
 import com.slopus.happy.chat.ComposerModes
 import com.slopus.happy.model.AgentAttention
+import com.slopus.happy.model.AgentType
 import com.slopus.happy.model.NewSessionOptions
 import com.slopus.happy.model.NewSessionPage
 import com.slopus.happy.model.PickerOption
@@ -337,6 +338,8 @@ fun composeChatModes(options: NewSessionOptions?): ComposerModes {
         canChangePermission = true,
         canChangeModel = true,
         canChangeEffort = true,
+        // Pi has no catalog before it runs: no greyed model chip either.
+        offersEmptyModel = options.startAgent != AgentType.Pi,
     )
 }
 

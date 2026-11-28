@@ -170,4 +170,57 @@ class MachineChoicesTest {
         assertFalse(shouldShowOfflineMachinesBanner(2, 1))
         assertFalse(shouldShowOfflineMachinesBanner(0, 0))
     }
+
+    private fun piComputer(pi: Boolean?, claude: Boolean = true) =
+        collectMachineChoices(listOf(machine("pi", machineMetadata { cliAvailability(claude = claude, pi = pi) })))[0]
+
+    @Test
+    fun piIsOfferedOnlyWhereTheComputerReportsIt() {
+        val reported = piComputer(true)
+        assertTrue(machineChoiceAgentAvailable(reported, AgentType.Pi))
+        // After the others, whatever the others are.
+        assertEquals(listOf(AgentType.Claude, AgentType.Pi), listMachineChoiceAvailableAgents(reported))
+        assertEquals(listOf(AgentType.Claude, AgentType.Codex, AgentType.Rig, AgentType.Pi), listMachineChoiceAvailableAgents(
+            collectMachineChoices(listOf(machine(CLI, machineMetadata { cliAvailability(claude = true, codex = true, pi = true) }), rig())).single(),
+        ))
+        // Not reported, reported false, no availability at all, a Happy Agent alone: not offered.
+        for (choice in listOf(piComputer(null), piComputer(false), collectMachineChoices(listOf(machine("bare", machineMetadata("old.local"))))[0], collectMachineChoices(listOf(rig(RIG, "nobody")))[0])) {
+            assertFalse(machineChoiceAgentAvailable(choice, AgentType.Pi))
+            assertFalse(AgentType.Pi in listMachineChoiceAvailableAgents(choice))
+        }
+        // Pi is not a fallback: a computer with only pi has nothing else to settle on.
+        assertFalse(AgentType.Pi in AgentType.Order)
+        assertEquals(listOf(AgentType.Pi), listMachineChoiceAvailableAgents(piComputer(true, claude = false)))
+    }
+
+    @Test
+    fun piStaysAPickAndNeverTheDefault() {
+        val reported = piComputer(true)
+        assertEquals(AgentType.Pi, resolveChoiceAgent(reported, AgentType.Pi))
+        assertEquals(AgentType.Pi, resolveNewSessionAgent(reported, AgentType.Claude, AgentType.Pi))
+        assertEquals(AgentType.Claude, resolveNewSessionAgent(reported, AgentType.Claude, null))
+        // On a computer that does not have it, a stale pi draft or pick is Claude.
+        val without = piComputer(null)
+        assertEquals(AgentType.Claude, resolveChoiceAgent(without, AgentType.Pi))
+        // Nothing offered at all: the draft's own agent, but never Pi.
+        val nothing = piComputer(null, claude = false)
+        assertEquals(AgentType.Claude, resolveChoiceAgent(nothing, AgentType.Pi))
+        assertEquals(AgentType.Claude, resolveNewSessionAgent(without, AgentType.Pi, AgentType.Pi))
+        assertEquals(AgentType.Claude, resolveMachineAgent(AgentType.Pi, null))
+        assertEquals(AgentType.Codex, resolveMachineAgent(AgentType.Pi, CliAvailability(claude = false, codex = true, gemini = false, openclaw = false, agy = null, rig = null, detectedAt = 1)))
+        // Even beside Happy Agent, a picked pi is what starts.
+        val paired = collectMachineChoices(listOf(machine(CLI, machineMetadata { cliAvailability(claude = true, pi = true) }), rig())).single()
+        assertEquals(AgentType.Pi, resolveNewSessionAgent(paired, AgentType.Claude, AgentType.Pi))
+        assertEquals(CLI, resolveAgentMachine(paired, AgentType.Pi)?.id)
+    }
+
+    @Test
+    fun cliAvailabilityReadsAnOptionalPiBoolean() {
+        fun parsed(pi: Boolean?) = machineMetadata { cliAvailability(claude = true, pi = pi) }.cliAvailability
+        assertEquals(true, parsed(true)?.pi)
+        assertEquals(false, parsed(false)?.pi)
+        assertNull(parsed(null)?.pi)
+        assertEquals("pi", AgentType.fromWire("pi")?.wire)
+        assertEquals("Pi", AgentType.harnessName("pi"))
+    }
 }

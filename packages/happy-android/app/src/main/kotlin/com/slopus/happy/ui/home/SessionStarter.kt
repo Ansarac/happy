@@ -290,6 +290,9 @@ class SessionStarter(
                 effort = config.effort,
                 happyAgentTarget = target,
             )
+        } else if (agent == AgentType.Pi) {
+            // Its models, thinking levels and modes come from the running session: nothing to send, nothing to pin.
+            SpawnSessionOptions(machineId = machine.id, directory = spawnDirectory, agent = agent.wire)
         } else {
             // The code agents take the user's defaults over the code's.
             val defaults = AgentDefaults.resolve(settings().agentDefaultOverrides, agent.wire, machine.metadata?.happyCliVersion)

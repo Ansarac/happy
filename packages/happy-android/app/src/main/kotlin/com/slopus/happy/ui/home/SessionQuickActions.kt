@@ -42,8 +42,11 @@ fun resumeAvailability(session: Session, machine: Machine?): ResumeAvailability 
 fun canForkSession(session: Session, machine: Machine?, continuationExperiments: Boolean): Boolean =
     continuationExperiments && !session.metadata.isRig() && session.forkSource() != null && machine?.isOnline == true
 
+/** A bot or a task keeps one conversation for life: never deleted (SessionOps.delete refuses them). */
+fun canDeleteSession(session: Session): Boolean = !session.isTask && session.metadata?.bot == null
+
 /** The "Session" alert's rows, in order (useSessionQuickActions actionItems). */
-enum class SessionActionId { Details, Resume, Fork, Duplicate, CopyMetadata, CopyMetadataAndLogs, LeaveTask, Archive }
+enum class SessionActionId { Details, Resume, Fork, Duplicate, CopyMetadata, CopyMetadataAndLogs, LeaveTask, Archive, Delete }
 
 fun sessionActionIds(session: Session, machine: Machine?, continuationExperiments: Boolean, devMode: Boolean): List<SessionActionId> = buildList {
     add(SessionActionId.Details)
@@ -63,4 +66,6 @@ fun sessionActionIds(session: Session, machine: Machine?, continuationExperiment
     } else {
         add(SessionActionId.Archive)
     }
+    // Last, and for any harness: a session archived by staleness has only this to remove it.
+    if (canDeleteSession(session)) add(SessionActionId.Delete)
 }
