@@ -530,3 +530,15 @@ export function persistSession(sessionId: string, session: PersistedSession): vo
     logger.debug(`[PERSISTENCE] Failed to persist session ${sessionId}:`, error);
   }
 }
+
+/** Forget a session's saved key and metadata, e.g. once its Happy session was replaced. */
+export function removePersistedSession(sessionId: string): void {
+  try {
+    const existing = readPersistedSessions();
+    if (!(sessionId in existing)) return;
+    delete existing[sessionId];
+    writeSessionsFile(existing);
+  } catch (error) {
+    logger.debug(`[PERSISTENCE] Failed to remove session ${sessionId}:`, error);
+  }
+}

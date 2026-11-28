@@ -9,6 +9,7 @@ import {
     persistSession,
     readPersistedSessions,
     releaseDaemonLock,
+    removePersistedSession,
     SandboxConfigSchema,
     type PersistedSession,
 } from './persistence';
@@ -188,6 +189,14 @@ describe('persisted session retention', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('removes only the named session', () => {
+        writeSessions({ s1: sessionRecord(), s2: sessionRecord() });
+        removePersistedSession('s1');
+        expect(Object.keys(readPersistedSessions())).toEqual(['s2']);
+        removePersistedSession('missing');
+        expect(Object.keys(readPersistedSessions())).toEqual(['s2']);
     });
 
     it('keeps a session that was in use yesterday but started long ago', () => {
