@@ -5,6 +5,7 @@ packages:
   - "packages/happy-server"
   - "packages/happy-server-self-host"
   - "packages/happy-wire"
+  - "packages/pi-happy"
   - "packages/happy-app-logs"
   - "packages/happy-mobile-gym"
   - "packages/expo-tailcat"
