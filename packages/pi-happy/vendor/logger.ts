@@ -1,3 +1,7 @@
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 export interface Logger {
   debug(message: string, ...args: unknown[]): void;
   info(message: string, ...args: unknown[]): void;
@@ -10,7 +14,8 @@ export interface Logger {
  * the errors this package sees (axios, socket.io) can carry the bearer token.
  * So the logger is silent unless PI_HAPPY_DEBUG is set (generic DEBUG=* is not
  * honoured: it is set for unrelated tools). User-visible problems go through
- * ctx.ui.notify, never the console.
+ * ctx.ui.notify, never the console. Debug output goes to
+ * $HAPPY_HOME_DIR/logs/pi-happy-<YYYY-MM-DD>.log, never to stdout or stderr.
  */
 function debugEnabled(): boolean {
   const value = process.env.PI_HAPPY_DEBUG;
@@ -74,26 +79,37 @@ function sanitizeArg(arg: unknown): unknown {
   return redact(String(arg));
 }
 
+/** Same resolution as extensions/config.ts; kept here so the logger depends on nothing else. */
+function resolveHappyHomeDir(): string {
+  if (process.env.HAPPY_HOME_DIR) {
+    return process.env.HAPPY_HOME_DIR.replace(/^~/, homedir());
+  }
+
+  return join(homedir(), '.happy');
+}
+
+function logFilePath(now: Date): { dir: string; file: string } {
+  const dir = join(resolveHappyHomeDir(), 'logs');
+  return { dir, file: join(dir, `pi-happy-${now.toISOString().slice(0, 10)}.log`) };
+}
+
 function log(level: 'debug' | 'info' | 'warn' | 'error', message: string, args: unknown[]): void {
   if (!debugEnabled()) {
     return;
   }
 
-  const prefix = '[pi-happy]';
-  const safe = args.map(sanitizeArg);
-  switch (level) {
-    case 'debug':
-      console.debug(prefix, redact(message), ...safe);
-      return;
-    case 'info':
-      console.info(prefix, redact(message), ...safe);
-      return;
-    case 'warn':
-      console.warn(prefix, redact(message), ...safe);
-      return;
-    case 'error':
-      console.error(prefix, redact(message), ...safe);
-      return;
+  try {
+    const now = new Date();
+    const safe = args.map(arg => {
+      const value = sanitizeArg(arg);
+      return typeof value === 'string' ? value : JSON.stringify(value) ?? String(value);
+    });
+    const line = [now.toISOString(), level.toUpperCase(), '[pi-happy]', redact(message), ...safe].join(' ');
+    const { dir, file } = logFilePath(now);
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(file, `${line}\n`);
+  } catch {
+    // Logging must never disturb pi.
   }
 }
 

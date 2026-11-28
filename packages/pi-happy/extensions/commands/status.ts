@@ -12,6 +12,8 @@ export interface HappyStatusInfo {
   messagesReceived: number;
   machineId: string | undefined;
   connectedSince: number | null;
+  /** The extension is switched off by --no-happy; nothing else here is meaningful. */
+  disabled?: boolean;
 }
 
 /**
@@ -44,6 +46,10 @@ export function gatherStatusInfo(
  * Format status info into human-readable lines.
  */
 export function formatStatusLines(info: HappyStatusInfo): string[] {
+  if (info.disabled) {
+    return ['Happy is disabled by --no-happy; the extension is not running.'];
+  }
+
   const lines: string[] = [];
 
   lines.push(`Auth:       ${info.authenticated ? 'Logged in' : 'Not logged in'}`);
@@ -70,8 +76,9 @@ export function handleStatusCommand(
   settings: PiHappySettings | null,
   authenticated: boolean,
   ctx: Pick<PiHappyExtensionContext, 'hasUI' | 'ui'>,
+  disabled = false,
 ): void {
-  const info = gatherStatusInfo(uiManager, config, settings, authenticated);
+  const info: HappyStatusInfo = { ...gatherStatusInfo(uiManager, config, settings, authenticated), disabled };
   const lines = formatStatusLines(info);
   const text = lines.join('\n');
 

@@ -539,6 +539,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
         runtime.settings,
         runtime.authenticated,
         ctx,
+        runtime.disabled,
       );
     },
   });

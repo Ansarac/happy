@@ -11,6 +11,9 @@ export const STATUS_OFFLINE = '📱 Happy: Offline (reconnecting)';
 export const STATUS_DISCONNECTED = '📱 Happy: Disconnected';
 export const STATUS_NOT_LOGGED_IN = "📱 Happy: Not logged in (run 'happy login')";
 
+/** Counter changes re-render the widget at most this often. */
+export const WIDGET_REFRESH_DELAY_MS = 100;
+
 export const NOTIFICATION_MOBILE_MESSAGE = '📱 Message from Happy';
 export const NOTIFICATION_RECONNECTED = '📱 Happy: Reconnected!';
 export const NOTIFICATION_SYNC_FAILING = 'Happy sync failing';
@@ -165,6 +168,7 @@ export class ConnectionUIManager {
   private ui: PiHappyUiLike;
   readonly stats: ConnectionStats;
   private widgetUpdateTimer: ReturnType<typeof setInterval> | null = null;
+  private widgetRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private currentConnectionState = ConnectionState.Disconnected;
   private previousConnectionState = ConnectionState.Disconnected;
   private sessionId: string | null = null;
@@ -239,6 +243,7 @@ export class ConnectionUIManager {
    */
   recordSent(): void {
     this.stats.messagesSent += 1;
+    this.scheduleWidgetRefresh();
   }
 
   /**
@@ -246,6 +251,7 @@ export class ConnectionUIManager {
    */
   recordReceived(): void {
     this.stats.messagesReceived += 1;
+    this.scheduleWidgetRefresh();
   }
 
   /**
@@ -283,6 +289,7 @@ export class ConnectionUIManager {
     this.stats.messagesSent = 0;
     this.stats.messagesReceived = 0;
     this.stats.connectedSince = null;
+    this.scheduleWidgetRefresh();
   }
 
   getCurrentState(): ConnectionState {
@@ -338,6 +345,22 @@ export class ConnectionUIManager {
     setWidget(this.hasUI, this.ui, lines);
   }
 
+  /**
+   * Counters change on every envelope; coalesce them into one widget render
+   * shortly after the last change instead of one per message.
+   */
+  private scheduleWidgetRefresh(): void {
+    if (!this.hasUI || !this.sessionId || this.widgetRefreshTimer) {
+      return;
+    }
+
+    this.widgetRefreshTimer = setTimeout(() => {
+      this.widgetRefreshTimer = null;
+      this.refreshWidget();
+    }, WIDGET_REFRESH_DELAY_MS);
+    this.widgetRefreshTimer.unref?.();
+  }
+
   private startWidgetLoop(): void {
     this.stopWidgetLoop();
 
@@ -356,6 +379,10 @@ export class ConnectionUIManager {
   }
 
   private stopWidgetLoop(): void {
+    if (this.widgetRefreshTimer) {
+      clearTimeout(this.widgetRefreshTimer);
+      this.widgetRefreshTimer = null;
+    }
     if (this.widgetUpdateTimer) {
       clearInterval(this.widgetUpdateTimer);
       this.widgetUpdateTimer = null;

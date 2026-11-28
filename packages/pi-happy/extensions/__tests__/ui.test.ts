@@ -22,6 +22,7 @@ import {
   STATUS_NOT_LOGGED_IN,
   STATUS_OFFLINE,
   STATUS_RECONNECTING,
+  WIDGET_REFRESH_DELAY_MS,
   truncateSessionId,
 } from '../ui';
 import { ConnectionState } from '../types';
@@ -413,6 +414,54 @@ describe('ConnectionUIManager', () => {
     });
   });
 
+  describe('counters refresh the widget', () => {
+    const lastLine = () => ui.setWidget.mock.calls.at(-1)?.[1]?.[1] as string;
+
+    it('re-renders after a received message without waiting for the 10 s tick', () => {
+      manager.attach(new FakeClient('session-abc', ConnectionState.Connected) as unknown as HappySessionClientLike);
+      expect(lastLine()).toContain('Recv: 0');
+
+      manager.recordReceived();
+      vi.advanceTimersByTime(WIDGET_REFRESH_DELAY_MS);
+
+      expect(lastLine()).toContain('Recv: 1');
+    });
+
+    it('coalesces a burst of sends into one render', () => {
+      manager.attach(new FakeClient('session-abc', ConnectionState.Connected) as unknown as HappySessionClientLike);
+      const before = ui.setWidget.mock.calls.length;
+
+      for (let i = 0; i < 50; i += 1) manager.recordSent();
+      vi.advanceTimersByTime(WIDGET_REFRESH_DELAY_MS);
+
+      expect(ui.setWidget.mock.calls.length).toBe(before + 1);
+      expect(lastLine()).toContain('Sent: 50');
+    });
+
+    it('shows reset counters after a client swap', () => {
+      manager.attach(new FakeClient('session-1', ConnectionState.Connected) as unknown as HappySessionClientLike);
+      manager.recordSent();
+      vi.advanceTimersByTime(WIDGET_REFRESH_DELAY_MS);
+      expect(lastLine()).toContain('Sent: 1');
+
+      manager.resetStats();
+      vi.advanceTimersByTime(WIDGET_REFRESH_DELAY_MS);
+
+      expect(lastLine()).toContain('Sent: 0');
+    });
+
+    it('does not render after detach', () => {
+      manager.attach(new FakeClient('session-abc', ConnectionState.Connected) as unknown as HappySessionClientLike);
+      manager.recordSent();
+      manager.detach();
+      const before = ui.setWidget.mock.calls.length;
+
+      vi.advanceTimersByTime(WIDGET_REFRESH_DELAY_MS * 2);
+
+      expect(ui.setWidget.mock.calls.length).toBe(before);
+    });
+  });
+
   describe('setStatusDirect', () => {
     it('sets arbitrary status text', () => {
       manager.setStatusDirect(STATUS_NOT_LOGGED_IN);
@@ -483,6 +532,18 @@ describe('handleStatusCommand', () => {
 
     const lines = formatStatusLines(info);
     expect(lines[0]).toContain('Not logged in');
+  });
+
+  it('says the extension is disabled under --no-happy, not "Not logged in"', async () => {
+    const { handleStatusCommand } = await import('../commands/status');
+    const statusUI = createMockUI();
+
+    handleStatusCommand(null, null, null, false, { hasUI: true, ui: statusUI }, true);
+
+    const text = statusUI.notify.mock.calls[0]?.[0] as string;
+    expect(text).toContain('--no-happy');
+    expect(text).not.toContain('Not logged in');
+    expect(text).not.toContain('(unknown)');
   });
 });
 
@@ -749,6 +810,21 @@ describe('piHappyExtension with UI, flag, and commands', () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('/happy-status reports the extension as disabled under --no-happy', async () => {
+    const { pi, handlers, commands, flagValues } = createPiStub();
+    piHappyExtension(pi as any);
+    flagValues['no-happy'] = true;
+    const ctx = createCtx();
+
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
+    await commands['happy-status'].handler('', ctx);
+
+    const text = ctx.ui.notify.mock.calls.at(-1)?.[0] as string;
+    expect(text).toContain('--no-happy');
+    expect(text).not.toContain('Not logged in');
+    expect(text).not.toContain('(unknown)');
   });
 
   it('skips later session_start reasons and session_shutdown when disabled', async () => {

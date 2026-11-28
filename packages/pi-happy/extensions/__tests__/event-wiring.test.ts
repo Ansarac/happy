@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -921,16 +921,27 @@ describe('pi-happy event wiring', () => {
 
       it('with PI_HAPPY_DEBUG on, a token-bearing error is logged as message and status only', async () => {
         process.env.PI_HAPPY_DEBUG = '1';
+        const savedHome = process.env.HAPPY_HOME_DIR;
+        const logHome = mkdtempSync(join(tmpdir(), 'pi-happy-logs-'));
+        tempDirs.push(logHome);
+        process.env.HAPPY_HOME_DIR = logHome;
         configure();
         const [client] = queueClients(1);
         const { pi, handlers } = createPiApiStub();
         const ctx = createContext();
 
-        piHappyExtension(pi);
-        await handlers.session_start?.({ reason: 'startup' }, ctx);
-        client!.emit('error', axiosLikeError());
+        try {
+          piHappyExtension(pi);
+          await handlers.session_start?.({ reason: 'startup' }, ctx);
+          client!.emit('error', axiosLikeError());
+        } finally {
+          if (savedHome === undefined) delete process.env.HAPPY_HOME_DIR;
+          else process.env.HAPPY_HOME_DIR = savedHome;
+        }
 
-        const text = output.join('\n');
+        expect(output).toEqual([]);
+        const logDir = join(logHome, 'logs');
+        const text = readdirSync(logDir).map(file => readFileSync(join(logDir, file), 'utf8')).join('\n');
         expect(text).toContain('Request failed with status code 401 (status 401)');
         expect(text).not.toContain('SECRET-TOKEN-123');
         expect(text).not.toContain('pi-happy session_start');
@@ -1017,8 +1028,10 @@ describe('pi-happy event wiring', () => {
         // Synchronously, before pi's handler first yields: a recovery cannot slip in before it.
         expect(offline!.markClosing).toHaveBeenCalledTimes(1);
         await closing;
+        expect(offline!.updateLifecycleState).not.toHaveBeenCalled();
+        expect(offline!.close).toHaveBeenCalledTimes(1);
         expect(offline!.markClosing.mock.invocationCallOrder[0]!)
-          .toBeLessThan(offline!.updateLifecycleState.mock.invocationCallOrder[0]!);
+          .toBeLessThan(offline!.close.mock.invocationCallOrder[0]!);
 
         const recovered = new FakeSessionClient('session-recovered', ConnectionState.Connected, { flavor: 'pi' });
         await onSessionSwap(recovered);
@@ -1250,7 +1263,7 @@ describe('pi-happy event wiring', () => {
         expect(mockCreateWithOfflineFallback).not.toHaveBeenCalled();
       });
 
-      it('archives and closes an Offline client before it creates the next session', async () => {
+      it('closes an Offline client without archiving it before it creates the next session', async () => {
         configure();
         const [offline] = queueClients(1, ConnectionState.Offline);
         const [second] = queueClients(1);
@@ -1262,7 +1275,9 @@ describe('pi-happy event wiring', () => {
 
         await commands.get('happy-connect')!.handler('', ctx);
 
-        expectArchived(offline!);
+        // An unreachable server cannot acknowledge an archive: close at once.
+        expect(offline!.updateLifecycleState).not.toHaveBeenCalled();
+        expect(offline!.close).toHaveBeenCalledTimes(1);
         expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
         expect(offline!.close.mock.invocationCallOrder[0]!)
           .toBeLessThan(mockCreateWithOfflineFallback.mock.invocationCallOrder[1]!);

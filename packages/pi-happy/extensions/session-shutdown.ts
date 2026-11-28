@@ -1,5 +1,6 @@
 import { describeError, logger } from '../vendor/logger';
 import type { HappySessionClientLike } from './offline-stub';
+import { ConnectionState } from './types';
 
 /**
  * Longest a shutdown may spend telling the server the session is over. pi awaits
@@ -11,7 +12,8 @@ export const SHUTDOWN_BUDGET_MS = 4_000;
 /**
  * Archive a Happy session, send its death event, flush, and close the client.
  * The archive + death + flush part shares one budget; closing always happens.
- * Never throws.
+ * A client that is not connected cannot acknowledge anything, so it skips the
+ * waits and closes at once. Never throws.
  */
 export async function archiveAndCloseClient(
   client: HappySessionClientLike,
@@ -19,6 +21,27 @@ export async function archiveAndCloseClient(
 ): Promise<void> {
   // Before the first await: a recovery racing this shutdown must see the stub as closed.
   client.markClosing?.();
+
+  let connected = false;
+  try {
+    connected = client.getConnectionState() === ConnectionState.Connected;
+  } catch {
+    connected = false;
+  }
+
+  if (!connected) {
+    try {
+      client.sendSessionDeath();
+    } catch (error) {
+      logger.debug('failed to send Happy session death event', describeError(error));
+    }
+    try {
+      await client.close();
+    } catch (error) {
+      logger.debug('failed to close Happy session client', describeError(error));
+    }
+    return;
+  }
 
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<void>(resolve => {

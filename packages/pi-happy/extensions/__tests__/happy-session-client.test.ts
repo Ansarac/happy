@@ -737,6 +737,9 @@ describe('HappySessionClient', () => {
       // Never answers: a disconnected socket buffers the packet.
       socketControl.socket.emitWithAck.mockImplementation(() => new Promise(() => undefined) as never);
       const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+      // Still reported as connected, but the server no longer acknowledges anything.
+      socketControl.emit('connect');
+      expect(client.getConnectionState()).toBe(ConnectionState.Connected);
       socketControl.socket.connected = false;
 
       let done = false;
@@ -749,7 +752,23 @@ describe('HappySessionClient', () => {
       expect(socketControl.socket.timeout).toHaveBeenCalledWith(10_000);
       expect(socketControl.socket.close).toHaveBeenCalledTimes(1);
       expect(socketControl.socket.emit).toHaveBeenCalledWith('session-end', expect.objectContaining({ sid: 'session-123' }));
-      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('closes at once, without waiting, when the client is not connected', async () => {
+      vi.useFakeTimers();
+      socketControl.socket.emitWithAck.mockImplementation(() => new Promise(() => undefined) as never);
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+      socketControl.emit('connect');
+      socketControl.emit('disconnect', 'transport close');
+      expect(client.getConnectionState()).toBe(ConnectionState.Disconnected);
+
+      let done = false;
+      void archiveAndCloseClient(client).then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(done).toBe(true);
+      expect(socketControl.socket.emitWithAck).not.toHaveBeenCalled();
+      expect(socketControl.socket.close).toHaveBeenCalledTimes(1);
     });
 
     it('stops retrying a timed-out metadata update once the client is closed', async () => {
