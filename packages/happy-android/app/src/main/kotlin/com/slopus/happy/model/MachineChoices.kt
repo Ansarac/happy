@@ -10,7 +10,10 @@ enum class AgentType(val wire: String, val displayName: String) {
     Gemini("gemini", "Gemini"),
     OpenClaw("openclaw", "OpenClaw"),
     Agy("agy", "Antigravity"),
-    Rig("rig", "Happy");
+    Rig("rig", "Happy"),
+
+    /** The pi coding agent: offered only where the computer reports it (`cliAvailability.pi`), after the others. */
+    Pi(PI_FLAVOR, PI_DISPLAY_NAME);
 
     /** harnessCatalog.ts RETIRED_HARNESSES: kept for naming old sessions, never offered. */
     val retired: Boolean get() = this == Gemini || this == OpenClaw
@@ -18,11 +21,18 @@ enum class AgentType(val wire: String, val displayName: String) {
     companion object {
         fun fromWire(value: String?): AgentType? = entries.find { it.wire == value }
 
-        /** harnessCatalog.ts HARNESS_ORDER: the ones people reach for first. */
+        /**
+         * harnessCatalog.ts HARNESS_ORDER: the ones people reach for first.
+         * Also what a harness the computer lacks falls back to: never Pi,
+         * which is only ever picked, never settled on by default.
+         */
         val Order = listOf(Claude, Codex, Agy, Rig)
 
+        /** Every harness the picker can list, in its order: [Order], then Pi. */
+        val Offered = Order + Pi
+
         /** harnessCatalog.ts getHarnessName */
-        fun harnessName(key: String): String = fromWire(key)?.displayName ?: if (isPiFlavor(key)) PI_DISPLAY_NAME else key
+        fun harnessName(key: String): String = fromWire(key)?.displayName ?: key
     }
 }
 
@@ -34,6 +44,7 @@ private fun CliAvailability.has(agent: AgentType): Boolean = when (agent) {
     AgentType.OpenClaw -> openclaw
     AgentType.Agy -> agy == true
     AgentType.Rig -> rig == true
+    AgentType.Pi -> pi == true
 }
 
 /** harnessCatalog.ts `isHarnessAvailable` */
@@ -41,12 +52,14 @@ fun isHarnessAvailable(availability: CliAvailability?, happyAgentAvailable: Bool
     AgentType.Rig -> happyAgentAvailable
     // Only an explicit installation report advertises Antigravity.
     AgentType.Agy -> availability?.agy == true
+    // Likewise pi: a computer that says nothing about it does not have it.
+    AgentType.Pi -> availability?.pi == true
     else -> availability == null || availability.has(key)
 }
 
 /** newSessionAgentSelection.ts `resolveMachineAgent` */
 fun resolveMachineAgent(selected: AgentType, availability: CliAvailability?): AgentType {
-    if (selected.retired) {
+    if (selected.retired || (selected == AgentType.Pi && availability?.pi != true)) {
         return AgentType.Order.find { availability == null || availability.has(it) } ?: AgentType.Claude
     }
     if (availability == null || availability.has(selected)) return selected
@@ -167,7 +180,7 @@ fun machineChoiceAgentAvailable(choice: MachineChoice?, agent: AgentType): Boole
 
 /** Every non-retired harness this computer can run, in picker order. Empty means setup help. */
 fun listMachineChoiceAvailableAgents(choice: MachineChoice?): List<AgentType> =
-    AgentType.Order.filter { machineChoiceAgentAvailable(choice, it) }
+    AgentType.Offered.filter { machineChoiceAgentAvailable(choice, it) }
 
 /** The agent this computer can really run, given what the draft asked for. */
 fun resolveChoiceAgent(choice: MachineChoice?, agent: AgentType): AgentType {
@@ -176,7 +189,8 @@ fun resolveChoiceAgent(choice: MachineChoice?, agent: AgentType): AgentType {
         val availability = choice.happyMachine?.metadata?.cliAvailability
         return if (agent == AgentType.Rig || availability == null) agent else resolveMachineAgent(agent, availability)
     }
-    return AgentType.Order.find { machineChoiceAgentAvailable(choice, it) } ?: agent
+    // Nothing offered: the draft's own, but never Pi, which is only ever picked where offered.
+    return AgentType.Order.find { machineChoiceAgentAvailable(choice, it) } ?: if (agent == AgentType.Pi) AgentType.Claude else agent
 }
 
 /**

@@ -133,8 +133,8 @@ fun ComposerModeChips(
     var open by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     var anchorCenterY by remember { mutableIntStateOf(0) }
     val canOpenModel = modes.canChangeModel && modes.availableModels.isNotEmpty()
-    // A pi session with no catalog of its own has no model to name or pick: no chip, not a greyed one.
-    val showModel = !metadata.isPi() || canOpenModel
+    // A pi session, or a pi chat not started yet, with no catalog of its own has no model to name or pick: no chip, not a greyed one.
+    val showModel = canOpenModel || (modes.offersEmptyModel && !metadata.isPi())
     val showEffort = modes.canChangeEffort && modes.availableEffortLevels.isNotEmpty()
     fun toggle(picker: ComposerPicker) {
         haptics.light()

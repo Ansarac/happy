@@ -186,4 +186,44 @@ class NewSessionOptionsTest {
         assertEquals(false, modeSupportedByCli(auto, "1.0.0"))
         assertEquals(false, modeSupportedByCli(auto, "garbage"))
     }
+
+    private val piStudio = machine(
+        "m1",
+        machineMetadata { put("displayName", "Studio"); cliAvailability(claude = true, codex = true, pi = true) },
+        activeAt = 5,
+    )
+
+    @Test fun piIsListedLastAndOffersNoCatalogsOfItsOwn() {
+        val listed = resolve(NewSessionDraft(selectedMachineId = "m1", agentType = AgentType.Claude), listOf(piStudio))
+        assertEquals(listOf("claude", "codex", "pi"), listed.agents.map { it.key })
+        assertEquals("Pi", listed.agents.last().name)
+
+        val pi = resolve(NewSessionDraft(selectedMachineId = "m1", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi, permissionMode = "plan", modelMode = "claude-opus-5-5", effortLevel = "high"), listOf(piStudio))
+        assertEquals(AgentType.Pi, pi.resolvedAgent)
+        assertEquals(AgentType.Pi, pi.startAgent)
+        // Nothing falls back to Claude's lists or to the draft's Claude picks.
+        assertTrue(pi.permissions.isEmpty())
+        assertNull(pi.permission)
+        assertTrue(pi.models.flatMap { it.options }.isEmpty())
+        assertNull(pi.model)
+        assertEquals("the chip names the harness", "Pi", pi.modelChip)
+        assertTrue(pi.efforts.isEmpty())
+        assertNull(pi.effort)
+        assertNull(pi.permissionLabel)
+    }
+
+    /** Any git checkout takes a worktree, and the app makes it before spawning (agent-agnostic), so pi gets the option Claude has. */
+    @Test fun piTakesAWorktreeLikeTheOtherCliAgents() {
+        val pi = resolve(NewSessionDraft(selectedMachineId = "m1", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi), listOf(piStudio))
+        assertTrue(pi.supportsWorktree)
+        assertEquals(WorktreeSelection.NEW, pi.worktrees.first().key)
+    }
+
+    @Test fun aPiDraftOnAComputerWithoutPiFollowsTheComputer() {
+        val options = resolve(NewSessionDraft(selectedMachineId = "m1", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi, permissionMode = "plan"), listOf(studio))
+        assertEquals(AgentType.Claude, options.resolvedAgent)
+        val settled = options.reconcile(NewSessionDraft(selectedMachineId = "m1", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi), listOf(studio), overrides)
+        assertEquals(AgentType.Claude, settled.agentType)
+        assertEquals("Claude's defaults come back", "default", settled.permissionMode)
+    }
 }

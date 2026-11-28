@@ -32,6 +32,8 @@ data class ComposerModes(
     val canChangePermission: Boolean = false,
     val canChangeModel: Boolean = false,
     val canChangeEffort: Boolean = false,
+    /** Whether a model chip with no catalog behind it is drawn (greyed). A pi harness has none to show before it runs. */
+    val offersEmptyModel: Boolean = true,
 ) {
     companion object {
         val None = ComposerModes()
@@ -111,19 +113,25 @@ object ComposerModeResolver {
 
     /**
      * A pi session offers a picker only for a catalog it publishes, each on
-     * its own, and never an effort: no Claude list, default or override
-     * stands in for what it doesn't say.
+     * its own: no Claude list, default or override stands in for what it
+     * doesn't say. Its thinking levels are the selected model's (else the
+     * session's own), the pick then what the session reports.
      */
     private fun resolvePi(metadata: SessionMetadata, mirror: ComposerMirror, translate: (Int) -> String): ComposerModes {
         val modes = ModeOptions.availablePermissionModes(metadata.flavor, metadata, translate, mirror.permissionMode)
         val models = ModeOptions.availableModels(metadata.flavor, metadata, translate, mirror.modelMode)
+        val model = ModeOptions.resolveCurrentOption(models, listOf(mirror.modelMode, metadata.currentModelCode))
+        val efforts = ModeOptions.effortLevelsForModel(metadata.flavor, model?.key ?: metadata.currentModelCode, metadata)
         return ComposerModes(
             availableModes = modes,
             permissionMode = ModeOptions.resolveCurrentOption(modes, listOf(mirror.permissionMode, metadata.currentOperatingModeCode)),
             availableModels = models,
-            modelMode = ModeOptions.resolveCurrentOption(models, listOf(mirror.modelMode, metadata.currentModelCode)),
+            modelMode = model,
+            availableEffortLevels = efforts,
+            effortLevel = ModeOptions.resolveCurrentOption(efforts, listOf(mirror.effortLevel, metadata.currentThoughtLevelCode)),
             canChangePermission = modes.isNotEmpty(),
             canChangeModel = models.isNotEmpty(),
+            canChangeEffort = efforts.isNotEmpty(),
         )
     }
 
@@ -146,6 +154,8 @@ object ComposerModeResolver {
         val effort = mirror.effortLevel ?: return mapOf(field to option.key)
         val levels = ModeOptions.effortLevelsForModel(metadata?.flavor, option.key, metadata)
         if (levels.any { it.key == effort }) return mapOf(field to option.key)
-        return mapOf(field to option.key, AgentModeField.EFFORT_LEVEL to option.defaultThinkingLevel)
+        // Only a default the composer offers for the new model; else the pick is cleared.
+        val default = option.defaultThinkingLevel?.takeIf { d -> levels.any { it.key == d } }
+        return mapOf(field to option.key, AgentModeField.EFFORT_LEVEL to default)
     }
 }

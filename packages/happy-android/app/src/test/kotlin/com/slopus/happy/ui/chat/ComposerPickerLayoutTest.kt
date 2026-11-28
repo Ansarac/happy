@@ -144,6 +144,53 @@ class ComposerPickerLayoutTest {
     }
 
     @Test
+    fun aPiSessionThatPublishesThinkingLevelsDrawsAndOpensItsEffortChip() {
+        val metadata = requireNotNull(
+            SessionMetadata.parse(
+                kotlinx.serialization.json.buildJsonObject {
+                    put("path", "/repo"); put("host", "h"); put("flavor", "pi"); put("version", "0.1.0")
+                    put("models", kotlinx.serialization.json.Json.parseToJsonElement("""[{"code":"m1","value":"Model one","thinkingLevels":["off","low","xhigh"]}]"""))
+                    put("currentModelCode", "m1")
+                    put("currentThoughtLevelCode", "low")
+                },
+            ),
+        )
+        showChips(metadata)
+        rule.node(ComposerPickerTags.EFFORT).assertExists()
+        rule.onNodeWithText("Low", useUnmergedTree = true).assertExists()
+        rule.node(ComposerPickerTags.EFFORT).performClick()
+        rule.waitForIdle()
+        rule.node(PickerSheetTags.option("xhigh")).assertExists()
+        rule.onNodeWithText("xHigh", useUnmergedTree = true).assertExists()
+    }
+
+    // Before it runs, a pi chat has no catalog to name: no chip, where a Claude chat keeps its own.
+    @Test
+    fun aNewPiChatDrawsNoModelOrEffortChip() {
+        fun options(agent: com.slopus.happy.model.AgentType) = com.slopus.happy.model.resolveNewSessionOptions(
+            com.slopus.happy.model.NewSessionDraft(selectedMachineId = "m1", agentType = agent, pickedAgentType = agent),
+            listOf(
+                com.slopus.happy.model.HomeModelFixtures.machine(
+                    "m1",
+                    com.slopus.happy.model.HomeModelFixtures.machineMetadata {
+                        with(com.slopus.happy.model.HomeModelFixtures) { cliAvailability(claude = true, pi = true) }
+                    },
+                ),
+            ),
+            emptyList(),
+            null,
+        )
+        val pi = composeChatModes(options(com.slopus.happy.model.AgentType.Pi))
+        rule.setHappyContent {
+            ChatComposer(text = "", onTextChange = {}, status = null, primary = PrimaryAction.Idle, onPrimary = {}, middle = { ComposerModeChips(pi, null, { _, _ -> }) })
+        }
+        rule.node(ComposerPickerTags.MODEL).assertDoesNotExist()
+        rule.node(ComposerPickerTags.EFFORT).assertDoesNotExist()
+        assertEquals(true, pi.offersEmptyModel.not())
+        assertEquals(true, composeChatModes(options(com.slopus.happy.model.AgentType.Claude)).offersEmptyModel)
+    }
+
+    @Test
     fun otherFlavorsKeepTheirModelChip() {
         showChips(session("claude"))
         rule.node(ComposerPickerTags.MODEL).assertExists()
