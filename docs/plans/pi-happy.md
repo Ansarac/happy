@@ -110,13 +110,13 @@ on npm in this fork's versions, so:
   ESM file (esbuild), keep `@earendil-works/*` and `typebox` external (pi
   provides them; see pi `docs/packages.md`), publish the tarball on GitHub
   Releases next to the CLI, install by unpacking it and `pi install <path>`.
-  Publishing to npm under a scope is the alternative; decide in Phase 4.
+  Publishing to npm under a scope is the alternative; decide in Phase 4b.
 
 ## Port deltas against PR #918
 
 1. **Package manager**: this fork uses pnpm. Add `packages/pi-happy` to
    `pnpm-workspace.yaml`; replace `yarn --cwd` scripts; drop the `yarn.lock`
-   change.
+   change and the PR's `sprints/` log.
 2. **pi 1.x names**: peer dependencies `@mariozechner/pi-coding-agent`,
    `@mariozechner/pi-tui`, `@sinclair/typebox` → `@earendil-works/pi-coding-agent`,
    `@earendil-works/pi-tui`, `typebox`. Re-check every used type against
@@ -128,10 +128,9 @@ on npm in this fork's versions, so:
 4. **Terminal input to phone**: handle `message_start` for user messages,
    with the suppression flag for phone-originated messages (PR comment by
    jasondostal, 2026-05-14).
-5. **`happy-agent` exports**: add subpath exports `./api`, `./config`,
-   `./credentials`, `./encryption`, `./session`. The modules exist in this
-   fork's `packages/happy-agent/src`; check their signatures against what
-   pi-happy imports.
+5. **`happy-agent` exports**: pi-happy imports only `happy-agent/encryption`,
+   so add that one subpath export (PR #918 added five). Check its signatures
+   against this fork's `packages/happy-agent/src/encryption.ts`.
 6. **`happy-wire`**: this fork changed 18 files in `happy-wire`/`happy-agent`
    since the PR base; re-check `SessionEnvelope`, `createEnvelope`,
    `UserMessageSchema` usage.
@@ -143,14 +142,23 @@ on npm in this fork's versions, so:
 9. **Windows**: vendored handlers come from `happy-cli`, which this fork tests
    on Windows; check bash/rg handlers and path security under Git Bash and
    cmd, and `HAPPY_HOME_DIR` resolution.
+10. **Duplicate inbound messages**: `HappySessionClient.fetchMessages()` has
+    the race this fork fixed in `happy-cli` (`3aeb95ba3`, #14): a socket
+    `new-message` routed while a fetch is in flight is routed again from the
+    HTTP response, so a phone prompt runs twice. Skip fetched messages at or
+    below `lastSeq` and advance the cursor per message.
+11. **App agent key**: `normalizeAgentKey()`
+    (`happy-app/sources/sync/agentDefaults.ts`) maps every unknown flavor to
+    `'claude'`, so a pi session would show Claude's model and permission
+    pickers, which pi ignores. Give `pi` its own key or hide those controls.
 
 ## Phases
 
 Every task adds or updates tests; all tests pass before the next task.
 
 ### Phase 1: Import and build
-- [ ] Copy `packages/pi-happy` from `slopus/pi-plugin-system`; keep
-      `vendor/VENDORED_FROM.md` and add the source commit.
+- [ ] Copy `packages/pi-happy` from `upstream/ex3ndr/pi-plugin-system`
+      (`478700eeb`); keep `vendor/VENDORED_FROM.md` and add the source commit.
 - [ ] pnpm workspace, scripts, peer dependencies (deltas 1, 2).
 - [ ] `happy-agent` subpath exports (delta 5).
 - [ ] Typecheck against pi 1.7 and this fork's `happy-wire` (delta 6).
@@ -162,18 +170,27 @@ Every task adds or updates tests; all tests pass before the next task.
 - [ ] Terminal user messages to the phone without echo (delta 4), tests both
       directions.
 - [ ] Server URL default (delta 8).
+- [ ] No duplicate inbound messages (delta 10), test with a socket update
+      arriving during a fetch.
 
 ### Phase 3: Daemon
 - [ ] `sessionTracking.ts` in `happy-cli` with same-PID replacement; existing
       daemon tests plus the PR's `daemon-session-tracking.test.ts`.
 
-### Phase 4: Real-world verification
+### Phase 4a: App
+Runs in parallel with Phases 2 and 3; it touches only `happy-app`.
+- [ ] `flavor: 'pi'`: own name/icon instead of the unknown-flavor fallback
+      (`packages/happy-app/sources/utils/avatarHarness.ts` and the agent
+      lists).
+- [ ] Agent key for `pi`, no Claude model/permission controls (delta 11).
+- [ ] Session protocol from flavor `pi` renders without gaps (thinking, tool
+      cards).
+- [ ] Ship through the `release` skill (OTA), not from this worktree.
+
+### Phase 4b: Real-world verification
 - [ ] forge (Linux) and Windows: `pi -e ...` against this fork's server, app
       on Android. Matrix below.
 - [ ] Packaging decision and bundle (Packaging).
-- [ ] App: give `flavor: 'pi'` its own name/icon instead of the unknown-flavor
-      fallback (`packages/happy-app/sources/utils/avatarHarness.ts` and the
-      agent lists).
 
 ### Phase 5: Later
 - Extension UI prompts on the phone: pi 1.7 emits `ui_prompt_start/end`
@@ -185,7 +202,7 @@ Every task adds or updates tests; all tests pass before the next task.
 - Start a pi session from the app (daemon spawns `pi` in a terminal
   multiplexer); needs app changes.
 
-## Verification matrix (Phase 4)
+## Verification matrix (Phase 4b)
 
 | Check | forge | Windows |
 |---|---|---|
@@ -201,8 +218,6 @@ Every task adds or updates tests; all tests pass before the next task.
 
 ## Open questions
 
-- Does the app render the session protocol from a non-Claude/Codex flavor
-  without gaps (thinking, tool cards)? Check in Phase 4 before changing the app.
 - Distribution: GitHub Releases tarball or a scoped npm package.
 - Should phone RPC (bash, file write) be opt-in for pi sessions? Today Claude
   sessions expose the same handlers.
