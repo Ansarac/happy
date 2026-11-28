@@ -1,6 +1,6 @@
 # pi-happy
 
-A [pi](https://github.com/mariozechner/pi-coding-agent) extension that bidirectionally syncs any pi coding session with the [Happy](https://github.com/nicely-gg/happy) mobile and web app. When installed, assistant text, tool calls, thinking blocks, and turn boundaries stream in real time to the Happy app. Users can send messages from their phone into the running pi session, browse files, run terminal commands, and search code — all from their mobile device.
+A [pi](https://pi.dev) coding agent extension that bidirectionally syncs any pi coding session with the [Happy](https://github.com/slopus/happy) mobile and web app. When installed, assistant text, tool calls, thinking blocks, and turn boundaries stream in real time to the Happy app. Users can send messages from their phone into the running pi session, browse files, run terminal commands, and search code — all from their mobile device.
 
 All communication is **end-to-end encrypted** using the same encryption pipeline as the Happy CLI.
 
@@ -26,18 +26,11 @@ All communication is **end-to-end encrypted** using the same encryption pipeline
 
 ## Installation
 
-### Monorepo (development)
-
 From the repository root:
 
 ```bash
+pnpm install
 pi -e ./packages/pi-happy/extensions/index.ts
-```
-
-### Future: npm package
-
-```bash
-pi install npm:pi-happy
 ```
 
 ## What syncs
@@ -47,7 +40,8 @@ pi install npm:pi-happy
 | **pi → phone** | Assistant text | Streams in real time as the model generates output |
 | **pi → phone** | Thinking blocks | Extended thinking / chain-of-thought is rendered separately |
 | **pi → phone** | Tool calls | Name, arguments, start/end boundaries |
-| **pi → phone** | Turn boundaries | Turn start/end with status (`completed` or `cancelled`) |
+| **pi → phone** | Turn boundaries | One turn per prompt (a pi run, `agent_start` to `agent_end`), ended as `completed`, `failed` or `cancelled` |
+| **pi → phone** | Terminal prompts | Prompts typed in pi's terminal (also while the agent is running) appear in the app |
 | **pi → phone** | Session lifecycle | Session creation, archival, and death signals |
 | **pi → phone** | Model selection | Current model name syncs to session metadata |
 | **phone → pi** | User messages | Follow-up messages when pi is idle; steering messages during streaming |
@@ -70,6 +64,9 @@ Once a pi session is active and connected to Happy, the mobile app provides:
 |----------|---------|-------------|
 | `HAPPY_SERVER_URL` | `https://api.cluster-fluster.com` | Happy API server URL |
 | `HAPPY_HOME_DIR` | `~/.happy` | Happy configuration directory (credentials, settings, daemon state) |
+| `PI_HAPPY_DEBUG` | unset | Set to append debug logs to `$HAPPY_HOME_DIR/logs/pi-happy-<YYYY-MM-DD>.log`; silent otherwise. Nothing is ever written to the console, which pi's TUI owns |
+
+Server URL precedence: `HAPPY_SERVER_URL`, then `serverUrl` in `$HAPPY_HOME_DIR/settings.json`, then the default.
 
 ### Flags
 
@@ -85,6 +82,13 @@ HAPPY_SERVER_URL=https://my-server.example.com pi -e ./packages/pi-happy/extensi
 
 # Disable Happy sync for this session
 pi -e ./packages/pi-happy/extensions/index.ts --no-happy
+```
+
+In print mode, put the prompt before the flags or write `--no-happy=true`: pi's argument parser treats an unknown flag before the prompt as taking a value, so `pi -p --no-happy "prompt"` swallows the prompt.
+
+```bash
+pi -p "prompt" --no-happy
+pi -p --no-happy=true "prompt"
 ```
 
 ## Commands
@@ -121,16 +125,18 @@ The extension handles network unavailability gracefully:
 
 In all cases, **Happy failures never block pi's agent loop**. Every event handler is wrapped in try/catch with a failure counter. After 10 consecutive failures, a one-time warning notification appears.
 
-## Session switching
+## Session lifecycle
 
-When you run `/new` in pi to start a fresh session:
+What happens to the Happy session follows pi's session event `reason`:
 
-1. The extension archives the old Happy session (sets `lifecycleState: 'archived'`, sends `session-end`)
-2. A new Happy session is created with fresh metadata
-3. The daemon is notified of the new session (same-PID replacement)
-4. The mobile app shows the new session; the old one moves to history
+| Reason | Happy session |
+|--------|---------------|
+| startup | A new session is created |
+| `/new`, `/resume`, `/fork` | The old session is archived (`lifecycleState: 'archived'`, `session-end`) and a new one is created; the daemon is notified (same-PID replacement) |
+| reload | The session is kept; its tool, command and model metadata is refreshed (at most 4 s wait if the server is unreachable) |
+| quit | An open turn is closed as `cancelled`, the session is archived and the client closed |
 
-This works correctly because the daemon supports same-PID session replacement — when a new session webhook arrives for a PID that already has a tracked session, the daemon updates its tracking to the new session ID.
+`/happy-disconnect` holds across reload, `/new`, `/resume` and `/fork` until `/happy-connect`.
 
 ## Session metadata
 
@@ -153,8 +159,6 @@ The extension populates all metadata fields that the Happy mobile app expects fo
 | `slashCommands` | List of registered pi command names |
 | `currentModelCode` | Active model name (updated on model switch) |
 
-> **Note:** The Happy mobile app currently renders `flavor: 'pi'` sessions with the Claude icon (unknown-flavor fallback). A future update to the Happy app will add a dedicated pi icon.
-
 ## Troubleshooting
 
 ### "Not logged in (run 'happy login')"
@@ -171,6 +175,7 @@ The Happy server is unreachable. Check your network connection. The extension wi
 2. If the daemon isn't running, start it: `happy daemon start`
 3. Sessions still appear in the app without the daemon, but there may be a delay
 4. Check `/happy-status` in pi for diagnostic information
+5. Start pi with `PI_HAPPY_DEBUG=1` and read `$HAPPY_HOME_DIR/logs/pi-happy-<YYYY-MM-DD>.log` (default `~/.happy/logs/`) to see what the extension logs
 
 ### "Happy sync failing" warning
 
@@ -243,10 +248,10 @@ This appears after 10 consecutive event handler failures. This usually indicates
 
 ```bash
 # All tests (unit + integration)
-yarn workspace pi-happy test
+pnpm --filter pi-happy run test
 
 # Type checking
-yarn workspace pi-happy typecheck
+pnpm --filter pi-happy run typecheck
 ```
 
 ### Test structure
@@ -266,7 +271,6 @@ Some utilities are vendored from `happy-cli` because they aren't yet available a
 - **Remote session spawning** — Starting pi sessions from the mobile app (requires app changes).
 - **Remote session resume** — Resuming pi sessions from the app.
 - **Push notifications** — `happy_notify` tool (requires server changes).
-- **Happy app modifications** — Pi sessions use existing unknown-flavor fallback rendering.
 - **Permission bridge** — Pi has no permission system yet.
 - **External npm distribution** — Monorepo-internal for now.
 

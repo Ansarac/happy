@@ -14,7 +14,7 @@ This extension syncs pi coding agent sessions to the Happy mobile and web app.
 
 ## Key design decisions
 
-- **Happy failures never block pi.** Every event handler is wrapped in try/catch. Errors are counted and, with `PI_HAPPY_DEBUG` set, logged with a `[pi-happy]` prefix (the logger is silent otherwise, and never prints error objects: they can carry the bearer token). After 10 consecutive failures, a one-time warning notification appears. The agent loop continues uninterrupted.
+- **Happy failures never block pi.** Every event handler is wrapped in try/catch. Errors are counted and, with `PI_HAPPY_DEBUG` set, appended to `$HAPPY_HOME_DIR/logs/pi-happy-<YYYY-MM-DD>.log` with a `[pi-happy]` prefix (the logger is silent otherwise, never touches the console, and never logs error objects: they can carry the bearer token). After 10 consecutive failures, a one-time warning notification appears. The agent loop continues uninterrupted.
 
 - **Offline-first.** If the Happy server is unreachable at startup, the extension creates an offline stub and begins background reconnection with exponential backoff. Pi operates normally throughout.
 
