@@ -1,6 +1,13 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
-import { MAX_TOOL_ARG_STRING_CHARS, MAX_TOOL_RESULT_CHARS, PiSessionMapper, serializeToolResult } from '../event-mapper';
+import {
+  MAX_TOOL_ARG_STRING_CHARS,
+  MAX_TOOL_RESULT_CHARS,
+  PiSessionMapper,
+  serializeToolResult,
+  usageFromPiMessage,
+} from '../event-mapper';
+import { sessionEnvelopeSchema } from '@slopus/happy-wire';
 
 describe('PiSessionMapper', () => {
   afterEach(() => {
@@ -346,5 +353,91 @@ describe('PiSessionMapper', () => {
       expect(args.content).toContain('[500 characters omitted]');
       expect(args.nested.edits[0].newText).toContain('[500 characters omitted]');
     });
+  });
+
+  describe('usage', () => {
+    const usage = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0, context_window: 200_000 };
+
+    it('attaches usage to the last text envelope of the message, never to turn-start or turn-end', () => {
+      const mapper = new PiSessionMapper();
+      const opened = [...mapper.mapThinkingDelta('hmm'), ...mapper.mapTextDelta('answer')];
+      const envelopes = mapper.mapAssistantUsage(usage);
+
+      expect(opened.map(envelope => envelope.ev.t)).toEqual(['turn-start', 'text']);
+      expect(opened.every(envelope => envelope.usage === undefined)).toBe(true);
+      expect(envelopes).toHaveLength(1);
+      expect(envelopes[0]).toMatchObject({ ev: { t: 'text', text: 'answer' }, usage });
+      for (const envelope of [...opened, ...envelopes, ...mapper.endTurn()]) {
+        expect(() => sessionEnvelopeSchema.parse(envelope)).not.toThrow();
+      }
+      expect(mapper.endTurn().every(envelope => envelope.usage === undefined)).toBe(true);
+    });
+
+    it('lets a tool-only message carry its usage on the first tool-call-start', () => {
+      const mapper = new PiSessionMapper();
+      mapper.startTurn();
+      expect(mapper.mapAssistantUsage(usage)).toEqual([]);
+
+      const first = mapper.mapToolStart('t1', 'bash', {});
+      const second = mapper.mapToolStart('t2', 'bash', {});
+      expect(first[0]!.usage).toEqual(usage);
+      expect(second[0]!.usage).toBeUndefined();
+    });
+
+    it('does not carry a pending usage over to the next turn, and a newer message replaces it', () => {
+      const mapper = new PiSessionMapper();
+      mapper.startTurn();
+      mapper.mapAssistantUsage(usage);
+      mapper.endTurn();
+      mapper.startTurn();
+      expect(mapper.mapToolStart('t1', 'bash', {})[0]!.usage).toBeUndefined();
+
+      mapper.mapAssistantUsage(usage);
+      const newer = { ...usage, input_tokens: 99 };
+      mapper.mapAssistantUsage(newer);
+      expect(mapper.mapToolStart('t2', 'bash', {})[0]!.usage).toEqual(newer);
+    });
+
+    it('only flushes when there is no usage', () => {
+      const mapper = new PiSessionMapper();
+      mapper.mapTextDelta('x');
+      const envelopes = mapper.mapAssistantUsage(undefined);
+      expect(envelopes.map(envelope => envelope.ev.t)).toEqual(['text']);
+      expect(envelopes[0]!.usage).toBeUndefined();
+    });
+  });
+});
+
+describe('usageFromPiMessage', () => {
+  const assistant = (usage: unknown) => ({ role: 'assistant', usage });
+
+  it('maps pi usage to protocol usage; input already excludes cache in pi-ai, so numbers pass through', () => {
+    expect(usageFromPiMessage(assistant({
+      input: 120, output: 30, cacheRead: 4000, cacheWrite: 50, totalTokens: 4200, cost: { total: 1 },
+    }), 200_000)).toEqual({
+      input_tokens: 120,
+      output_tokens: 30,
+      cache_read_input_tokens: 4000,
+      cache_creation_input_tokens: 50,
+      context_window: 200_000,
+    });
+  });
+
+  it('rounds, clamps to non-negative ints, and omits an unknown or invalid context window', () => {
+    const result = usageFromPiMessage(assistant({ input: 10.6, output: -3, cacheRead: Number.NaN, cacheWrite: Infinity }), 0)!;
+    expect(result).toEqual({ input_tokens: 11, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+    expect('context_window' in result).toBe(false);
+    expect(usageFromPiMessage(assistant({ input: 1, output: 1 }), 1000.9)!.context_window).toBe(1000);
+    expect(() => sessionEnvelopeSchema.parse({
+      id: 'x', time: 1, role: 'agent', ev: { t: 'text', text: 'a' }, usage: result,
+    })).not.toThrow();
+  });
+
+  it('is undefined for non-assistant messages, missing usage and all-zero usage', () => {
+    expect(usageFromPiMessage({ role: 'user', usage: { input: 1, output: 1 } })).toBeUndefined();
+    expect(usageFromPiMessage({ role: 'assistant' })).toBeUndefined();
+    expect(usageFromPiMessage(assistant({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }))).toBeUndefined();
+    expect(usageFromPiMessage(null)).toBeUndefined();
+    expect(usageFromPiMessage(assistant('nope'))).toBeUndefined();
   });
 });

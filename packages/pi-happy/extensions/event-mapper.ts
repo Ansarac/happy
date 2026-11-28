@@ -4,6 +4,7 @@ import {
   type CreateEnvelopeOptions,
   type SessionEnvelope,
   type SessionTurnEndStatus,
+  type SessionUsage,
 } from '@slopus/happy-wire';
 
 type PendingTextType = 'thinking' | 'output';
@@ -120,6 +121,57 @@ export function serializeToolResult(result: unknown, maxChars: number = MAX_TOOL
   return truncateMiddle(text, maxChars);
 }
 
+function tokenCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
+
+/**
+ * Session-protocol usage from a pi assistant message (`AssistantMessage.usage`).
+ * pi-ai reports `input` WITHOUT cached tokens for every provider (Anthropic and
+ * Bedrock report them separately; OpenAI completions/responses, Google and
+ * Mistral have them subtracted from the prompt count), and `output` includes
+ * reasoning tokens. The app adds input + cache read + cache write to get the
+ * context size, so the numbers pass through unchanged apart from rounding and
+ * clamping to non-negative integers. Returns undefined for a message without
+ * usage or with all-zero usage (an aborted or failed request).
+ */
+export function usageFromPiMessage(message: unknown, contextWindow?: number): SessionUsage | undefined {
+  if (!message || typeof message !== 'object' || (message as { role?: unknown }).role !== 'assistant') {
+    return undefined;
+  }
+
+  const raw = (message as { usage?: unknown }).usage;
+  if (!raw || typeof raw !== 'object') {
+    return undefined;
+  }
+
+  const usage = raw as Record<string, unknown>;
+  const input = tokenCount(usage.input);
+  const output = tokenCount(usage.output);
+  const cacheRead = tokenCount(usage.cacheRead);
+  const cacheWrite = tokenCount(usage.cacheWrite);
+  if (input + output + cacheRead + cacheWrite === 0) {
+    return undefined;
+  }
+
+  const window = typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow >= 1
+    ? Math.floor(contextWindow)
+    : undefined;
+
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheWrite,
+    ...(window !== undefined ? { context_window: window } : {}),
+  };
+}
+
+/** turn-start and turn-end are bookkeeping; the app reads usage from content envelopes. */
+function canCarryUsage(envelope: SessionEnvelope): boolean {
+  return envelope.ev.t !== 'turn-start' && envelope.ev.t !== 'turn-end';
+}
+
 export type ToolEndOutput = {
   result?: unknown;
   isError?: boolean;
@@ -137,6 +189,13 @@ export class PiSessionMapper {
   private pendingType: PendingTextType | null = null;
 
   private readonly toolCallToSessionCall = new Map<string, string>();
+
+  /**
+   * Usage of an assistant message that produced no envelope of its own (tool calls
+   * only): pi reports the message end before its tools start, so it rides on the
+   * next tool-call-start of the turn.
+   */
+  private pendingUsage: SessionUsage | null = null;
 
   private nextTime(): number {
     this.lastTime = Math.max(this.lastTime + 1, Date.now());
@@ -161,6 +220,7 @@ export class PiSessionMapper {
 
     this.currentTurnId = createId();
     this.toolCallToSessionCall.clear();
+    this.pendingUsage = null;
     return [
       createEnvelope('agent', { t: 'turn-start' }, { turn: this.currentTurnId, time: this.nextTime() }),
     ];
@@ -207,6 +267,7 @@ export class PiSessionMapper {
 
     this.currentTurnId = null;
     this.toolCallToSessionCall.clear();
+    this.pendingUsage = null;
 
     return [
       ...flushed,
@@ -253,6 +314,8 @@ export class PiSessionMapper {
     return this.withOpenTurn(() => {
       const flushed = this.flush();
       const call = this.ensureSessionCallId(toolCallId);
+      const usage = this.pendingUsage;
+      this.pendingUsage = null;
 
       return [
         ...flushed,
@@ -263,7 +326,7 @@ export class PiSessionMapper {
           title: buildToolTitle(toolName),
           description: buildToolDescription(toolName),
           args: normalizeToolArgs(args),
-        }, turnOptions(this.currentTurnId, this.nextTime())),
+        }, { ...turnOptions(this.currentTurnId, this.nextTime()), ...(usage ? { usage } : {}) }),
       ];
     });
   }
@@ -292,6 +355,29 @@ export class PiSessionMapper {
         ...(output.isError ? { isError: true } : {}),
       }, turnOptions(this.currentTurnId, this.nextTime())),
     ];
+  }
+
+  /**
+   * An assistant message ended. Flushes the pending text, then attaches `usage` to
+   * the last envelope of it that can carry it. A message without text (tool calls
+   * only) has none yet: its usage waits for the first tool-call-start.
+   */
+  mapAssistantUsage(usage: SessionUsage | undefined): SessionEnvelope[] {
+    const flushed = this.flush();
+    this.pendingUsage = null;
+    if (!usage) {
+      return flushed;
+    }
+
+    for (let i = flushed.length - 1; i >= 0; i -= 1) {
+      if (canCarryUsage(flushed[i])) {
+        flushed[i] = { ...flushed[i], usage };
+        return flushed;
+      }
+    }
+
+    this.pendingUsage = usage;
+    return flushed;
   }
 
   flush(): SessionEnvelope[] {

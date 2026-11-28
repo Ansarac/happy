@@ -11,7 +11,8 @@ import { HappySessionClient } from '../happy-session-client';
 import type { HappySessionClientLike } from '../offline-stub';
 import { buildInitialAgentState, buildSessionMetadata, notifyDaemonSessionStarted } from '../session-lifecycle';
 import { collectMetadataPatch } from '../metadata-sync';
-import { registerInboundMessageBridge } from '../inbound-messages';
+import { registerInboundMessageBridge, type InboundSerializer } from '../inbound-messages';
+import { killPiSession } from '../session-shutdown';
 import type { ConnectionUIManager } from '../ui';
 import { STATUS_NOT_LOGGED_IN, STATUS_DISCONNECTED } from '../ui';
 import type { PiHappyConfig, PiHappyExtensionContext, PiHappyLiveRefs } from '../types';
@@ -31,6 +32,10 @@ export interface ConnectDependencies {
   shutdownActiveSession: () => Promise<void>;
   /** Queue a phone message that arrives while no pi is live; see the inbound bridge. */
   deferInboundMessage: (message: UserMessage) => void;
+  /** Shared with the other bridges and the deferred-message drain, so phone messages stay ordered. */
+  inboundSerializer?: InboundSerializer;
+  /** Whether the daemon started this pi process (read once at startup, see index.ts). */
+  startedByDaemon?: () => boolean;
   getClient: () => HappySessionClientLike | null;
   setClient: (client: HappySessionClientLike | null) => void;
   getConfig: () => PiHappyConfig | null;
@@ -112,7 +117,7 @@ export async function handleConnectCommand(
   deps.setAuthenticated(true);
 
   const metadataPatch = collectMetadataPatch(deps.live.getPi(), ctx);
-  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch);
+  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, deps.startedByDaemon?.() === true);
 
   try {
     // The offline stub this call returns; a recovery that lands after the session
@@ -125,7 +130,7 @@ export async function handleConnectCommand(
         serverUrl: config.serverUrl,
         cwd: ctx.cwd,
         onAbort: () => deps.live.getCtx().abort(),
-        onShutdown: () => deps.live.getCtx().shutdown(),
+        onShutdown: () => killPiSession(deps.live.getCtx()),
         onSessionSwap: async recovered => {
           if (!created.stub || deps.getClient() !== created.stub) {
             return;
@@ -158,6 +163,7 @@ export async function handleConnectCommand(
         deps.uiManager.notifyMobileMessage();
       },
       onDeferred: message => deps.deferInboundMessage(message),
+      serializer: deps.inboundSerializer,
     });
 
     try {

@@ -43,8 +43,10 @@ pi -e ./packages/pi-happy/extensions/index.ts
 | **pi → phone** | Turn boundaries | One turn per prompt (a pi run, `agent_start` to `agent_end`), ended as `completed`, `failed` or `cancelled` |
 | **pi → phone** | Terminal prompts | Prompts typed in pi's terminal (also while the agent is running) appear in the app |
 | **pi → phone** | Session lifecycle | Session creation, archival, and death signals |
-| **pi → phone** | Model selection | Current model name syncs to session metadata |
+| **pi → phone** | Models and thinking level | The selectable models (`--models` when set), the current model, and the thinking levels it supports sync to session metadata and follow `/model` and thinking-level changes |
+| **pi → phone** | Token usage | Each assistant message's usage rides on one of its envelopes, so the app can show the context window meter |
 | **phone → pi** | User messages | Follow-up messages when pi is idle; steering messages during streaming |
+| **phone → pi** | Model and thinking level | The model (`meta.model`, a `provider/id` code) and level (`meta.effort`) chosen in the app are applied before the message is delivered, also while pi is streaming (pi uses them from its next request). An unavailable model is reported once in the terminal and the message still goes through |
 
 ## What the phone can do
 
@@ -54,7 +56,8 @@ Once a pi session is active and connected to Happy, the mobile app provides:
 - **Browse files** — Navigate the file tree on your pi machine, read file contents, and write files — all through the app's file browser.
 - **Run terminal commands** — Execute shell commands on your pi machine from the app's built-in terminal.
 - **Search code** — Use ripgrep-powered code search across your project (requires `rg` to be installed on your machine).
-- **Kill / abort sessions** — Stop a running session or abort the current turn from the app.
+- **Choose model and thinking level** — Pick one of pi's available models and its thinking level; the choice applies to the next message.
+- **Kill / abort sessions** — Stop a running session (a running turn is aborted first, so pi exits at once) or abort the current turn from the app.
 
 ## Configuration
 
@@ -152,12 +155,16 @@ The extension populates all metadata fields that the Happy mobile app expects fo
 | `homeDir` | `os.homedir()` |
 | `happyHomeDir` | Resolved Happy config directory |
 | `hostPid` | `process.pid` |
-| `startedBy` | `'terminal'` |
+| `startedBy` / `startedFromDaemon` | `'daemon'` / `true` when pi was started with `HAPPY_STARTED_BY=daemon` (read once at startup and then removed from the environment, so a nested pi does not inherit it; /new keeps it), else `'terminal'` / `false` |
 | `flavor` | `'pi'` |
 | `lifecycleState` | `'running'` → `'archived'` on shutdown |
 | `tools` | List of registered pi tool names |
 | `slashCommands` | List of registered pi command names |
-| `currentModelCode` | Active model name (updated on model switch) |
+| `currentModelCode` | `provider/id` of the active model (updated on model switch) |
+| `models` | `[{ code, value, providerName, contextWindow?, thinkingLevels, defaultThinkingLevel }]` from the available models (limited to `--models` when set, at most 200, current model always included) |
+| `thoughtLevels` / `currentThoughtLevelCode` | Thinking levels the active model supports (`Off` … `Max`) and the active one; republished on model and thinking-level changes |
+
+`operatingModes` and `reasoning` are not published. Token usage uses pi-ai's accounting, where `input` already excludes cached tokens for every provider, so `input_tokens` + cache read + cache write is the context size.
 
 ## Troubleshooting
 

@@ -31,6 +31,11 @@ export function buildSessionMetadata(
   settings: PiHappySettings,
   packageVersion: string,
   metadataPatch: PiHappyMetadataPatch,
+  /**
+   * The daemon starts pi with HAPPY_STARTED_BY=daemon; the extension reads that
+   * once at startup (see index.ts) and passes the result here.
+   */
+  daemon: boolean,
 ): HappySessionMetadata {
   return {
     path: ctx.cwd,
@@ -42,9 +47,9 @@ export function buildSessionMetadata(
     happyHomeDir: config.happyHomeDir,
     happyLibDir: '',
     happyToolsDir: '',
-    startedFromDaemon: false,
+    startedFromDaemon: daemon,
     hostPid: process.pid,
-    startedBy: 'terminal',
+    startedBy: daemon ? 'daemon' : 'terminal',
     lifecycleState: 'running',
     lifecycleStateSince: Date.now(),
     flavor: 'pi',

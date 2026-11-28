@@ -205,7 +205,7 @@ function createContext(overrides: Partial<PiHappyExtensionContext> = {}): PiHapp
       notify: vi.fn(),
     },
     cwd: '/workspace/project',
-    model: { name: 'gpt-5' },
+    model: { name: 'gpt-5', provider: 'openai', id: 'gpt-5' },
     isIdle: vi.fn(() => true),
     abort: vi.fn(),
     shutdown: vi.fn(),
@@ -284,7 +284,7 @@ describe('pi-happy event wiring', () => {
       happyToolsDir: '',
       tools: ['read', 'bash'],
       slashCommands: ['help', 'compact'],
-      currentModelCode: 'gpt-5',
+      currentModelCode: 'openai/gpt-5',
     });
     expect(agentState).toEqual({ controlledByUser: false });
     expect((ctx.ui.setStatus as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_CONNECTED_STATUS);
@@ -328,9 +328,9 @@ describe('pi-happy event wiring', () => {
     expect(client.sentEnvelopes[5]).toMatchObject({ ev: { t: 'turn-end', status: 'completed' } });
     expect(client.keepAlive).toHaveBeenLastCalledWith(false, 'local');
 
-    const modelSelectEvent: PiHappyModelSelectEvent = { model: { name: 'claude-sonnet-4' } };
+    const modelSelectEvent: PiHappyModelSelectEvent = { model: { name: 'claude-sonnet-4', provider: 'anthropic', id: 'claude-sonnet-4' } };
     await handlers.model_select?.(modelSelectEvent, ctx);
-    expect(client.getMetadata()).toMatchObject({ currentModelCode: 'claude-sonnet-4' });
+    expect(client.getMetadata()).toMatchObject({ currentModelCode: 'anthropic/claude-sonnet-4' });
 
     (ctx.isIdle as ReturnType<typeof vi.fn>).mockReturnValueOnce(true);
     client.deliverUserMessage('From mobile');
@@ -1341,6 +1341,213 @@ describe('pi-happy event wiring', () => {
         await commands.get('happy-connect')!.handler('', newCtx);
         expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
       });
+    });
+  });
+
+  describe('daemon start, models, thinking level, usage and kill', () => {
+    const opus = { name: 'Claude Opus', id: 'opus', provider: 'anthropic', contextWindow: 200_000, reasoning: true };
+    const mini = { name: 'Mini', id: 'mini', provider: 'openai', contextWindow: 128_000, reasoning: false };
+
+    function configure(): void {
+      const tempDir = mkdtempSync(join(tmpdir(), 'pi-happy-models-'));
+      tempDirs.push(tempDir);
+      mockLoadConfig.mockReturnValue({
+        serverUrl: 'https://server.test',
+        happyHomeDir: tempDir,
+        privateKeyFile: join(tempDir, 'access.key'),
+        settingsFile: join(tempDir, 'settings.json'),
+        daemonStateFile: join(tempDir, 'daemon.state.json'),
+      });
+    }
+
+    async function start() {
+      configure();
+      const client = new FakeSessionClient('session-1', ConnectionState.Connected, { flavor: 'pi' });
+      mockCreateWithOfflineFallback.mockImplementation(async (_c, _cfg, _tag, metadata) => {
+        (client as any).metadata = { ...(metadata as object) };
+        return client;
+      });
+
+      const state = { model: opus as any, level: 'medium' };
+      const calls: string[] = [];
+      const { pi, handlers, sendUserMessage } = createPiApiStub();
+      Object.assign(pi, {
+        setModel: vi.fn(async (model: any) => { calls.push(`setModel:${model.id}`); state.model = model; state.level = 'off'; return true; }),
+        getThinkingLevel: vi.fn(() => state.level),
+        setThinkingLevel: vi.fn((level: string) => { calls.push(`level:${level}`); state.level = level; }),
+      });
+      sendUserMessage.mockImplementation((text: string) => { calls.push(`send:${text}`); });
+      const ctx = createContext({
+        modelRegistry: { getAvailable: () => [opus, mini] },
+        scopedModels: [],
+      });
+      Object.defineProperty(ctx, 'model', { get: () => state.model });
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+      return { client, handlers, ctx, pi, state, calls };
+    }
+
+    afterEach(() => {
+      delete process.env.HAPPY_STARTED_BY;
+    });
+
+    it('publishes the model block at session creation', async () => {
+      const { client } = await start();
+      const metadata = client.getMetadata() as any;
+
+      expect(metadata.currentModelCode).toBe('anthropic/opus');
+      expect(metadata.models.map((entry: any) => entry.code)).toEqual(['anthropic/opus', 'openai/mini']);
+      expect(metadata.thoughtLevels.map((entry: any) => entry.code)).toEqual(['off', 'minimal', 'low', 'medium', 'high']);
+      expect(metadata.currentThoughtLevelCode).toBe('medium');
+      expect(metadata).not.toHaveProperty('operatingModes');
+      expect(metadata).not.toHaveProperty('reasoning');
+    });
+
+    it('marks daemon-started sessions from HAPPY_STARTED_BY at creation', async () => {
+      process.env.HAPPY_STARTED_BY = 'daemon';
+      const { client } = await start();
+      expect(mockCreateWithOfflineFallback.mock.calls[0]![3]).toMatchObject({ startedFromDaemon: true, startedBy: 'daemon' });
+      expect(client.getMetadata()).toMatchObject({ startedFromDaemon: true, startedBy: 'daemon' });
+    });
+
+    it('reads HAPPY_STARTED_BY once, removes it from the environment, and keeps daemon across /new', async () => {
+      process.env.HAPPY_STARTED_BY = 'daemon';
+      const { client, handlers, ctx } = await start();
+
+      // A nested pi launched from a tool would inherit this; it must be gone.
+      expect(process.env.HAPPY_STARTED_BY).toBeUndefined();
+      expect(mockCreateWithOfflineFallback.mock.calls[0]![3]).toMatchObject({ startedFromDaemon: true, startedBy: 'daemon' });
+
+      const second = new FakeSessionClient('session-2', ConnectionState.Connected, { flavor: 'pi' });
+      mockCreateWithOfflineFallback.mockImplementation(async (_c, _cfg, _tag, metadata) => {
+        (second as any).metadata = { ...(metadata as object) };
+        return second;
+      });
+      await handlers.session_shutdown?.({ reason: 'new' }, ctx);
+      await handlers.session_start?.({ reason: 'new' }, ctx);
+
+      expect(client).not.toBe(second);
+      expect(mockCreateWithOfflineFallback.mock.calls[1]![3]).toMatchObject({ startedFromDaemon: true, startedBy: 'daemon' });
+      expect(process.env.HAPPY_STARTED_BY).toBeUndefined();
+    });
+
+    it('a terminal start stays terminal even if HAPPY_STARTED_BY appears later', async () => {
+      const { handlers, ctx } = await start();
+      process.env.HAPPY_STARTED_BY = 'daemon';
+      await handlers.session_shutdown?.({ reason: 'new' }, ctx);
+      await handlers.session_start?.({ reason: 'new' }, ctx);
+      expect(mockCreateWithOfflineFallback.mock.calls[1]![3]).toMatchObject({ startedFromDaemon: false, startedBy: 'terminal' });
+    });
+
+    it('delivers messages deferred between sessions in arrival order, awaiting an async model switch', async () => {
+      const { client, handlers, ctx, pi, state, calls } = await start();
+      let releaseSwitch: () => void = () => undefined;
+      (pi as any).setModel = vi.fn(async (model: any) => {
+        calls.push(`setModel:${model.id}`);
+        await new Promise<void>(resolve => { releaseSwitch = resolve; });
+        state.model = model;
+        state.level = 'off';
+        return true;
+      });
+
+      await handlers.session_shutdown?.({ reason: 'new' }, ctx);
+      client.deliverUserMessage('first', { model: 'openai/mini' });
+      client.deliverUserMessage('second', { model: 'openai/mini' });
+      client.deliverUserMessage('third');
+      expect(calls).toEqual([]);
+
+      const next = new FakeSessionClient('session-2', ConnectionState.Connected, { flavor: 'pi' });
+      mockCreateWithOfflineFallback.mockImplementation(async (_c, _cfg, _tag, metadata) => {
+        (next as any).metadata = { ...(metadata as object) };
+        return next;
+      });
+      await handlers.session_start?.({ reason: 'new' }, ctx);
+
+      // The first message waits on its switch; the others queue behind it.
+      await vi.waitFor(() => expect(calls).toEqual(['setModel:mini']));
+      releaseSwitch();
+      await vi.waitFor(() => expect(calls).toEqual(['setModel:mini', 'send:first', 'send:second', 'send:third']));
+    });
+
+    it('republishes on model_select and thinking_level_select, and on reload', async () => {
+      const { client, handlers, ctx, state } = await start();
+
+      state.model = mini;
+      state.level = 'off';
+      await handlers.model_select?.({ model: mini, previousModel: opus, source: 'set' }, ctx);
+      expect(client.getMetadata()).toMatchObject({
+        currentModelCode: 'openai/mini',
+        thoughtLevels: [{ code: 'off', value: 'Off' }],
+        currentThoughtLevelCode: 'off',
+      });
+
+      state.model = opus;
+      state.level = 'high';
+      await handlers.thinking_level_select?.({ level: 'high', previousLevel: 'off' }, ctx);
+      expect(client.getMetadata()).toMatchObject({ currentModelCode: 'anthropic/opus', currentThoughtLevelCode: 'high' });
+      expect((client.getMetadata() as any).models[0].defaultThinkingLevel).toBe('high');
+
+      client.updateMetadata.mockClear();
+      await handlers.thinking_level_select?.({ level: 'high', previousLevel: 'high' }, ctx);
+      expect(client.updateMetadata).not.toHaveBeenCalled();
+
+      state.level = 'low';
+      await handlers.session_shutdown?.({ reason: 'reload' }, ctx);
+      await handlers.session_start?.({ reason: 'reload' }, ctx);
+      expect(client.getMetadata()).toMatchObject({ currentThoughtLevelCode: 'low' });
+    });
+
+    it('applies the phone model and effort before delivering the text', async () => {
+      const { client, calls } = await start();
+
+      client.deliverUserMessage('use mini', { model: 'openai/mini', effort: 'high', appendSystemPrompt: 'S' });
+      // mini does not reason: pi clamps 'high' to the 'off' it already has, so no level call.
+      await vi.waitFor(() => expect(calls).toEqual(['setModel:mini', 'send:use mini']));
+
+      client.deliverUserMessage('use opus', { model: 'anthropic/opus', effort: 'high' });
+      await vi.waitFor(() => expect(calls.slice(2)).toEqual(['setModel:opus', 'level:high', 'send:use opus']));
+
+      client.deliverUserMessage('same again', { model: 'anthropic/opus', effort: 'high' });
+      expect(calls.slice(5)).toEqual(['send:same again']);
+    });
+
+    it('sends usage on the last text envelope of an assistant message and on the first tool call of a tool-only one', async () => {
+      const { client, handlers, ctx } = await start();
+      const usage = (input: number) => ({ input, output: 7, cacheRead: 1000, cacheWrite: 20, totalTokens: 0, cost: {} });
+
+      await handlers.agent_start?.({}, ctx);
+      await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'Let me look.' } }, ctx);
+      await handlers.message_end?.({ message: { role: 'assistant', provider: 'anthropic', model: 'opus', usage: usage(11) } }, ctx);
+      await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'read', args: {} }, ctx);
+      await handlers.tool_execution_end?.({ toolCallId: 't1' }, ctx);
+      // Tool-only assistant message: pi reports its end before the tool starts.
+      await handlers.message_end?.({ message: { role: 'assistant', provider: 'anthropic', model: 'opus', usage: usage(22) } }, ctx);
+      await handlers.tool_execution_start?.({ toolCallId: 't2', toolName: 'bash', args: {} }, ctx);
+      await handlers.message_end?.({ message: { role: 'user', usage: usage(99) } }, ctx);
+      await handlers.agent_end?.({ messages: [] }, ctx);
+
+      const withUsage = client.sentEnvelopes.filter(envelope => envelope.usage);
+      expect(client.sentEnvelopes.map(envelope => envelope.ev.t)).toEqual([
+        'turn-start', 'text', 'tool-call-start', 'tool-call-end', 'tool-call-start', 'tool-call-end', 'turn-end',
+      ]);
+      expect(withUsage.map(envelope => envelope.ev.t)).toEqual(['text', 'tool-call-start']);
+      expect(withUsage[0].usage).toEqual({
+        input_tokens: 11, output_tokens: 7, cache_read_input_tokens: 1000, cache_creation_input_tokens: 20, context_window: 200_000,
+      });
+      expect(withUsage[1].usage.input_tokens).toBe(22);
+      expect(client.sentEnvelopes.filter(envelope => ['turn-start', 'turn-end'].includes(envelope.ev.t)).every(envelope => !envelope.usage)).toBe(true);
+    });
+
+    it('killSession aborts a running turn first, then shuts down', async () => {
+      const { ctx } = await start();
+      const order: string[] = [];
+      (ctx.isIdle as ReturnType<typeof vi.fn>).mockReturnValue(false);
+      (ctx.abort as ReturnType<typeof vi.fn>).mockImplementation(() => order.push('abort'));
+      (ctx.shutdown as ReturnType<typeof vi.fn>).mockImplementation(() => order.push('shutdown'));
+
+      await mockCreateWithOfflineFallback.mock.calls[0]![1].onShutdown();
+      expect(order).toEqual(['abort', 'shutdown']);
     });
   });
 

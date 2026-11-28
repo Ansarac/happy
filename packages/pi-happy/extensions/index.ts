@@ -6,14 +6,20 @@ import packageJson from '../package.json';
 import { loadConfig } from './config';
 import type { PiHappyCredentials } from './credentials';
 import { loadCredentials } from './credentials';
-import { PiSessionMapper } from './event-mapper';
+import { PiSessionMapper, usageFromPiMessage } from './event-mapper';
 import { HappySessionClient } from './happy-session-client';
-import { bridgeInboundUserMessage, registerInboundMessageBridge } from './inbound-messages';
-import { collectMetadataPatch, syncModelSelection } from './metadata-sync';
+import {
+  createInboundHandler,
+  createInboundSerializer,
+  registerInboundMessageBridge,
+  type InboundSerializer,
+} from './inbound-messages';
+import { applyMetadataPatch, collectMetadataPatch, syncModelMetadata } from './metadata-sync';
+import { contextWindowForMessage } from './model-info';
 import type { HappySessionClientLike } from './offline-stub';
 import type { PiHappySettings } from './settings';
 import { loadSettings } from './settings';
-import { archiveAndCloseClient } from './session-shutdown';
+import { archiveAndCloseClient, killPiSession } from './session-shutdown';
 import {
   buildInitialAgentState,
   buildSessionMetadata,
@@ -74,6 +80,17 @@ type BridgeRuntime = PiHappyRuntimeSession & {
    * user typed it on their phone and expects pi to see it.
    */
   pendingInbound: UserMessage[];
+  /** Phone model/effort requests already reported in the terminal (see InboundMessageBridgeOptions.warned). */
+  inboundWarnings: Set<string>;
+  /** Keeps phone messages in order across bridges and the drain of deferred ones. */
+  inboundSerializer: InboundSerializer;
+  /**
+   * Whether the daemon started this process (HAPPY_STARTED_BY=daemon). Read once,
+   * on the first acquire, and the variable is then removed from the environment:
+   * a nested pi launched from a tool would otherwise inherit it and claim to be
+   * daemon-started. Stored so /new, /resume and /fork keep reporting it.
+   */
+  startedByDaemon?: boolean;
   /**
    * Live pi API and context, refreshed on every event and cleared when pi is about
    * to invalidate them. pi re-runs the extension factory (new `pi`) and replaces
@@ -109,6 +126,11 @@ function acquireProcessRuntime(): BridgeRuntime {
     target[key] ??= defaults[key];
   }
 
+  if (runtime.startedByDaemon === undefined) {
+    runtime.startedByDaemon = process.env.HAPPY_STARTED_BY === 'daemon';
+    delete process.env.HAPPY_STARTED_BY;
+  }
+
   return runtime;
 }
 
@@ -129,6 +151,8 @@ function createRuntime(): BridgeRuntime {
     disabled: false,
     userDisconnected: false,
     pendingInbound: [],
+    inboundWarnings: new Set<string>(),
+    inboundSerializer: createInboundSerializer(),
     pi: null,
     lastCtx: null,
   };
@@ -268,20 +292,28 @@ function deferInboundMessage(runtime: BridgeRuntime, message: UserMessage): void
   }
 }
 
-/** Deliver phone messages that arrived while no pi was live. */
-function drainPendingInbound(runtime: BridgeRuntime, pi: PiExtensionApiLike, ctx: PiHappyExtensionContext): void {
+/**
+ * Deliver phone messages that arrived while no pi was live. Same path as live
+ * messages: pi and ctx are resolved through the live refs (also after an awaited
+ * model switch), and the shared serializer keeps them in arrival order.
+ */
+function drainPendingInbound(runtime: BridgeRuntime): void {
   if (runtime.pendingInbound.length === 0) {
     return;
   }
 
-  for (const message of runtime.pendingInbound.splice(0)) {
-    try {
-      bridgeInboundUserMessage(message, pi, ctx);
+  const handle = createInboundHandler(createLiveRefs(runtime), {
+    onSuccess: () => {
       clearFailures(runtime);
       runtime.uiManager?.recordReceived();
-    } catch (error) {
-      recordFailure(runtime, 'client.userMessage', error);
-    }
+    },
+    onError: error => recordFailure(runtime, 'client.userMessage', error),
+    onDeferred: message => deferInboundMessage(runtime, message),
+    warned: runtime.inboundWarnings,
+  });
+
+  for (const message of runtime.pendingInbound.splice(0)) {
+    runtime.inboundSerializer.run(() => handle(message));
   }
 }
 
@@ -350,7 +382,7 @@ async function connectNewSession(
   runtime.authenticated = true;
 
   const metadataPatch = collectMetadataPatch(pi, ctx);
-  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch);
+  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, runtime.startedByDaemon === true);
   const mapper = new PiSessionMapper();
 
   // The offline stub this call returns; onSessionSwap compares against it so a
@@ -363,7 +395,7 @@ async function connectNewSession(
       serverUrl: config.serverUrl,
       cwd: ctx.cwd,
       onAbort: () => live.getCtx().abort(),
-      onShutdown: () => live.getCtx().shutdown(),
+      onShutdown: () => killPiSession(live.getCtx()),
       onSessionSwap: async recovered => {
         if (!created.stub || runtime.client !== created.stub) {
           return;
@@ -404,6 +436,8 @@ async function connectNewSession(
       recordFailure(runtime, 'client.userMessage', error);
     },
     onDeferred: message => deferInboundMessage(runtime, message),
+    warned: runtime.inboundWarnings,
+    serializer: runtime.inboundSerializer,
   });
 
   startKeepAliveLoop(runtime, () => {
@@ -434,9 +468,9 @@ async function keepSessionAcrossReload(
   const client = runtime.client!;
   runtime.uiManager?.rebind(ctx.hasUI, ctx.ui);
 
-  // Tools, commands and the model can differ after a reload.
+  // Tools, commands, the model list, the model and the thinking level can differ after a reload.
   const patch = collectMetadataPatch(pi, ctx);
-  await client.updateMetadata(metadata => ({ ...metadata, ...patch }), { budgetMs: RELOAD_METADATA_BUDGET_MS });
+  await client.updateMetadata(metadata => applyMetadataPatch(metadata, patch), { budgetMs: RELOAD_METADATA_BUDGET_MS });
 }
 
 function bindUiManager(runtime: BridgeRuntime, ctx: PiHappyExtensionContext): ConnectionUIManager {
@@ -479,7 +513,7 @@ async function handleSessionStart(
     bindUiManager(runtime, ctx);
     await connectNewSession(pi, runtime, ctx);
   } finally {
-    drainPendingInbound(runtime, pi, ctx);
+    drainPendingInbound(runtime);
   }
 }
 
@@ -509,6 +543,8 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       uiManager: runtime.uiManager!,
       shutdownActiveSession: () => shutdownActiveSession(runtime, ctx),
       deferInboundMessage: message => deferInboundMessage(runtime, message),
+      inboundSerializer: runtime.inboundSerializer,
+      startedByDaemon: () => runtime.startedByDaemon === true,
       getClient: () => runtime.client,
       setClient: (c) => { runtime.client = c; },
       getConfig: () => runtime.config,
@@ -725,11 +761,39 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
   // Model selection
   // ---------------------------------------------------------------------------
 
-  registerSafeHandler('model_select', async (event, _ctx) => {
+  registerSafeHandler('model_select', async (event, ctx) => {
     if (!runtime.client) {
       return;
     }
 
-    await syncModelSelection(runtime.client, event);
+    // The event's model is authoritative: it is the one just selected.
+    await syncModelMetadata(runtime.client, pi, {
+      model: event.model,
+      modelRegistry: ctx.modelRegistry,
+      scopedModels: ctx.scopedModels,
+    });
+  });
+
+  // A model switch also changes the supported levels and may clamp the level; the
+  // user can change the level on its own. Both republish the whole model block.
+  registerSafeHandler('thinking_level_select', async (_event, ctx) => {
+    if (!runtime.client) {
+      return;
+    }
+
+    await syncModelMetadata(runtime.client, pi, ctx);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Token usage -> phone (context window meter)
+  // ---------------------------------------------------------------------------
+
+  registerSafeHandler('message_end', async (event, ctx) => {
+    if (!runtime.mapper || !isAssistantMessage(event.message)) {
+      return;
+    }
+
+    const usage = usageFromPiMessage(event.message, contextWindowForMessage(event.message as { provider?: unknown; model?: unknown }, ctx));
+    sendEnvelopes(runtime, runtime.mapper.mapAssistantUsage(usage));
   });
 }

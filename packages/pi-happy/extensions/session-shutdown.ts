@@ -1,6 +1,6 @@
 import { describeError, logger } from '../vendor/logger';
 import type { HappySessionClientLike } from './offline-stub';
-import { ConnectionState } from './types';
+import { ConnectionState, type PiHappyExtensionContext } from './types';
 
 /**
  * Longest a shutdown may spend telling the server the session is over. pi awaits
@@ -80,5 +80,47 @@ export async function archiveAndCloseClient(
     await client.close();
   } catch (error) {
     logger.debug('failed to close Happy session client', describeError(error));
+  }
+}
+
+/** How long pi gets to exit after abort + shutdown before the process is sent SIGTERM. */
+export const KILL_EXIT_GRACE_MS = 10_000;
+
+/**
+ * The phone's killSession. Interactive pi honours `ctx.shutdown()` only once the
+ * agent is idle, so a running turn (a long tool call, a streaming reply) would
+ * delay the exit until it ended on its own: abort it first. A tool that ignores
+ * the abort would still keep pi alive, so after {@link KILL_EXIT_GRACE_MS} the
+ * process gets SIGTERM, which pi handles by shutting down gracefully. The timer
+ * is unref'd: it never keeps an exiting process up, and it simply never fires
+ * when pi has exited by then.
+ */
+export function killPiSession(
+  ctx: Pick<PiHappyExtensionContext, 'isIdle' | 'abort' | 'shutdown'>,
+  graceMs: number = KILL_EXIT_GRACE_MS,
+): void {
+  try {
+    if (!ctx.isIdle()) {
+      ctx.abort();
+    }
+  } catch (error) {
+    logger.debug('failed to abort the running turn before shutdown', describeError(error));
+  }
+
+  const fallback = setTimeout(() => {
+    logger.warn('pi did not exit after killSession; sending SIGTERM to the process');
+    try {
+      process.kill(process.pid, 'SIGTERM');
+    } catch (error) {
+      logger.debug('failed to SIGTERM the pi process', describeError(error));
+    }
+  }, graceMs);
+  fallback.unref?.();
+
+  try {
+    ctx.shutdown();
+  } catch (error) {
+    clearTimeout(fallback);
+    throw error;
   }
 }

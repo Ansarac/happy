@@ -6,3 +6,10 @@ import { beforeEach } from 'vitest';
 beforeEach(() => {
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('pi-happy.process-runtime')];
 });
+
+// killPiSession falls back to SIGTERM on its own process when pi does not exit.
+// A test that exercises killSession leaves that timer behind; if it fired in the
+// test runner it would kill the runner. Swallow SIGTERM aimed at ourselves.
+const realKill = process.kill.bind(process);
+process.kill = ((pid: number, signal?: string | number) =>
+  pid === process.pid && signal === 'SIGTERM' ? true : realKill(pid, signal)) as typeof process.kill;

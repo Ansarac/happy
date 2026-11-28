@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { OfflineHappySessionStub } from '../offline-stub';
-import { archiveAndCloseClient, SHUTDOWN_BUDGET_MS } from '../session-shutdown';
+import { archiveAndCloseClient, KILL_EXIT_GRACE_MS, killPiSession, SHUTDOWN_BUDGET_MS } from '../session-shutdown';
 import { ConnectionState } from '../types';
 import type { HappySessionClientLike } from '../offline-stub';
 
@@ -66,5 +66,82 @@ describe('archiveAndCloseClient', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('killPiSession', () => {
+  let kill: MockInstance<typeof process.kill>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+  });
+
+  afterEach(() => {
+    kill.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it('aborts a running turn first, then shuts down', () => {
+    const calls: string[] = [];
+    killPiSession({
+      isIdle: () => false,
+      abort: () => { calls.push('abort'); },
+      shutdown: () => { calls.push('shutdown'); },
+    });
+    expect(calls).toEqual(['abort', 'shutdown']);
+  });
+
+  it('only shuts down when idle', () => {
+    const abort = vi.fn();
+    const shutdown = vi.fn();
+    killPiSession({ isIdle: () => true, abort, shutdown });
+    expect(abort).not.toHaveBeenCalled();
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('still shuts down when abort throws', () => {
+    const shutdown = vi.fn();
+    killPiSession({ isIdle: () => false, abort: () => { throw new Error('boom'); }, shutdown });
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends SIGTERM to its own process when pi has not exited within the grace period', () => {
+    killPiSession({ isIdle: () => false, abort: vi.fn(), shutdown: vi.fn() });
+
+    vi.advanceTimersByTime(KILL_EXIT_GRACE_MS - 1);
+    expect(kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
+  });
+
+  it('honours a custom grace period', () => {
+    killPiSession({ isIdle: () => true, abort: vi.fn(), shutdown: vi.fn() }, 500);
+    vi.advanceTimersByTime(500);
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGTERM');
+  });
+
+  it('unrefs the fallback timer so it never keeps the process alive', () => {
+    const unref = vi.fn();
+    const original = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      const timer = original(fn, ms) as unknown as { unref?: () => unknown };
+      const realUnref = timer.unref?.bind(timer);
+      timer.unref = () => { unref(); return realUnref?.(); };
+      return timer;
+    }) as never);
+    try {
+      killPiSession({ isIdle: () => true, abort: vi.fn(), shutdown: vi.fn() });
+      expect(unref).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not send SIGTERM when shutdown itself throws', () => {
+    expect(() => killPiSession({ isIdle: () => true, abort: vi.fn(), shutdown: () => { throw new Error('stale'); } })).toThrow('stale');
+    vi.advanceTimersByTime(KILL_EXIT_GRACE_MS * 2);
+    expect(kill).not.toHaveBeenCalled();
   });
 });

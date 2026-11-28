@@ -25,8 +25,30 @@ export interface PiHappyUiLike {
   theme?: PiHappyThemeLike;
 }
 
+/** pi thinking levels (pi-agent-core `ThinkingLevel`); kept as a string for older/newer pi. */
+export type PiHappyThinkingLevel = string;
+
+/**
+ * The parts of a pi `Model` this extension reads. Everything except `name` is
+ * optional so minimal test doubles and older pi versions still type-check; the
+ * model catalogue skips entries without `provider` and `id`.
+ */
 export interface PiHappyModelLike {
   name: string;
+  id?: string;
+  provider?: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+  /** pi `ThinkingLevelMap`: level -> provider value, `null` marks a level unsupported. */
+  thinkingLevelMap?: Partial<Record<string, unknown>>;
+}
+
+export interface PiHappyModelRegistryLike {
+  getAvailable(): readonly PiHappyModelLike[];
+}
+
+export interface PiHappyScopedModelLike {
+  model: PiHappyModelLike;
 }
 
 export interface PiHappyExtensionContext {
@@ -34,6 +56,10 @@ export interface PiHappyExtensionContext {
   ui: PiHappyUiLike;
   cwd: string;
   model?: PiHappyModelLike;
+  /** Models with configured auth; the phone's model picker is built from it. */
+  modelRegistry?: PiHappyModelRegistryLike;
+  /** The `--models` set; empty or absent means every available model is usable. */
+  scopedModels?: readonly PiHappyScopedModelLike[];
   isIdle(): boolean;
   abort(): void;
   shutdown(): void;
@@ -108,6 +134,20 @@ export interface PiHappyToolExecutionEndEvent {
 export interface PiHappyModelSelectEvent {
   type?: 'model_select';
   model: PiHappyModelLike;
+  previousModel?: PiHappyModelLike;
+  source?: 'set' | 'cycle' | 'restore';
+}
+
+export interface PiHappyThinkingLevelSelectEvent {
+  type?: 'thinking_level_select';
+  level: PiHappyThinkingLevel;
+  previousLevel?: PiHappyThinkingLevel;
+}
+
+/** pi `message_end`: the finished message (user, assistant or toolResult). */
+export interface PiHappyMessageEndEvent {
+  type?: 'message_end';
+  message?: unknown;
 }
 
 export interface PiHappyToolInfo {
@@ -128,6 +168,8 @@ export interface PiHappyEventMap {
   tool_execution_start: PiHappyToolExecutionStartEvent;
   tool_execution_end: PiHappyToolExecutionEndEvent;
   model_select: PiHappyModelSelectEvent;
+  thinking_level_select: PiHappyThinkingLevelSelectEvent;
+  message_end: PiHappyMessageEndEvent;
 }
 
 export type PiHappyFlagOptions =
@@ -163,4 +205,9 @@ export interface PiExtensionApiLike {
   registerFlag(name: string, options: PiHappyFlagOptions): void;
   getFlag(name: string): unknown;
   registerCommand(name: string, options: PiHappyCommandOptions): void;
+  /** Resolves false when the model's provider has no configured auth. */
+  setModel?(model: PiHappyModelLike): Promise<boolean>;
+  getThinkingLevel?(): PiHappyThinkingLevel;
+  /** pi clamps the level to what the current model supports. */
+  setThinkingLevel?(level: PiHappyThinkingLevel): void;
 }

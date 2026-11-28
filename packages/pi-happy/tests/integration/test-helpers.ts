@@ -161,7 +161,7 @@ export function createPiHarness(overrides: Partial<PiHappyExtensionContext> = {}
     hasUI: true,
     ui,
     cwd: process.cwd(),
-    model: { name: 'gpt-5' },
+    model: { name: 'gpt-5', provider: 'openai', id: 'gpt-5' },
     isIdle: vi.fn(() => true),
     abort: vi.fn(),
     shutdown: vi.fn(),

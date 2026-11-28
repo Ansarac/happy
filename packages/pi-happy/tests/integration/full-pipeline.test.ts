@@ -80,7 +80,7 @@ describe.sequential('pi-happy integration: full pipeline', () => {
       startedBy: 'terminal',
       tools: ['read', 'bash'],
       slashCommands: ['help', 'compact'],
-      currentModelCode: 'gpt-5',
+      currentModelCode: 'openai/gpt-5',
     });
     expect(daemonServer!.notifications[0]).toMatchObject({
       sessionId: session.id,
