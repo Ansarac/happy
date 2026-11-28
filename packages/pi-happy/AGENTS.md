@@ -20,7 +20,8 @@ This extension syncs pi coding agent sessions to the Happy mobile and web app.
 
 - **End-to-end encryption.** All messages are encrypted before leaving the process using either legacy (secret-key) or dataKey (public-key) encryption, matching the Happy CLI's encryption pipeline.
 
-- **Session switching.** When the user runs `/new` in pi, the extension archives the old Happy session and creates a new one. The daemon's same-PID tracking is updated so the app correctly shows the new session.
+- **Session lifecycle follows `reason`.** `session_start` startup creates a Happy session; new/resume/fork archive the current one and create another (same PID); reload keeps it. `session_shutdown` quit archives and closes; other reasons do nothing (the next `session_start` decides). pi re-runs the extension factory on every replacement and reload and invalidates the old `pi`/`ctx`, so the runtime lives on `globalThis` (`Symbol.for('pi-happy.process-runtime')`) and long-lived callbacks resolve `pi`/`ctx` through `PiHappyLiveRefs` at call time. Never capture `pi` or `ctx` in a closure that outlives an event.
+- **Terminal input to the phone** uses pi's `input` event with `source === 'interactive'`, sent as a session envelope with role `user` (never the legacy `{role:'user'}` body: that would be routed back into pi as a phone message). Phone messages reach pi through `sendUserMessage` (source `extension`), so they are not echoed.
 
 ## File layout
 
@@ -31,7 +32,7 @@ extensions/
   happy-session-client.ts — Session creation, Socket.IO, encrypted messaging, keepalive
   offline-stub.ts       — OfflineHappySessionStub for startup-while-offline
   credentials.ts        — Load and parse ~/.happy/access.key (legacy + dataKey formats)
-  config.ts             — Resolve config from env vars (HAPPY_SERVER_URL, HAPPY_HOME_DIR)
+  config.ts             — Resolve config: HAPPY_SERVER_URL > settings.json serverUrl > default; HAPPY_HOME_DIR
   settings.ts           — Read machineId from ~/.happy/settings.json
   session-lifecycle.ts  — Build metadata, notify daemon, keepalive loop
   inbound-messages.ts   — Bridge inbound mobile messages into pi

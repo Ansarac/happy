@@ -65,7 +65,7 @@ describe.sequential('pi-happy integration: full pipeline', () => {
     const harness = createPiHarness({ cwd: fixture.projectDir });
     piHappyExtension(harness.pi);
 
-    await harness.dispatch('session_start', {});
+    await harness.dispatch('session_start', { reason: 'startup' });
     await server!.waitForCreatedSessions(1);
 
     const session = server!.getLastSession();
@@ -158,7 +158,7 @@ describe.sequential('pi-happy integration: full pipeline', () => {
       'Expected keepalive event',
     );
 
-    await harness.dispatch('session_shutdown', {});
+    await harness.dispatch('session_shutdown', { reason: 'quit' });
 
     await waitFor(
       () => server!.getSession(session.id).sessionEndEvents.length === 1,
@@ -190,7 +190,7 @@ describe.sequential('pi-happy integration: full pipeline', () => {
     const harness = createPiHarness({ cwd: fixture.projectDir });
     piHappyExtension(harness.pi);
 
-    await harness.dispatch('session_start', {});
+    await harness.dispatch('session_start', { reason: 'startup' });
 
     expect(harness.latestStatus()).toBe(STATUS_NOT_LOGGED_IN);
     expect(server!.createdSessions).toHaveLength(0);

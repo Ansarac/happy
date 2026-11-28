@@ -61,13 +61,13 @@ describe.sequential('pi-happy integration: session switching', () => {
     const harness = createPiHarness({ cwd: fixture.projectDir });
     piHappyExtension(harness.pi);
 
-    await harness.dispatch('session_start', {});
+    await harness.dispatch('session_start', { reason: 'startup' });
     await server!.waitForCreatedSessions(1);
     const firstSession = server!.getLastSession();
     await server!.waitForSocketConnection(firstSession.id);
     await waitFor(() => harness.latestStatus() === STATUS_CONNECTED, 10_000, 20, 'Expected connected status for first session');
 
-    await harness.dispatch('session_switch', {});
+    await harness.dispatch('session_start', { reason: 'new' });
 
     await server!.waitForCreatedSessions(2);
     const secondSession = server!.getLastSession();
@@ -93,6 +93,49 @@ describe.sequential('pi-happy integration: session switching', () => {
       ev: { t: 'turn-start' },
     });
 
-    await harness.dispatch('session_shutdown', {});
+    await harness.dispatch('session_shutdown', { reason: 'quit' });
+  });
+
+  it('keeps the same Happy session across a reload, even though pi re-runs the extension factory', async () => {
+    const fixture = await createHappyHomeFixture({
+      secret,
+      token,
+      machineId: 'machine-reload',
+      daemonPort: daemonServer!.httpPort,
+    });
+    cleanupFixture = fixture.cleanup;
+    restoreEnv = setHappyTestEnv(fixture.happyHomeDir, server!.serverUrl);
+
+    const before = createPiHarness({ cwd: fixture.projectDir });
+    piHappyExtension(before.pi);
+    await before.dispatch('session_start', { reason: 'startup' });
+    await server!.waitForCreatedSessions(1);
+    const session = server!.getLastSession();
+    await server!.waitForSocketConnection(session.id);
+    await waitFor(() => before.latestStatus() === STATUS_CONNECTED, 10_000, 20, 'Expected connected status');
+
+    await before.dispatch('session_shutdown', { reason: 'reload' });
+
+    // pi builds a new extension runtime: new factory run, new pi API, new ctx.
+    const after = createPiHarness({ cwd: fixture.projectDir });
+    piHappyExtension(after.pi);
+    await after.dispatch('session_start', { reason: 'reload' });
+
+    await after.dispatch('turn_start', { turnIndex: 1 });
+    await waitFor(
+      () => server!.getSessionEnvelopes(session.id).some(envelope => envelope.ev.t === 'turn-start'),
+      10_000, 20, 'Expected outbound traffic on the same session after reload',
+    );
+    expect(server!.createdSessions).toHaveLength(1);
+    expect(session.metadata.lifecycleState).not.toBe('archived');
+    expect(session.sessionEndEvents).toHaveLength(0);
+
+    server!.emitIncomingUserMessage(session.id, 'after reload');
+    await waitFor(() => after.sentUserMessages.length === 1, 10_000, 20, 'Expected the phone message in the new pi');
+    expect(before.sentUserMessages).toHaveLength(0);
+
+    await after.dispatch('session_shutdown', { reason: 'quit' });
+    await waitFor(() => session.sessionEndEvents.length === 1, 10_000, 20, 'Expected session-end on quit');
+    expect(session.metadata.lifecycleState).toBe('archived');
   });
 });

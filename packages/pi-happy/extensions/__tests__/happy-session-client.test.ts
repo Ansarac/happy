@@ -364,7 +364,73 @@ describe('HappySessionClient', () => {
     expect(mockAxiosPost.mock.calls[0][1].messages[0].localId).toBe('local-5');
     expect(mockAxiosPost.mock.calls[1][1].messages[0].localId).toBe('local-0');
     expect((client as any).pendingOutbox).toHaveLength(0);
-    expect((client as any).lastSeq).toBe(55);
+    // Our own seqs must not move the receive cursor (it would skip phone messages in between).
+    expect((client as any).lastSeq).toBe(0);
+
+    await client.close();
+  });
+
+  it('does not route a fetched message twice when the socket delivered it while the fetch was in flight', async () => {
+    const session = makeSession();
+    const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', session, {
+      cwd: '/tmp/project',
+    });
+    const onUserMessage = vi.fn();
+    client.onUserMessage(onUserMessage);
+
+    const enc = (text: string) => encryptContent(session, { role: 'user', content: { type: 'text', text } });
+    const row = (seq: number, text: string) => ({
+      id: `msg-${seq}`, seq, content: { t: 'encrypted', c: enc(text) }, localId: null, createdAt: seq, updatedAt: seq,
+    });
+
+    // Cursor at 1 (message 1 already seen); fetch asks after_seq=1.
+    (client as any).lastSeq = 1;
+    let resolveGet!: (value: unknown) => void;
+    mockAxiosGet.mockReturnValueOnce(new Promise(resolve => {
+      resolveGet = resolve;
+    }));
+    const fetching = (client as any).fetchMessages();
+    await waitFor(() => expect(mockAxiosGet).toHaveBeenCalledTimes(1));
+    expect(mockAxiosGet.mock.calls[0][1].params.after_seq).toBe(1);
+
+    // Socket delivers seq 2 while the request is in flight: routed once, cursor -> 2.
+    socketControl.emit('update', {
+      id: 'upd-2', seq: 2, createdAt: 2,
+      body: { t: 'new-message', sid: session.id, message: row(2, 'from socket') },
+    });
+    expect(onUserMessage).toHaveBeenCalledTimes(1);
+    expect((client as any).lastSeq).toBe(2);
+
+    // The HTTP response contains seq 2 again plus a new seq 3.
+    resolveGet({ data: { messages: [row(2, 'from socket'), row(3, 'only in fetch')], hasMore: false } });
+    await fetching;
+
+    expect(onUserMessage.mock.calls.map(call => call[0].content.text)).toEqual(['from socket', 'only in fetch']);
+    expect((client as any).lastSeq).toBe(3);
+
+    await client.close();
+  });
+
+  it('does not skip a phone message when our own post reports higher seqs', async () => {
+    const session = makeSession();
+    const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', session, {
+      cwd: '/tmp/project',
+    });
+    const onUserMessage = vi.fn();
+    client.onUserMessage(onUserMessage);
+
+    (client as any).lastSeq = 4;
+    (client as any).pendingOutbox = [{ content: 'x', localId: 'l' }];
+    // The phone wrote seq 5 while our own message got seq 6.
+    mockAxiosPost.mockResolvedValueOnce({ data: { messages: [{ id: 'm6', seq: 6, localId: 'l', createdAt: 6, updatedAt: 6 }] } });
+    await (client as any).flushOutbox();
+    expect((client as any).lastSeq).toBe(4);
+
+    const phone = { id: 'm5', seq: 5, content: { t: 'encrypted', c: encryptContent(session, { role: 'user', content: { type: 'text', text: 'steer' } }) }, localId: null, createdAt: 5, updatedAt: 5 };
+    mockAxiosGet.mockResolvedValueOnce({ data: { messages: [phone], hasMore: false } });
+    await (client as any).fetchMessages();
+
+    expect(onUserMessage).toHaveBeenCalledTimes(1);
 
     await client.close();
   });

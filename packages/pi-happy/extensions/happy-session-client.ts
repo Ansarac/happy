@@ -742,23 +742,28 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
           maxSeq = message.seq;
         }
 
-        if (message.content?.t !== 'encrypted') {
+        // The socket `update` handler may have routed this seq while the request was in flight.
+        if (message.seq <= this.lastSeq) {
           continue;
         }
 
-        try {
-          const body = decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(message.content.c));
-          this.routeIncomingMessage(body);
-        } catch (error) {
-          logger.debug('[HappySessionClient] failed to decrypt fetched message', {
-            sessionId: this.sessionId,
-            seq: message.seq,
-            error,
-          });
+        if (message.content?.t === 'encrypted') {
+          try {
+            const body = decrypt(this.encryptionKey, this.encryptionVariant, decodeBase64(message.content.c));
+            this.routeIncomingMessage(body);
+          } catch (error) {
+            logger.debug('[HappySessionClient] failed to decrypt fetched message', {
+              sessionId: this.sessionId,
+              seq: message.seq,
+              error,
+            });
+          }
         }
+
+        // Advance per message so a socket update arriving mid-page is checked against it.
+        this.lastSeq = message.seq;
       }
 
-      this.lastSeq = Math.max(this.lastSeq, maxSeq);
       const hasMore = !!response.data.hasMore;
       if (hasMore && maxSeq === afterSeq) {
         break;
@@ -775,7 +780,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
       const batchSize = Math.min(this.pendingOutbox.length, HappySessionClient.MAX_OUTBOX_BATCH_SIZE);
       const batch = this.pendingOutbox.splice(-batchSize, batchSize);
 
-      const response = await axios.post<V3PostSessionMessagesResponse>(
+      await axios.post<V3PostSessionMessagesResponse>(
         `${this.serverUrl}/v3/sessions/${encodeURIComponent(this.sessionId)}/messages`,
         { messages: batch },
         {
@@ -784,9 +789,10 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
         },
       );
 
-      const messages = Array.isArray(response.data.messages) ? response.data.messages : [];
-      const maxSeq = messages.reduce((highest, message) => Math.max(highest, message.seq), this.lastSeq);
-      this.lastSeq = maxSeq;
+      // Deliberately does not touch the receive cursor. The seqs in this response
+      // are our own; moving the cursor onto them steps over anything the phone wrote
+      // in between, and that message is then never fetched. Our own messages come
+      // back over the socket (or the next fetch) and move the cursor once seen.
     }
   }
 

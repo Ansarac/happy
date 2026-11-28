@@ -27,6 +27,7 @@ import {
   type PiHappyConfig,
   type PiHappyEventMap,
   type PiHappyExtensionContext,
+  type PiHappyLiveRefs,
   type PiHappyTurnEndEvent,
 } from './types';
 import {
@@ -63,8 +64,30 @@ type BridgeRuntime = PiHappyRuntimeSession & {
   failureWarningShown: boolean;
   notifiedSessionIds: Set<string>;
   disabled: boolean;
+  /** Set by /happy-disconnect so a reload does not silently reconnect. */
+  userDisconnected: boolean;
+  /**
+   * Live pi API and context, refreshed on every event and cleared when pi is about
+   * to invalidate them. pi re-runs the extension factory (new `pi`) and replaces
+   * the context on /new, /resume, /fork and reload, so callbacks that outlive a
+   * session must read these at call time and never capture `pi` or `ctx`.
+   */
+  pi: PiExtensionApiLike | null;
   lastCtx: PiHappyExtensionContext | null;
 };
+
+/**
+ * The factory runs again on every session replacement and reload (pi creates a
+ * fresh extension runtime each time), so per-closure state would start with no
+ * client and lose the Happy session. The runtime therefore lives on globalThis,
+ * one per pi process.
+ */
+const PROCESS_RUNTIME_KEY = Symbol.for('pi-happy.process-runtime');
+
+function acquireProcessRuntime(): BridgeRuntime {
+  const holder = globalThis as unknown as Record<symbol, BridgeRuntime | undefined>;
+  return (holder[PROCESS_RUNTIME_KEY] ??= createRuntime());
+}
 
 function createRuntime(): BridgeRuntime {
   return {
@@ -81,7 +104,26 @@ function createRuntime(): BridgeRuntime {
     failureWarningShown: false,
     notifiedSessionIds: new Set<string>(),
     disabled: false,
+    userDisconnected: false,
+    pi: null,
     lastCtx: null,
+  };
+}
+
+function createLiveRefs(runtime: BridgeRuntime): PiHappyLiveRefs {
+  return {
+    getPi() {
+      if (!runtime.pi) {
+        throw new Error('pi-happy: no live pi API (session is being replaced)');
+      }
+      return runtime.pi;
+    },
+    getCtx() {
+      if (!runtime.lastCtx) {
+        throw new Error('pi-happy: no live pi context (session is being replaced)');
+      }
+      return runtime.lastCtx;
+    },
   };
 }
 
@@ -248,22 +290,13 @@ async function shutdownActiveSession(runtime: BridgeRuntime, ctx?: PiHappyExtens
   }
 }
 
-async function handleSessionStart(
+async function connectNewSession(
   pi: PiExtensionApiLike,
   runtime: BridgeRuntime,
-  _event: PiHappyEventMap['session_start'] | PiHappyEventMap['session_switch'],
   ctx: PiHappyExtensionContext,
 ): Promise<void> {
-  logger.info('pi-happy loaded');
-  await shutdownActiveSession(runtime);
-
-  // Store ctx for commands that need it later
-  runtime.lastCtx = ctx;
-
-  // Initialize UI manager if not yet created
-  if (!runtime.uiManager) {
-    runtime.uiManager = new ConnectionUIManager(ctx.hasUI, ctx.ui);
-  }
+  const live = createLiveRefs(runtime);
+  const uiManager = runtime.uiManager!;
 
   const config = loadConfig();
   runtime.config = config;
@@ -277,7 +310,7 @@ async function handleSessionStart(
 
   if (!credentials) {
     runtime.authenticated = false;
-    runtime.uiManager.setStatusDirect(STATUS_NOT_LOGGED_IN);
+    uiManager.setStatusDirect(STATUS_NOT_LOGGED_IN);
     return;
   }
 
@@ -293,8 +326,8 @@ async function handleSessionStart(
     {
       serverUrl: config.serverUrl,
       cwd: ctx.cwd,
-      onAbort: () => ctx.abort(),
-      onShutdown: () => ctx.shutdown(),
+      onAbort: () => live.getCtx().abort(),
+      onShutdown: () => live.getCtx().shutdown(),
       onSessionSwap: async recovered => {
         runtime.client = recovered;
         runtime.uiManager?.updateSessionId(recovered.sessionId);
@@ -314,16 +347,14 @@ async function handleSessionStart(
   runtime.failureWarningShown = false;
 
   // Attach UI manager to track connection state + render widget
-  runtime.uiManager.resetStats();
-  runtime.uiManager.attach(client);
+  uiManager.resetStats();
+  uiManager.attach(client);
 
   client.on('error', error => {
-    void executeSafely(runtime, ctx, 'client.error', () => {
-      logger.error('Happy session client error', error);
-    }, { clearOnSuccess: false });
+    logger.error('Happy session client error', error);
   });
 
-  registerInboundMessageBridge(client, pi, ctx, {
+  registerInboundMessageBridge(client, live, {
     onSuccess: () => {
       clearFailures(runtime);
       runtime.uiManager?.recordReceived();
@@ -342,12 +373,65 @@ async function handleSessionStart(
   // The UI manager handles initial status via attach(), but we may need to
   // override for the offline case.
   if (client.getConnectionState() === ConnectionState.Offline) {
-    runtime.uiManager.setStatusDirect(STATUS_OFFLINE);
+    uiManager.setStatusDirect(STATUS_OFFLINE);
   }
 }
 
+/** reload: the Happy session continues; only the live pi/ctx and UI binding change. */
+async function keepSessionAcrossReload(
+  pi: PiExtensionApiLike,
+  runtime: BridgeRuntime,
+  ctx: PiHappyExtensionContext,
+): Promise<void> {
+  const client = runtime.client!;
+  runtime.uiManager?.rebind(ctx.hasUI, ctx.ui);
+
+  // Tools, commands and the model can differ after a reload.
+  const patch = collectMetadataPatch(pi, ctx);
+  await client.updateMetadata(metadata => ({ ...metadata, ...patch }));
+}
+
+async function handleSessionStart(
+  pi: PiExtensionApiLike,
+  runtime: BridgeRuntime,
+  event: PiHappyEventMap['session_start'],
+  ctx: PiHappyExtensionContext,
+): Promise<void> {
+  // A missing reason (an older pi) is a fresh start.
+  const reason = event.reason ?? 'startup';
+  logger.info(`pi-happy session_start (${reason})`);
+
+  runtime.pi = pi;
+  runtime.lastCtx = ctx;
+
+  if (reason === 'reload') {
+    if (runtime.client) {
+      await keepSessionAcrossReload(pi, runtime, ctx);
+      return;
+    }
+
+    if (runtime.userDisconnected) {
+      return;
+    }
+  }
+
+  // startup, new, resume, fork (and a reload that had no session to keep):
+  // archive whatever Happy session is still open, then create a new one.
+  await shutdownActiveSession(runtime);
+
+  if (!runtime.uiManager) {
+    runtime.uiManager = new ConnectionUIManager(ctx.hasUI, ctx.ui);
+  } else {
+    runtime.uiManager.rebind(ctx.hasUI, ctx.ui);
+  }
+
+  await connectNewSession(pi, runtime, ctx);
+}
+
 export default function piHappyExtension(pi: PiExtensionApiLike): void {
-  const runtime = createRuntime();
+  const runtime = acquireProcessRuntime();
+  runtime.pi = pi;
+  const live = createLiveRefs(runtime);
 
   // ---------------------------------------------------------------------------
   // Flag: --no-happy
@@ -363,8 +447,10 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
   // ---------------------------------------------------------------------------
 
   function buildConnectDeps(ctx: PiHappyExtensionContext): ConnectDependencies {
+    runtime.lastCtx = ctx;
+    runtime.pi = pi;
     return {
-      pi,
+      live,
       uiManager: runtime.uiManager!,
       getClient: () => runtime.client,
       setClient: (c) => { runtime.client = c; },
@@ -410,6 +496,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       await handleDisconnectCommand(buildConnectDeps(ctx), ctx);
       stopKeepAliveLoop(runtime);
       runtime.mapper = null;
+      runtime.userDisconnected = true;
     },
   });
 
@@ -427,6 +514,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
         runtime.uiManager = new ConnectionUIManager(ctx.hasUI, ctx.ui);
       }
 
+      runtime.userDisconnected = false;
       await handleConnectCommand(buildConnectDeps(ctx), ctx);
       runtime.mapper = new PiSessionMapper();
     },
@@ -441,6 +529,9 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
     handler: (event: PiHappyEventMap[K], ctx: PiHappyExtensionContext) => Promise<void> | void,
   ): void => {
     pi.on(eventName, async (event, ctx) => {
+      // The ctx handed to this event is the live one; keep it for callbacks that run later.
+      runtime.pi = pi;
+      runtime.lastCtx = ctx;
       await executeSafely(runtime, ctx, eventName, () => handler(event, ctx));
     });
   };
@@ -461,20 +552,26 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
     await handleSessionStart(pi, runtime, event, ctx);
   });
 
-  registerSafeHandler('session_switch', async (event, ctx) => {
+  registerSafeHandler('session_shutdown', async (event, ctx) => {
     if (runtime.disabled) {
       return;
     }
 
-    await handleSessionStart(pi, runtime, event, ctx);
-  });
-
-  registerSafeHandler('session_shutdown', async (_event, ctx) => {
-    if (runtime.disabled) {
+    // A missing reason is treated as the end of the process.
+    const reason = event.reason ?? 'quit';
+    if (reason === 'quit') {
+      await shutdownActiveSession(runtime, ctx);
       return;
     }
 
-    await shutdownActiveSession(runtime, ctx);
+    // new / resume / fork / reload: the session is replaced and the following
+    // session_start decides what happens to the Happy session. pi invalidates this
+    // pi and ctx right after this handler returns, so drop them: a phone message
+    // arriving in the gap must fail cleanly instead of calling a stale object.
+    if (runtime.pi === pi) {
+      runtime.pi = null;
+    }
+    runtime.lastCtx = null;
   });
 
   // ---------------------------------------------------------------------------
@@ -540,7 +637,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       return;
     }
 
-    sendEnvelopes(runtime, runtime.mapper.mapToolStart(event.toolCallId, event.toolName, event.args));
+    sendEnvelopes(runtime, runtime.mapper.mapToolStart(event.toolCallId, event.toolName, event.args, event.parentToolCallId));
   });
 
   registerSafeHandler('tool_execution_end', async (event, _ctx) => {
@@ -548,7 +645,28 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       return;
     }
 
-    sendEnvelopes(runtime, runtime.mapper.mapToolEnd(event.toolCallId));
+    sendEnvelopes(runtime, runtime.mapper.mapToolEnd(event.toolCallId, {
+      result: event.result,
+      isError: event.isError,
+      parentToolCallId: event.parentToolCallId,
+    }));
+  });
+
+  // ---------------------------------------------------------------------------
+  // Terminal input -> phone
+  // ---------------------------------------------------------------------------
+
+  // `input` fires for prompts typed in the terminal (source 'interactive'), also
+  // while the agent is streaming (steer / follow-up). pi's own slash commands and
+  // extension commands never reach it. Messages that came from the phone arrive
+  // through pi.sendUserMessage and have source 'extension', so they are not
+  // echoed back and need no suppression flag.
+  registerSafeHandler('input', async (event, _ctx) => {
+    if (event.source !== 'interactive' || !runtime.mapper) {
+      return;
+    }
+
+    sendEnvelopes(runtime, runtime.mapper.mapUserMessage(event.text));
   });
 
   // ---------------------------------------------------------------------------

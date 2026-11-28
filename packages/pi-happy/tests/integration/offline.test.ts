@@ -65,7 +65,7 @@ describe.sequential('pi-happy integration: offline and reconnect flows', () => {
     const harness = createPiHarness({ cwd: fixture.projectDir });
     piHappyExtension(harness.pi);
 
-    await harness.dispatch('session_start', {});
+    await harness.dispatch('session_start', { reason: 'startup' });
 
     await waitFor(() => harness.latestStatus() === STATUS_OFFLINE, 10_000, 20, 'Expected offline status');
     expect(daemonServer!.notifications).toHaveLength(0);
@@ -80,7 +80,7 @@ describe.sequential('pi-happy integration: offline and reconnect flows', () => {
 
     expect(daemonServer!.notifications[0]?.sessionId).toBe(session.id);
 
-    await harness.dispatch('session_shutdown', {});
+    await harness.dispatch('session_shutdown', { reason: 'quit' });
   }, 20_000);
 
   it('reconnects after a mid-session disconnect and resumes cursor polling with the correct after_seq', async () => {
@@ -99,7 +99,7 @@ describe.sequential('pi-happy integration: offline and reconnect flows', () => {
     const harness = createPiHarness({ cwd: fixture.projectDir });
     piHappyExtension(harness.pi);
 
-    await harness.dispatch('session_start', {});
+    await harness.dispatch('session_start', { reason: 'startup' });
     await server.waitForCreatedSessions(1);
 
     const session = server.getLastSession();
@@ -126,7 +126,8 @@ describe.sequential('pi-happy integration: offline and reconnect flows', () => {
       'Expected disconnect/reconnect status transition',
     );
 
-    server.queueIncomingUserMessage(session.id, 'Queued while disconnected');
+    const queued = server.queueIncomingUserMessage(session.id, 'Queued while disconnected');
+    const pollsBeforeRestart = server.messagePollRequests.length;
     await server.start();
     await server.waitForSocketConnection(session.id, 15_000);
 
@@ -138,8 +139,12 @@ describe.sequential('pi-happy integration: offline and reconnect flows', () => {
     );
     await waitFor(() => harness.latestStatus() === STATUS_CONNECTED, 15_000, 20, 'Expected connected status after reconnect');
 
-    expect(server.messagePollRequests.some(request => request.sessionId === session.id && request.afterSeq === lastSeqBeforeDisconnect)).toBe(true);
+    // Polling resumes from the receive cursor, which never runs ahead of what the
+    // client has actually seen: the queued phone message sits above it.
+    const pollsAfterRestart = server.messagePollRequests.slice(pollsBeforeRestart)
+      .filter(request => request.sessionId === session.id);
+    expect(pollsAfterRestart.some(request => request.afterSeq <= lastSeqBeforeDisconnect && request.afterSeq < queued.seq)).toBe(true);
 
-    await harness.dispatch('session_shutdown', {});
+    await harness.dispatch('session_shutdown', { reason: 'quit' });
   });
 });

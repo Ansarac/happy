@@ -54,6 +54,11 @@ export const sessionToolCallStartEventSchema = z.object({
 export const sessionToolCallEndEventSchema = z.object({
   t: z.literal('tool-call-end'),
   call: z.string(),
+  // Optional tool output and failure flag. Same shape as the app's schema
+  // (happy-app typesRaw.ts): the app renders `result` as the tool's output and
+  // `isError` as the failed state.
+  result: z.string().optional(),
+  isError: z.boolean().optional(),
 });
 
 export const sessionFileEventSchema = z.object({

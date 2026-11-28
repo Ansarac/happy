@@ -12,14 +12,15 @@ import { collectMetadataPatch } from '../metadata-sync';
 import { registerInboundMessageBridge } from '../inbound-messages';
 import type { ConnectionUIManager } from '../ui';
 import { STATUS_NOT_LOGGED_IN, STATUS_DISCONNECTED } from '../ui';
-import type { PiExtensionApiLike, PiHappyConfig, PiHappyExtensionContext } from '../types';
+import type { PiHappyConfig, PiHappyExtensionContext, PiHappyLiveRefs } from '../types';
 import { ConnectionState } from '../types';
 import { logger } from '../../vendor/logger';
 
 import packageJson from '../../package.json';
 
 export interface ConnectDependencies {
-  pi: PiExtensionApiLike;
+  /** Live pi/ctx for callbacks that outlive this command (abort, kill, inbound bridge). */
+  live: PiHappyLiveRefs;
   uiManager: ConnectionUIManager;
   getClient: () => HappySessionClientLike | null;
   setClient: (client: HappySessionClientLike | null) => void;
@@ -122,7 +123,7 @@ export async function handleConnectCommand(
   deps.setCredentials(credentials);
   deps.setAuthenticated(true);
 
-  const metadataPatch = collectMetadataPatch(deps.pi, ctx);
+  const metadataPatch = collectMetadataPatch(deps.live.getPi(), ctx);
   const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch);
 
   try {
@@ -131,8 +132,8 @@ export async function handleConnectCommand(
       {
         serverUrl: config.serverUrl,
         cwd: ctx.cwd,
-        onAbort: () => ctx.abort(),
-        onShutdown: () => ctx.shutdown(),
+        onAbort: () => deps.live.getCtx().abort(),
+        onShutdown: () => deps.live.getCtx().shutdown(),
         onSessionSwap: async recovered => {
           deps.setClient(recovered);
           deps.uiManager.updateSessionId(recovered.sessionId);
@@ -154,7 +155,7 @@ export async function handleConnectCommand(
     deps.uiManager.attach(client);
     deps.onClientReady(client);
 
-    registerInboundMessageBridge(client, deps.pi, ctx, {
+    registerInboundMessageBridge(client, deps.live, {
       onSuccess: () => {
         deps.uiManager.recordReceived();
         deps.uiManager.notifyMobileMessage();

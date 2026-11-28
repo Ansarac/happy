@@ -161,8 +161,8 @@ export function notifyWarning(
  * Listens to client connection state events and keeps the UI in sync.
  */
 export class ConnectionUIManager {
-  private readonly hasUI: boolean;
-  private readonly ui: PiHappyUiLike;
+  private hasUI: boolean;
+  private ui: PiHappyUiLike;
   readonly stats: ConnectionStats;
   private widgetUpdateTimer: ReturnType<typeof setInterval> | null = null;
   private currentConnectionState = ConnectionState.Disconnected;
@@ -173,6 +173,19 @@ export class ConnectionUIManager {
     this.hasUI = hasUI;
     this.ui = ui;
     this.stats = createConnectionStats();
+  }
+
+  /**
+   * Point the manager at the UI of a newer pi context (after /new, /resume,
+   * /fork or reload) without losing the attached client or the counters.
+   */
+  rebind(hasUI: boolean, ui: PiHappyUiLike): void {
+    this.hasUI = hasUI;
+    this.ui = ui;
+    if (this.sessionId) {
+      this.refreshStatus();
+      this.refreshWidget();
+    }
   }
 
   /**

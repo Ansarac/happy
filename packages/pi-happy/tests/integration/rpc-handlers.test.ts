@@ -63,7 +63,7 @@ describe.sequential('pi-happy integration: rpc handlers', () => {
     const harness = createPiHarness({ cwd: fixture.projectDir });
     piHappyExtension(harness.pi);
 
-    await harness.dispatch('session_start', {});
+    await harness.dispatch('session_start', { reason: 'startup' });
     await server!.waitForCreatedSessions(1);
 
     const session = server!.getLastSession();
@@ -93,6 +93,6 @@ describe.sequential('pi-happy integration: rpc handlers', () => {
     expect(killResult).toEqual({ success: true });
     expect(harness.ctx.shutdown).toHaveBeenCalledTimes(1);
 
-    await harness.dispatch('session_shutdown', {});
+    await harness.dispatch('session_shutdown', { reason: 'quit' });
   });
 });

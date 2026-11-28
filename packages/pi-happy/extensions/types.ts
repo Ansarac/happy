@@ -39,16 +39,31 @@ export interface PiHappyExtensionContext {
   shutdown(): void;
 }
 
+/** Why pi started a session (pi >= 1.0 `SessionStartEvent.reason`). */
+export type PiHappySessionStartReason = 'startup' | 'reload' | 'new' | 'resume' | 'fork';
+
+/** Why pi shut a session down (pi >= 1.0 `SessionShutdownEvent.reason`). */
+export type PiHappySessionShutdownReason = 'quit' | 'reload' | 'new' | 'resume' | 'fork';
+
 export interface PiHappySessionStartEvent {
   type?: 'session_start';
+  reason: PiHappySessionStartReason;
+  previousSessionFile?: string;
 }
 
 export interface PiHappySessionShutdownEvent {
   type?: 'session_shutdown';
+  reason: PiHappySessionShutdownReason;
+  targetSessionFile?: string;
 }
 
-export interface PiHappySessionSwitchEvent {
-  type?: 'session_switch';
+export interface PiHappyInputEvent {
+  type?: 'input';
+  text: string;
+  images?: unknown[];
+  /** `interactive` is the terminal; `sendUserMessage` from an extension is `extension`. */
+  source: 'interactive' | 'rpc' | 'extension';
+  streamingBehavior?: 'steer' | 'followUp';
 }
 
 export interface PiHappyAgentStartEvent {
@@ -88,6 +103,8 @@ export interface PiHappyToolExecutionStartEvent {
   toolCallId: string;
   toolName: string;
   args: unknown;
+  /** Set when another tool (for example a codemode script) made this call. */
+  parentToolCallId?: string;
 }
 
 export interface PiHappyToolExecutionEndEvent {
@@ -96,6 +113,7 @@ export interface PiHappyToolExecutionEndEvent {
   toolName?: string;
   result?: unknown;
   isError?: boolean;
+  parentToolCallId?: string;
 }
 
 export interface PiHappyModelSelectEvent {
@@ -114,7 +132,7 @@ export interface PiHappyCommandInfo {
 export interface PiHappyEventMap {
   session_start: PiHappySessionStartEvent;
   session_shutdown: PiHappySessionShutdownEvent;
-  session_switch: PiHappySessionSwitchEvent;
+  input: PiHappyInputEvent;
   agent_start: PiHappyAgentStartEvent;
   agent_end: PiHappyAgentEndEvent;
   turn_start: PiHappyTurnStartEvent;
@@ -132,6 +150,17 @@ export type PiHappyFlagOptions =
 export interface PiHappyCommandOptions {
   description: string;
   handler: (args: string, ctx: PiHappyExtensionContext) => Promise<void>;
+}
+
+/**
+ * Live access to the current pi API and context. pi invalidates both after
+ * /new, /resume, /fork and reload; anything that outlives one session (RPC
+ * handlers, the inbound bridge) must resolve them through this at call time
+ * instead of capturing them.
+ */
+export interface PiHappyLiveRefs {
+  getPi(): PiExtensionApiLike;
+  getCtx(): PiHappyExtensionContext;
 }
 
 export interface PiExtensionApiLike {

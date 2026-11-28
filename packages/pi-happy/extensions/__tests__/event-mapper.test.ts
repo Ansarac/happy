@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
-import { PiSessionMapper } from '../event-mapper';
+import { MAX_TOOL_RESULT_CHARS, PiSessionMapper, serializeToolResult } from '../event-mapper';
 
 describe('PiSessionMapper', () => {
   afterEach(() => {
@@ -175,6 +175,125 @@ describe('PiSessionMapper', () => {
     expect(envelopes[1]).toMatchObject({
       turn: turnStart.turn,
       ev: { t: 'turn-end', status: 'cancelled' },
+    });
+  });
+
+  describe('tool results', () => {
+    function startTool(mapper: PiSessionMapper, id = 'tool-1'): string {
+      const start = mapper.mapToolStart(id, 'bash', { command: 'ls' }).at(-1)!;
+      return start.ev.t === 'tool-call-start' ? start.ev.call : '';
+    }
+
+    it('puts the serialized result and isError on tool-call-end', () => {
+      const mapper = new PiSessionMapper();
+      mapper.startTurn();
+      const call = startTool(mapper);
+
+      const [end] = mapper.mapToolEnd('tool-1', {
+        result: { content: [{ type: 'text', text: 'boom' }], details: {} },
+        isError: true,
+      });
+
+      expect(end.ev).toEqual({ t: 'tool-call-end', call, result: 'boom', isError: true });
+    });
+
+    it('omits result and isError when there is no output and no error', () => {
+      const mapper = new PiSessionMapper();
+      mapper.startTurn();
+      const call = startTool(mapper);
+
+      const [end] = mapper.mapToolEnd('tool-1', { result: { content: [] }, isError: false });
+
+      expect(end.ev).toEqual({ t: 'tool-call-end', call });
+    });
+
+    it('serializes pi content parts, plain strings, objects and images', () => {
+      expect(serializeToolResult({ content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] })).toBe('a\nb');
+      expect(serializeToolResult({ content: [{ type: 'image', data: 'xx', mimeType: 'image/png' }] })).toBe('[image: image/png]');
+      expect(serializeToolResult('plain')).toBe('plain');
+      expect(serializeToolResult({ ok: true })).toBe('{\n  "ok": true\n}');
+      expect(serializeToolResult(new Error('bad'))).toBe('bad');
+      expect(serializeToolResult(undefined)).toBeUndefined();
+      expect(serializeToolResult(null)).toBeUndefined();
+      expect(serializeToolResult('')).toBeUndefined();
+    });
+
+    it('caps long output keeping head and tail', () => {
+      const long = `HEAD${'x'.repeat(50_000)}TAIL`;
+      const out = serializeToolResult(long)!;
+
+      expect(out.length).toBeLessThan(MAX_TOOL_RESULT_CHARS + 100);
+      expect(out.startsWith('HEAD')).toBe(true);
+      expect(out.endsWith('TAIL')).toBe(true);
+      expect(out).toContain('characters omitted');
+    });
+
+    it('does not break on circular objects', () => {
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+
+      expect(typeof serializeToolResult(circular)).toBe('string');
+    });
+  });
+
+  describe('nested tool calls', () => {
+    it('emits no cards for calls with a parentToolCallId, at start or end', () => {
+      const mapper = new PiSessionMapper();
+      mapper.startTurn();
+
+      expect(mapper.mapToolStart('parent', 'execute', {})).toHaveLength(1);
+      expect(mapper.mapToolStart('child', 'read', { path: 'a' }, 'parent')).toEqual([]);
+      expect(mapper.mapToolEnd('child', { result: 'x', parentToolCallId: 'parent' })).toEqual([]);
+      expect(mapper.mapToolEnd('parent', { result: 'done' })).toHaveLength(1);
+    });
+  });
+
+  describe('turn ids', () => {
+    it('opens a turn on demand so no agent envelope goes out without one', () => {
+      const mapper = new PiSessionMapper();
+
+      const afterDelta = mapper.mapTextDelta('hi');
+      expect(afterDelta.map(envelope => envelope.ev.t)).toEqual(['turn-start']);
+      const turn = afterDelta[0]!.turn;
+      expect(turn).toBeTruthy();
+
+      const toolEnvelopes = mapper.mapToolStart('t1', 'bash', {});
+      expect(toolEnvelopes.map(envelope => envelope.ev.t)).toEqual(['text', 'tool-call-start']);
+      for (const envelope of [...mapper.flush(), ...toolEnvelopes, ...mapper.mapToolEnd('t1', { result: 'ok' })]) {
+        expect(envelope.turn).toBe(turn);
+      }
+
+      // pi's own turn_start after the lazy open is a no-op; turn_end closes it.
+      expect(mapper.startTurn()).toEqual([]);
+      expect(mapper.endTurn('completed').at(-1)).toMatchObject({ turn, ev: { t: 'turn-end' } });
+    });
+
+    it('opens a turn for a tool start that arrives first', () => {
+      const mapper = new PiSessionMapper();
+
+      const envelopes = mapper.mapToolStart('t1', 'bash', {});
+
+      expect(envelopes.map(envelope => envelope.ev.t)).toEqual(['turn-start', 'tool-call-start']);
+      expect(envelopes[1]!.turn).toBe(envelopes[0]!.turn);
+    });
+  });
+
+  describe('user messages', () => {
+    it('maps a terminal prompt to a user text envelope without a turn, flushing pending output first', () => {
+      const mapper = new PiSessionMapper();
+      mapper.startTurn();
+      mapper.mapTextDelta('partial answer');
+
+      const envelopes = mapper.mapUserMessage('please also check x');
+
+      expect(envelopes).toHaveLength(2);
+      expect(envelopes[0]).toMatchObject({ role: 'agent', ev: { t: 'text', text: 'partial answer' } });
+      expect(envelopes[1]).toMatchObject({ role: 'user', ev: { t: 'text', text: 'please also check x' } });
+      expect(envelopes[1]!.turn).toBeUndefined();
+    });
+
+    it('ignores empty prompts', () => {
+      expect(new PiSessionMapper().mapUserMessage('')).toEqual([]);
     });
   });
 });

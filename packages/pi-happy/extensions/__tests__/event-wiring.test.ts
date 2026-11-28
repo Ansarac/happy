@@ -129,13 +129,14 @@ class FakeSessionClient extends EventEmitter implements HappySessionClientLike {
     this.emit('connectionState', state);
   }
 
-  deliverUserMessage(text: string): void {
+  deliverUserMessage(text: string, meta?: Record<string, unknown>): void {
     this.userMessageHandler?.({
       role: 'user',
       content: {
         type: 'text',
         text,
       },
+      ...(meta ? { meta } : {}),
     });
   }
 }
@@ -253,7 +254,7 @@ describe('pi-happy event wiring', () => {
 
     piHappyExtension(pi);
 
-    await handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
 
     expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
     expect(fakeClient).toBeDefined();
@@ -342,7 +343,7 @@ describe('pi-happy event wiring', () => {
     client.deliverUserMessage('Steer me');
     expect(sendUserMessage).toHaveBeenCalledWith('Steer me', { deliverAs: 'steer' });
 
-    await handlers.session_shutdown?.({}, ctx);
+    await handlers.session_shutdown?.({ reason: 'quit' }, ctx);
     expect(client.updateLifecycleState).toHaveBeenCalledWith('archived');
     expect(client.sendSessionDeath).toHaveBeenCalledTimes(1);
     expect(client.flush).toHaveBeenCalledTimes(1);
@@ -354,58 +355,473 @@ describe('pi-happy event wiring', () => {
     expect(client.keepAlive).not.toHaveBeenCalled();
   });
 
-  it('archives the previous Happy session and creates a new one on session_switch', async () => {
-    const tempDir = mkdtempSync(join(tmpdir(), 'pi-happy-session-switch-'));
-    tempDirs.push(tempDir);
-    const daemonStateFile = join(tempDir, 'daemon.state.json');
-    writeFileSync(daemonStateFile, JSON.stringify({ httpPort: 7654 }));
+  describe('session lifecycle by reason (pi 1.x)', () => {
+    function configure(): { tempDir: string } {
+      const tempDir = mkdtempSync(join(tmpdir(), 'pi-happy-lifecycle-'));
+      tempDirs.push(tempDir);
+      const daemonStateFile = join(tempDir, 'daemon.state.json');
+      writeFileSync(daemonStateFile, JSON.stringify({ httpPort: 7654 }));
 
-    mockLoadConfig.mockReturnValue({
-      serverUrl: 'https://server.test',
-      happyHomeDir: tempDir,
-      privateKeyFile: join(tempDir, 'access.key'),
-      settingsFile: join(tempDir, 'settings.json'),
-      daemonStateFile,
+      mockLoadConfig.mockReturnValue({
+        serverUrl: 'https://server.test',
+        happyHomeDir: tempDir,
+        privateKeyFile: join(tempDir, 'access.key'),
+        settingsFile: join(tempDir, 'settings.json'),
+        daemonStateFile,
+      });
+      return { tempDir };
+    }
+
+    function queueClients(count: number): FakeSessionClient[] {
+      const clients = Array.from({ length: count }, (_, index) =>
+        new FakeSessionClient(`session-${index + 1}`, ConnectionState.Connected, { flavor: 'pi' }));
+      for (const client of clients) {
+        mockCreateWithOfflineFallback.mockResolvedValueOnce(client);
+      }
+      return clients;
+    }
+
+    function expectArchived(client: FakeSessionClient): void {
+      expect(client.updateLifecycleState).toHaveBeenCalledWith('archived');
+      expect(client.sendSessionDeath).toHaveBeenCalledTimes(1);
+      expect(client.flush).toHaveBeenCalledTimes(1);
+      expect(client.close).toHaveBeenCalledTimes(1);
+    }
+
+    function expectUntouched(client: FakeSessionClient): void {
+      expect(client.updateLifecycleState).not.toHaveBeenCalled();
+      expect(client.sendSessionDeath).not.toHaveBeenCalled();
+      expect(client.close).not.toHaveBeenCalled();
+    }
+
+    it('startup creates one Happy session and notifies the daemon', async () => {
+      configure();
+      const [first] = queueClients(1);
+      const { pi, handlers } = createPiApiStub();
+      const ctx = createContext();
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+      expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+      expectUntouched(first!);
+      expect(mockAxiosPost).toHaveBeenCalledTimes(1);
     });
 
-    const firstClient = new FakeSessionClient('session-1', ConnectionState.Connected, { flavor: 'pi' });
-    const secondClient = new FakeSessionClient('session-2', ConnectionState.Connected, { flavor: 'pi' });
-    mockCreateWithOfflineFallback
-      .mockResolvedValueOnce(firstClient)
-      .mockResolvedValueOnce(secondClient);
+    it.each(['new', 'resume', 'fork'] as const)(
+      'session_start %s archives the current Happy session and creates a new one (same process)',
+      async reason => {
+        configure();
+        const [first, second] = queueClients(2);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
 
-    const { pi, handlers } = createPiApiStub();
-    const ctx = createContext();
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+        // pi emits session_shutdown(reason) for the old session before session_start(reason).
+        await handlers.session_shutdown?.({ reason }, ctx);
+        expectUntouched(first!);
+        await handlers.session_start?.({ reason, previousSessionFile: '/s/old.jsonl' }, ctx);
 
-    piHappyExtension(pi);
+        expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
+        expectArchived(first!);
+        expectUntouched(second!);
 
-    await handlers.session_start?.({}, ctx);
-    await handlers.session_switch?.({}, ctx);
+        await handlers.turn_start?.({}, ctx);
+        expect(first!.sentEnvelopes).toHaveLength(0);
+        expect(second!.sentEnvelopes).toHaveLength(1);
+        expect(second!.sentEnvelopes[0]).toMatchObject({ ev: { t: 'turn-start' } });
 
-    expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
-    expect(firstClient.updateLifecycleState).toHaveBeenCalledWith('archived');
-    expect(firstClient.sendSessionDeath).toHaveBeenCalledTimes(1);
-    expect(firstClient.flush).toHaveBeenCalledTimes(1);
-    expect(firstClient.close).toHaveBeenCalledTimes(1);
-
-    await handlers.turn_start?.({}, ctx);
-    expect(secondClient.sentEnvelopes).toHaveLength(1);
-    expect(secondClient.sentEnvelopes[0]).toMatchObject({ ev: { t: 'turn-start' } });
-
-    expect(mockAxiosPost).toHaveBeenCalledTimes(2);
-    expect(mockAxiosPost).toHaveBeenNthCalledWith(
-      1,
-      'http://127.0.0.1:7654/session-started',
-      expect.objectContaining({ sessionId: 'session-1' }),
-      expect.any(Object),
+        expect(mockAxiosPost).toHaveBeenCalledTimes(2);
+        expect(mockAxiosPost).toHaveBeenNthCalledWith(
+          1, 'http://127.0.0.1:7654/session-started', expect.objectContaining({ sessionId: 'session-1' }), expect.any(Object),
+        );
+        expect(mockAxiosPost).toHaveBeenNthCalledWith(
+          2, 'http://127.0.0.1:7654/session-started', expect.objectContaining({ sessionId: 'session-2' }), expect.any(Object),
+        );
+        expect((ctx.ui.setStatus as ReturnType<typeof vi.fn>)).toHaveBeenLastCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_CONNECTED_STATUS);
+      },
     );
-    expect(mockAxiosPost).toHaveBeenNthCalledWith(
-      2,
-      'http://127.0.0.1:7654/session-started',
-      expect.objectContaining({ sessionId: 'session-2' }),
-      expect.any(Object),
-    );
-    expect((ctx.ui.setStatus as ReturnType<typeof vi.fn>)).toHaveBeenLastCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_CONNECTED_STATUS);
+
+    it('session_shutdown for new/resume/fork/reload does nothing to the Happy session', async () => {
+      configure();
+      const [first] = queueClients(1);
+      const { pi, handlers } = createPiApiStub();
+      const ctx = createContext();
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+      for (const reason of ['new', 'resume', 'fork', 'reload'] as const) {
+        await handlers.session_shutdown?.({ reason }, ctx);
+      }
+
+      expectUntouched(first!);
+      expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+    });
+
+    it('session_start reload keeps the Happy session and refreshes its metadata', async () => {
+      configure();
+      const [first] = queueClients(1);
+      const { pi, handlers, getAllTools } = createPiApiStub();
+      const ctx = createContext();
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+      await handlers.session_shutdown?.({ reason: 'reload' }, ctx);
+
+      getAllTools.mockReturnValue([{ name: 'read' }, { name: 'bash' }, { name: 'new-tool' }]);
+      await handlers.session_start?.({ reason: 'reload' }, ctx);
+
+      expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+      expectUntouched(first!);
+      expect(first!.getMetadata()).toMatchObject({ tools: ['read', 'bash', 'new-tool'] });
+
+      await handlers.turn_start?.({}, ctx);
+      expect(first!.sentEnvelopes).toHaveLength(1);
+      expect(mockAxiosPost).toHaveBeenCalledTimes(1);
+    });
+
+    it('session_shutdown quit archives, sends session-end, flushes and closes the client', async () => {
+      configure();
+      const [first] = queueClients(1);
+      const { pi, handlers } = createPiApiStub();
+      const ctx = createContext();
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+      await handlers.session_shutdown?.({ reason: 'quit' }, ctx);
+
+      expectArchived(first!);
+      expect((ctx.ui.setStatus as ReturnType<typeof vi.fn>)).toHaveBeenLastCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_DISCONNECTED_STATUS);
+    });
+
+    it('treats a missing reason as startup for session_start and quit for session_shutdown', async () => {
+      configure();
+      const [first, second] = queueClients(2);
+      const { pi, handlers } = createPiApiStub();
+      const ctx = createContext();
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({} as never, ctx);
+      expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+
+      // A second reason-less start is another startup: the open session is archived first.
+      await handlers.session_start?.({} as never, ctx);
+      expectArchived(first!);
+      expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
+
+      await handlers.session_shutdown?.({} as never, ctx);
+      expectArchived(second!);
+    });
+
+    it('does not reconnect on reload after /happy-disconnect', async () => {
+      configure();
+      const [first] = queueClients(1);
+      const { pi, handlers } = createPiApiStub();
+      const commands = new Map<string, { handler: (args: string, ctx: PiHappyExtensionContext) => Promise<void> }>();
+      pi.registerCommand = ((name: string, opts: never) => { commands.set(name, opts); }) as never;
+      const ctx = createContext();
+
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+      await commands.get('happy-disconnect')!.handler('', ctx);
+      expectArchived(first!);
+
+      await handlers.session_shutdown?.({ reason: 'reload' }, ctx);
+      await handlers.session_start?.({ reason: 'reload' }, ctx);
+
+      expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+    });
+
+    describe('the extension factory re-runs (pi creates a new extension runtime per session)', () => {
+      it('reload: the live client is carried to the new factory and keeps its Happy session', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const old = createPiApiStub();
+        const oldCtx = createContext();
+
+        piHappyExtension(old.pi);
+        await old.handlers.session_start?.({ reason: 'startup' }, oldCtx);
+        await old.handlers.session_shutdown?.({ reason: 'reload' }, oldCtx);
+
+        // pi invalidates oldCtx / old.pi here; any call on them throws.
+        const stale = new Error('This extension ctx is stale after session replacement or reload.');
+        (oldCtx.abort as ReturnType<typeof vi.fn>).mockImplementation(() => { throw stale; });
+        (oldCtx.isIdle as ReturnType<typeof vi.fn>).mockImplementation(() => { throw stale; });
+        old.sendUserMessage.mockImplementation(() => { throw stale; });
+
+        const fresh = createPiApiStub();
+        const newCtx = createContext();
+        piHappyExtension(fresh.pi);
+        await fresh.handlers.session_start?.({ reason: 'reload' }, newCtx);
+
+        expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+        expectUntouched(first!);
+
+        // Outbound events from the new runner reach the same Happy client.
+        await fresh.handlers.turn_start?.({}, newCtx);
+        expect(first!.sentEnvelopes).toHaveLength(1);
+
+        // Phone -> pi goes to the new pi and ctx, never the stale ones.
+        first!.deliverUserMessage('after reload');
+        expect(fresh.sendUserMessage).toHaveBeenCalledWith('after reload');
+        expect(old.sendUserMessage).not.toHaveBeenCalled();
+
+        // Abort / kill from the phone use the new ctx.
+        const clientConfig = mockCreateWithOfflineFallback.mock.calls[0]![1];
+        await clientConfig.onAbort();
+        await clientConfig.onShutdown();
+        expect(newCtx.abort).toHaveBeenCalledTimes(1);
+        expect(newCtx.shutdown).toHaveBeenCalledTimes(1);
+        expect(oldCtx.shutdown).not.toHaveBeenCalled();
+
+        // Quit through the new runner archives the carried-over session.
+        await fresh.handlers.session_shutdown?.({ reason: 'quit' }, newCtx);
+        expectArchived(first!);
+      });
+
+      it.each(['new', 'resume', 'fork'] as const)(
+        '%s: the new factory archives the Happy session the old factory created',
+        async reason => {
+          configure();
+          const [first, second] = queueClients(2);
+          const old = createPiApiStub();
+          const oldCtx = createContext();
+
+          piHappyExtension(old.pi);
+          await old.handlers.session_start?.({ reason: 'startup' }, oldCtx);
+          await old.handlers.session_shutdown?.({ reason }, oldCtx);
+          expectUntouched(first!);
+
+          const fresh = createPiApiStub();
+          const newCtx = createContext();
+          piHappyExtension(fresh.pi);
+          await fresh.handlers.session_start?.({ reason }, newCtx);
+
+          expectArchived(first!);
+          expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
+          expectUntouched(second!);
+
+          // The new session's callbacks use the new ctx.
+          const clientConfig = mockCreateWithOfflineFallback.mock.calls[1]![1];
+          await clientConfig.onAbort();
+          expect(newCtx.abort).toHaveBeenCalledTimes(1);
+          expect(oldCtx.abort).not.toHaveBeenCalled();
+
+          second!.deliverUserMessage('hello new session');
+          expect(fresh.sendUserMessage).toHaveBeenCalledWith('hello new session');
+          expect(old.sendUserMessage).not.toHaveBeenCalled();
+
+          // The new UI status is written through the new ctx.
+          expect((newCtx.ui.setStatus as ReturnType<typeof vi.fn>)).toHaveBeenLastCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_CONNECTED_STATUS);
+        },
+      );
+
+      it('a phone message between session_shutdown and the next session_start never calls the stale pi or ctx', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const old = createPiApiStub();
+        const oldCtx = createContext();
+
+        piHappyExtension(old.pi);
+        await old.handlers.session_start?.({ reason: 'startup' }, oldCtx);
+        await old.handlers.session_shutdown?.({ reason: 'new' }, oldCtx);
+
+        expect(() => first!.deliverUserMessage('in the gap')).not.toThrow();
+
+        expect(old.sendUserMessage).not.toHaveBeenCalled();
+        expect(oldCtx.isIdle).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('terminal input to the phone', () => {
+    async function start(): Promise<{
+      client: FakeSessionClient;
+      pi: ReturnType<typeof createPiApiStub>;
+      ctx: PiHappyExtensionContext;
+    }> {
+      const tempDir = mkdtempSync(join(tmpdir(), 'pi-happy-input-'));
+      tempDirs.push(tempDir);
+      mockLoadConfig.mockReturnValue({
+        serverUrl: 'https://server.test',
+        happyHomeDir: tempDir,
+        privateKeyFile: join(tempDir, 'access.key'),
+        settingsFile: join(tempDir, 'settings.json'),
+        daemonStateFile: join(tempDir, 'daemon.state.json'),
+      });
+      const client = new FakeSessionClient('session-1', ConnectionState.Connected, { flavor: 'pi' });
+      mockCreateWithOfflineFallback.mockResolvedValue(client);
+
+      const pi = createPiApiStub();
+      const ctx = createContext();
+      piHappyExtension(pi.pi);
+      await pi.handlers.session_start?.({ reason: 'startup' }, ctx);
+      return { client, pi, ctx };
+    }
+
+    it('forwards a prompt typed in the terminal as one user envelope', async () => {
+      const { client, pi, ctx } = await start();
+
+      await pi.handlers.input?.({ text: 'fix the build', source: 'interactive' }, ctx);
+
+      expect(client.sentEnvelopes).toHaveLength(1);
+      expect(client.sentEnvelopes[0]).toMatchObject({ role: 'user', ev: { t: 'text', text: 'fix the build' } });
+      expect(client.sentEnvelopes[0].turn).toBeUndefined();
+    });
+
+    it('forwards a steering prompt typed while the agent is streaming, once', async () => {
+      const { client, pi, ctx } = await start();
+      (ctx.isIdle as ReturnType<typeof vi.fn>).mockReturnValue(false);
+
+      await pi.handlers.turn_start?.({}, ctx);
+      await pi.handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'Working on it' } }, ctx);
+      await pi.handlers.input?.({ text: 'also run the tests', source: 'interactive', streamingBehavior: 'steer' }, ctx);
+
+      expect(client.sentEnvelopes.map(e => [e.role, e.ev.t])).toEqual([
+        ['agent', 'turn-start'],
+        ['agent', 'text'],
+        ['user', 'text'],
+      ]);
+      expect(client.sentEnvelopes[1]).toMatchObject({ ev: { text: 'Working on it' } });
+      expect(client.sentEnvelopes[2]).toMatchObject({ ev: { text: 'also run the tests' } });
+    });
+
+    it('does not forward input that did not come from the terminal', async () => {
+      const { client, pi, ctx } = await start();
+
+      await pi.handlers.input?.({ text: 'from an extension', source: 'extension' }, ctx);
+      await pi.handlers.input?.({ text: 'from rpc', source: 'rpc' }, ctx);
+
+      expect(client.sentEnvelopes).toHaveLength(0);
+    });
+
+    it('never echoes a phone message back: pi.sendUserMessage input has source extension', async () => {
+      const { client, pi, ctx } = await start();
+      // Faithful to pi: sendUserMessage() runs the prompt through the input event with source 'extension'.
+      pi.sendUserMessage.mockImplementation((text: string) => {
+        void pi.handlers.input?.({ text, source: 'extension' }, ctx);
+      });
+
+      client.deliverUserMessage('typed on the phone');
+      await Promise.resolve();
+
+      expect(pi.sendUserMessage).toHaveBeenCalledWith('typed on the phone');
+      expect(client.sentEnvelopes).toHaveLength(0);
+
+      // ...while a terminal prompt right after still goes out, exactly once.
+      await pi.handlers.input?.({ text: 'typed in the terminal', source: 'interactive' }, ctx);
+      expect(client.sentEnvelopes).toHaveLength(1);
+    });
+
+    it('ignores empty input and sends nothing without a session', async () => {
+      const { client, pi, ctx } = await start();
+
+      await pi.handlers.input?.({ text: '', source: 'interactive' }, ctx);
+      expect(client.sentEnvelopes).toHaveLength(0);
+
+      await pi.handlers.session_shutdown?.({ reason: 'quit' }, ctx);
+      client.sentEnvelopes.length = 0;
+      await pi.handlers.input?.({ text: 'after shutdown', source: 'interactive' }, ctx);
+      expect(client.sentEnvelopes).toHaveLength(0);
+    });
+
+    it('forwards only the text of a phone message to pi, never its meta', async () => {
+      const { client, pi } = await start();
+
+      client.deliverUserMessage('run the tests', {
+        sentFrom: 'android',
+        permissionMode: 'default',
+        appendSystemPrompt: 'X'.repeat(50_000),
+        model: 'claude',
+      });
+
+      expect(pi.sendUserMessage).toHaveBeenCalledTimes(1);
+      expect(pi.sendUserMessage.mock.calls[0]).toEqual(['run the tests']);
+
+      (pi.sendUserMessage as ReturnType<typeof vi.fn>).mockClear();
+      client.deliverUserMessage('steer please', { appendSystemPrompt: 'Y'.repeat(100) });
+      // idle in this stub, so no options at all; with a busy agent only deliverAs is passed
+      expect(pi.sendUserMessage.mock.calls[0]).toEqual(['steer please']);
+    });
+  });
+
+  describe('tool results and turns', () => {
+    async function start(): Promise<{ client: FakeSessionClient; handlers: RegisteredHandlers; ctx: PiHappyExtensionContext }> {
+      const tempDir = mkdtempSync(join(tmpdir(), 'pi-happy-tools-'));
+      tempDirs.push(tempDir);
+      mockLoadConfig.mockReturnValue({
+        serverUrl: 'https://server.test',
+        happyHomeDir: tempDir,
+        privateKeyFile: join(tempDir, 'access.key'),
+        settingsFile: join(tempDir, 'settings.json'),
+        daemonStateFile: join(tempDir, 'daemon.state.json'),
+      });
+      const client = new FakeSessionClient('session-1', ConnectionState.Connected, { flavor: 'pi' });
+      mockCreateWithOfflineFallback.mockResolvedValue(client);
+      const { pi, handlers } = createPiApiStub();
+      const ctx = createContext();
+      piHappyExtension(pi);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
+      return { client, handlers, ctx };
+    }
+
+    it('sends the tool output and error flag on tool-call-end', async () => {
+      const { client, handlers, ctx } = await start();
+
+      await handlers.turn_start?.({}, ctx);
+      await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'bash', args: { command: 'cat nope' } }, ctx);
+      await handlers.tool_execution_end?.({
+        toolCallId: 't1',
+        toolName: 'bash',
+        result: { content: [{ type: 'text', text: 'cat: nope: No such file or directory' }] },
+        isError: true,
+      }, ctx);
+      await handlers.tool_execution_start?.({ toolCallId: 't2', toolName: 'read', args: { path: 'a.txt' } }, ctx);
+      await handlers.tool_execution_end?.({
+        toolCallId: 't2',
+        toolName: 'read',
+        result: { content: [{ type: 'text', text: 'contents' }] },
+        isError: false,
+      }, ctx);
+
+      const ends = client.sentEnvelopes.filter(e => e.ev.t === 'tool-call-end');
+      expect(ends[0].ev).toMatchObject({ result: 'cat: nope: No such file or directory', isError: true });
+      expect(ends[1].ev).toEqual({ t: 'tool-call-end', call: ends[1].ev.call, result: 'contents' });
+    });
+
+    it('does not send cards for nested tool calls', async () => {
+      const { client, handlers, ctx } = await start();
+
+      await handlers.turn_start?.({}, ctx);
+      await handlers.tool_execution_start?.({ toolCallId: 'p', toolName: 'execute', args: {} }, ctx);
+      await handlers.tool_execution_start?.({ toolCallId: 'c', toolName: 'read', args: {}, parentToolCallId: 'p' }, ctx);
+      await handlers.tool_execution_end?.({ toolCallId: 'c', toolName: 'read', result: 'x', isError: false, parentToolCallId: 'p' }, ctx);
+      await handlers.tool_execution_end?.({ toolCallId: 'p', toolName: 'execute', result: 'done', isError: false }, ctx);
+
+      expect(client.sentEnvelopes.map(e => e.ev.t)).toEqual(['turn-start', 'tool-call-start', 'tool-call-end']);
+    });
+
+    it('every agent envelope carries a turn, even when the client joined mid-turn', async () => {
+      const { client, handlers, ctx } = await start();
+
+      // No turn_start seen (e.g. /happy-connect or a session created mid-turn).
+      await handlers.message_update?.({ assistantMessageEvent: { type: 'thinking_delta', delta: 'hmm' } }, ctx);
+      await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'bash', args: {} }, ctx);
+      await handlers.tool_execution_end?.({ toolCallId: 't1', toolName: 'bash', result: 'ok', isError: false }, ctx);
+      await handlers.turn_end?.({
+        message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x' }] },
+        toolResults: [{}],
+      }, ctx);
+
+      const agentEnvelopes = client.sentEnvelopes.filter(e => e.role === 'agent');
+      expect(agentEnvelopes.length).toBeGreaterThan(3);
+      expect(agentEnvelopes.every(e => typeof e.turn === 'string' && e.turn.length > 0)).toBe(true);
+      expect(new Set(agentEnvelopes.map(e => e.turn)).size).toBe(1);
+      expect(agentEnvelopes[0].ev.t).toBe('turn-start');
+      expect(agentEnvelopes.at(-1)!.ev.t).toBe('turn-end');
+    });
   });
 
   it('shows not logged in status and skips Happy startup when credentials are unavailable', async () => {
@@ -425,7 +841,7 @@ describe('pi-happy event wiring', () => {
     const ctx = createContext();
 
     piHappyExtension(pi);
-    await handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
 
     expect((ctx.ui.setStatus as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_NOT_LOGGED_IN_STATUS);
     expect(mockCreateWithOfflineFallback).not.toHaveBeenCalled();
@@ -453,7 +869,7 @@ describe('pi-happy event wiring', () => {
     const ctx = createContext();
 
     piHappyExtension(pi);
-    await handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
 
     expect((ctx.ui.setStatus as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_OFFLINE_STATUS);
     expect(mockAxiosPost).not.toHaveBeenCalled();
@@ -491,7 +907,7 @@ describe('pi-happy event wiring', () => {
     const ctx = createContext();
 
     piHappyExtension(pi);
-    await handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
 
     for (let index = 0; index < 10; index += 1) {
       client.deliverUserMessage(`From mobile ${index}`);
@@ -525,7 +941,7 @@ describe('pi-happy event wiring', () => {
     const ctx = createContext();
 
     piHappyExtension(pi);
-    await handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
 
     for (let index = 0; index < 10; index += 1) {
       await handlers.tool_execution_start?.({

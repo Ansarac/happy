@@ -489,14 +489,17 @@ describe('handleDisconnectCommand', () => {
 
     let storedClient: any = fakeClient;
     const deps = {
-      pi: {
-        on: vi.fn(),
-        sendUserMessage: vi.fn(),
-        getAllTools: () => [],
-        getCommands: () => [],
-        registerFlag: vi.fn(),
-        getFlag: vi.fn(),
-        registerCommand: vi.fn(),
+      live: {
+        getPi: () => ({
+          on: vi.fn(),
+          sendUserMessage: vi.fn(),
+          getAllTools: () => [],
+          getCommands: () => [],
+          registerFlag: vi.fn(),
+          getFlag: vi.fn(),
+          registerCommand: vi.fn(),
+        }),
+        getCtx: () => { throw new Error('unused in this test'); },
       },
       uiManager,
       getClient: () => storedClient,
@@ -526,14 +529,17 @@ describe('handleDisconnectCommand', () => {
     const ctxUI = createMockUI();
 
     const deps = {
-      pi: {
-        on: vi.fn(),
-        sendUserMessage: vi.fn(),
-        getAllTools: () => [],
-        getCommands: () => [],
-        registerFlag: vi.fn(),
-        getFlag: vi.fn(),
-        registerCommand: vi.fn(),
+      live: {
+        getPi: () => ({
+          on: vi.fn(),
+          sendUserMessage: vi.fn(),
+          getAllTools: () => [],
+          getCommands: () => [],
+          registerFlag: vi.fn(),
+          getFlag: vi.fn(),
+          registerCommand: vi.fn(),
+        }),
+        getCtx: () => { throw new Error('unused in this test'); },
       },
       uiManager,
       getClient: () => null,
@@ -711,7 +717,7 @@ describe('piHappyExtension with UI, flag, and commands', () => {
       flagValues['no-happy'] = true;
       const ctx = createCtx();
 
-      await handlers.session_start?.({}, ctx);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
 
       expect(mockCreateWithOfflineFallback).not.toHaveBeenCalled();
       expect(mockLoadCredentials).not.toHaveBeenCalled();
@@ -720,7 +726,7 @@ describe('piHappyExtension with UI, flag, and commands', () => {
     }
   });
 
-  it('skips session_switch and session_shutdown when disabled', async () => {
+  it('skips later session_start reasons and session_shutdown when disabled', async () => {
     const { pi, handlers, flagValues } = createPiStub();
     piHappyExtension(pi as any);
 
@@ -729,11 +735,11 @@ describe('piHappyExtension with UI, flag, and commands', () => {
     const ctx = createCtx();
 
     // Start the session (will be disabled)
-    await handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
 
     // These should be no-ops
-    await handlers.session_switch?.({}, ctx);
-    await handlers.session_shutdown?.({}, ctx);
+    await handlers.session_start?.({ reason: 'new' }, ctx);
+    await handlers.session_shutdown?.({ reason: 'quit' }, ctx);
 
     expect(mockCreateWithOfflineFallback).not.toHaveBeenCalled();
   });
@@ -757,7 +763,7 @@ describe('piHappyExtension with UI, flag, and commands', () => {
       piHappyExtension(pi as any);
       const ctx = createCtx();
 
-      await handlers.session_start?.({}, ctx);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
 
       // Check that setWidget was called
       expect(ctx.ui.setWidget).toHaveBeenCalled();
@@ -805,7 +811,7 @@ describe('piHappyExtension with UI, flag, and commands', () => {
       piHappyExtension(pi as any);
       const ctx = createCtx();
 
-      await handlers.session_start?.({}, ctx);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
 
       // Send some events that produce envelopes
       await handlers.turn_start?.({}, ctx);
@@ -849,7 +855,7 @@ describe('piHappyExtension with UI, flag, and commands', () => {
       piHappyExtension(pi as any);
       const ctx = createCtx();
 
-      await handlers.session_start?.({}, ctx);
+      await handlers.session_start?.({ reason: 'startup' }, ctx);
 
       // Call the status command
       const cmdCtx = createCtx();
@@ -873,7 +879,7 @@ describe('piHappyExtension with UI, flag, and commands', () => {
     // Set flag AFTER piHappyExtension (registerFlag sets default=false)
     flagValues['no-happy'] = true;
     const ctx = createCtx();
-    await handlers.session_start?.({}, ctx);
+    await handlers.session_start?.({ reason: 'startup' }, ctx);
 
     const cmdCtx = createCtx();
     await commands['happy-connect'].handler('', cmdCtx);

@@ -1,7 +1,7 @@
 import type { UserMessage } from '@slopus/happy-wire';
 
 import type { HappySessionClientLike } from './offline-stub';
-import type { PiExtensionApiLike, PiHappyExtensionContext } from './types';
+import type { PiExtensionApiLike, PiHappyExtensionContext, PiHappyLiveRefs } from './types';
 
 export function extractInboundUserText(message: UserMessage): string | null {
   if (message.role !== 'user' || message.content.type !== 'text') {
@@ -38,15 +38,20 @@ export function bridgeInboundUserMessage(
   }
 }
 
+/**
+ * Route phone messages into pi. `live` is resolved per message so a bridge that
+ * outlives a session replacement or reload never touches a stale pi or ctx.
+ * Only the text goes to pi; `message.meta` (which carries the app's large
+ * `appendSystemPrompt`, permission mode, ...) is never forwarded.
+ */
 export function registerInboundMessageBridge(
   client: HappySessionClientLike,
-  pi: Pick<PiExtensionApiLike, 'sendUserMessage'>,
-  ctx: Pick<PiHappyExtensionContext, 'hasUI' | 'isIdle' | 'ui'>,
+  live: PiHappyLiveRefs,
   options: InboundMessageBridgeOptions = {},
 ): void {
   client.onUserMessage(message => {
     try {
-      bridgeInboundUserMessage(message, pi, ctx);
+      bridgeInboundUserMessage(message, live.getPi(), live.getCtx());
       options.onSuccess?.();
     } catch (error) {
       options.onError?.(error);

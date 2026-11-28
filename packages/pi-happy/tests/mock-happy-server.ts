@@ -374,18 +374,19 @@ export class MockHappyServer {
     );
   }
 
-  queueIncomingUserMessage(sessionId: string, text: string): MockStoredMessage {
+  queueIncomingUserMessage(sessionId: string, text: string, meta?: Record<string, unknown>): MockStoredMessage {
     return this.addStoredMessage(sessionId, {
       role: 'user',
       content: {
         type: 'text',
         text,
       },
+      ...(meta ? { meta } : {}),
     }, 'mobile');
   }
 
-  emitIncomingUserMessage(sessionId: string, text: string): MockStoredMessage {
-    const stored = this.queueIncomingUserMessage(sessionId, text);
+  emitIncomingUserMessage(sessionId: string, text: string, meta?: Record<string, unknown>): MockStoredMessage {
+    const stored = this.queueIncomingUserMessage(sessionId, text, meta);
     const session = this.getSession(sessionId);
     session.socket?.emit('update', {
       id: randomUUID(),
@@ -580,6 +581,18 @@ export class MockHappyServer {
           const stored = this.addStoredMessage(sessionId, decrypted, 'client');
           stored.localId = localId;
           stored.content.c = contentBase64;
+          // The real server broadcasts every posted message to the session's sockets,
+          // the sender included; clients move their receive cursor on these echoes.
+          session.socket?.emit('update', {
+            id: randomUUID(),
+            seq: stored.seq,
+            body: {
+              t: 'new-message',
+              sid: sessionId,
+              message: this.publicMessage(stored),
+            },
+            createdAt: Date.now(),
+          });
           return {
             id: stored.id,
             seq: stored.seq,
