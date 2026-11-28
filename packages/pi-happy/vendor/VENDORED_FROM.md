@@ -8,6 +8,10 @@ These files were intentionally copied from `happy-cli` because they are session-
 
 ## Source mapping
 
+- `vendor/proxy-agent.ts` (and its test)
+  - from `packages/happy-cli/src/utils/proxyAgent.ts` (fork delta `edc839d93`)
+  - adaptation: none
+
 - `vendor/invalidate-sync.ts`
   - from `packages/happy-cli/src/utils/sync.ts`
   - adaptation: updated import path to local `vendor/time.ts`

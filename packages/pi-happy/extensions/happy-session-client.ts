@@ -14,6 +14,7 @@ import {
   libsodiumEncryptForPublicKey,
 } from 'happy-agent/encryption';
 import { io, type Socket } from 'socket.io-client';
+import { getSocketIoProxyAgent } from '../vendor/proxy-agent';
 
 import type { PiHappyCredentials } from './credentials';
 import { createOfflineSessionStub, type HappySessionClientLike, type UpdateMetadataOptions } from './offline-stub';
@@ -352,6 +353,9 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
       transports: ['websocket'],
       withCredentials: true,
       autoConnect: false,
+      // socket.io-client ignores http(s)_proxy; axios does not. Without this the
+      // session is created over HTTP but the realtime socket never connects.
+      agent: getSocketIoProxyAgent(this.serverUrl),
     });
 
     this.registerSocketHandlers();
