@@ -197,9 +197,12 @@ class SessionListTest {
         assertEquals(AvatarHarness.Claude, resolveAvatarHarness("claude", null))
         assertEquals(AvatarHarness.Codex, resolveAvatarHarness("codex", null))
         assertEquals(AvatarHarness.Agy, resolveAvatarHarness("agy", null))
+        assertEquals(AvatarHarness.Pi, resolveAvatarHarness("pi", null))
+        assertEquals(AvatarHarness.Pi, resolveAvatarHarness("pi", "other-client"))
+        assertEquals(AvatarHarness.Rig, resolveAvatarHarness("pi", "rig"))
         assertEquals(AvatarHarness.Rig, resolveAvatarHarness("codex", "rig"))
         assertEquals(AvatarHarness.Rig, resolveAvatarHarness(null, "rig"))
-        for (flavor in listOf("gemini", "openclaw", "future-harness", null)) assertNull(resolveAvatarHarness(flavor, null))
+        for (flavor in listOf("gemini", "openclaw", "future-harness", "Pi", "pi-agent", null)) assertNull(resolveAvatarHarness(flavor, null))
         assertNull(resolveAvatarHarness(null, "other-client"))
     }
 

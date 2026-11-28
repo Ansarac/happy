@@ -187,4 +187,46 @@ class MessageMetaTest {
         // An effort the new model does not offer falls back to the session's.
         assertEquals(Present("high"), mode(rig, modelMode = "claude:shared-model", effortLevel = "medium").effort)
     }
+
+
+    private fun pi(models: String? = null, operatingModes: String? = null, version: String? = "0.1.0"): SessionMetadata = SessionMetadata.parse(buildJsonObject {
+        put("path", "/repo")
+        put("host", "mac")
+        put("flavor", "pi")
+        version?.let { put("version", it) }
+        models?.let { put("models", HappyJson.parseToJsonElement(it)) }
+        operatingModes?.let { put("operatingModes", HappyJson.parseToJsonElement(it)) }
+    })!!
+
+    private val claudeOverrides = overrides(
+        """{"claude":{"permissionMode":"auto","modelMode":"claude-haiku-5-5","effortLevel":"max"}}""",
+    )
+
+    @Test
+    fun aPiSessionSendsPlainMessages() {
+        for (version in listOf("0.1.0", "0.10.0", null, "nonsense")) {
+            assertEquals(MessageModeMeta(), mode(pi(version = version), overrides = claudeOverrides))
+            // Picks made for another harness, or outside any catalog, never go out, and never throw.
+            assertEquals(MessageModeMeta(), mode(pi(version = version), "auto", "claude-opus-5-5", "high", claudeOverrides))
+        }
+    }
+
+    @Test
+    fun aPiSessionSendsOnlyPicksFromItsOwnCatalogs() {
+        val models = """[{"code":"m1","value":"Model one"}]"""
+        val modes = """[{"code":"plan","value":"Plan"},{"code":"auto","value":"Auto"}]"""
+        assertEquals(meta(model = "m1"), mode(pi(models = models), "plan", "m1", "high", claudeOverrides))
+        assertEquals(meta(permissionMode = "plan"), mode(pi(operatingModes = modes), "plan", "m1", "high", claudeOverrides))
+        assertEquals(
+            meta(permissionMode = "auto", model = "m1"),
+            mode(pi(models = models, operatingModes = modes), "auto", "m1", "high", claudeOverrides),
+        )
+        assertEquals(MessageModeMeta(), mode(pi(models = models, operatingModes = modes), "yolo", "other"))
+    }
+
+    @Test
+    fun otherFlavorsAreUnchanged() {
+        assertThrows(UnsupportedPermissionModeException::class.java) { mode(metadata("claude", "1.2.0"), "auto") }
+        assertEquals(meta(permissionMode = "auto", model = "claude-haiku-5-5", effort = "max"), mode(metadata("claude", "1.3.0"), overrides = claudeOverrides))
+    }
 }

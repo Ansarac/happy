@@ -22,7 +22,7 @@ enum class AgentType(val wire: String, val displayName: String) {
         val Order = listOf(Claude, Codex, Agy, Rig)
 
         /** harnessCatalog.ts getHarnessName */
-        fun harnessName(key: String): String = fromWire(key)?.displayName ?: key
+        fun harnessName(key: String): String = fromWire(key)?.displayName ?: if (isPiFlavor(key)) PI_DISPLAY_NAME else key
     }
 }
 

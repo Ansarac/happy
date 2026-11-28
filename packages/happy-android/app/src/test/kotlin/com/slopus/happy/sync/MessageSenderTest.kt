@@ -397,6 +397,22 @@ class MessageSenderTest {
     }
 
     @Test
+    fun aPiSessionIsSentPlainTextWhateverItsExtensionVersionAndMetadataPicks() = runBlocking {
+        server.addSession("pi", updatedAt = 100, metadata = buildJsonObject {
+            put("path", "/repo"); put("host", "mac"); put("flavor", "pi"); put("version", "0.1.0")
+            put("permissionMode", "auto"); put("modelMode", "claude-opus-5-5"); put("effortLevel", "high")
+        })
+        h.startAndSync()
+        eventually(message = "mirror") { h.account.composer.mirrors.value["pi"]?.permissionMode == "auto" }
+        val localId = sender.send("pi", "hello", buildJsonObject { put("displayText", "Hi") })
+        eventually(message = "sent") { server.sentRecords("pi").isNotEmpty() }
+        val (sentLocalId, record) = server.sentRecords("pi").single()
+        assertEquals(localId, sentLocalId)
+        val meta = record["meta"]!!.jsonObject
+        assertEquals(listOf("sentFrom", "appendSystemPrompt", "displayText"), meta.keys.toList())
+    }
+
+    @Test
     fun attachmentRecordsGoOutAheadOfTheTextInOrder() = runBlocking {
         server.echoSentMessages = false
         server.failSends += 503

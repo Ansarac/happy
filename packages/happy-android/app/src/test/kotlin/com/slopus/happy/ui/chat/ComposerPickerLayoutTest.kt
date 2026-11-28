@@ -28,6 +28,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -96,6 +97,56 @@ class ComposerPickerLayoutTest {
         // With nothing else in the row the model still sits against send.
         val primary = rule.node(ComposerTags.PRIMARY).bounds
         assertDp("model against send", primary.left - 10.dp, rule.node(ComposerPickerTags.MODEL).bounds.right)
+    }
+
+    private fun session(flavor: String, models: Boolean = false): SessionMetadata = requireNotNull(
+        SessionMetadata.parse(
+            kotlinx.serialization.json.buildJsonObject {
+                put("path", "/repo"); put("host", "h"); put("flavor", flavor); put("version", "0.1.0")
+                if (models) {
+                    put("models", kotlinx.serialization.json.Json.parseToJsonElement("""[{"code":"m1","value":"Model one"}]"""))
+                    put("currentModelCode", "m1")
+                }
+            },
+        ),
+    )
+
+    private fun showChips(metadata: SessionMetadata) {
+        val resolved = modes(metadata = metadata)
+        rule.setHappyContent {
+            ChatComposer(
+                text = "",
+                onTextChange = {},
+                status = null,
+                primary = PrimaryAction.Idle,
+                onPrimary = {},
+                middle = { ComposerModeChips(resolved, metadata, { _, _ -> }) },
+            )
+        }
+    }
+
+    // Nothing to name or pick: no chip for pi, where other flavors keep the greyed one.
+    @Test
+    fun aPiSessionWithoutAModelCatalogDrawsNoModelChip() {
+        showChips(session("pi"))
+        rule.node(ComposerPickerTags.MODEL).assertDoesNotExist()
+        rule.node(ComposerPickerTags.EFFORT).assertDoesNotExist()
+    }
+
+    @Test
+    fun aPiSessionThatPublishesModelsDrawsAndOpensItsChip() {
+        showChips(session("pi", models = true))
+        rule.node(ComposerPickerTags.MODEL).assertExists()
+        rule.onNodeWithText("Model one", useUnmergedTree = true).assertExists()
+        rule.node(ComposerPickerTags.MODEL).performClick()
+        rule.waitForIdle()
+        rule.node(PickerSheetTags.option("m1")).assertExists()
+    }
+
+    @Test
+    fun otherFlavorsKeepTheirModelChip() {
+        showChips(session("claude"))
+        rule.node(ComposerPickerTags.MODEL).assertExists()
     }
 
     @Test

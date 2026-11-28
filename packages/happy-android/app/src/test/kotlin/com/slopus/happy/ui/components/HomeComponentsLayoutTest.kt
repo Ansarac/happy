@@ -1,6 +1,7 @@
 package com.slopus.happy.ui.components
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ class HomeComponentsLayoutTest {
     @Test
     fun harnessBadgeGeometry() {
         assertEquals(25 to 16, harnessBadgeSizes(60, AvatarHarness.Rig))
+        assertEquals(25 to 16, harnessBadgeSizes(60, AvatarHarness.Pi))
         assertEquals(25 to 18, harnessBadgeSizes(60, AvatarHarness.Codex))
         assertEquals(25 to 20, harnessBadgeSizes(60, AvatarHarness.Claude))
         assertEquals(25 to 25, harnessBadgeSizes(60, AvatarHarness.Agy))
@@ -69,6 +71,32 @@ class HomeComponentsLayoutTest {
         }
         assertBox("avatar", rule.node(AvatarTags.AVATAR).bounds, 10.dp, 10.dp, 60.dp, 60.dp)
         assertBox("badge", rule.node(AvatarTags.BADGE).bounds, (10 + 60 + 2 - 25).dp, (10 + 60 + 2 - 25).dp, 25.dp, 25.dp)
+    }
+
+    // Pi's badge: the same circle, a 0.26 square mark inside it, shown by the same two settings.
+    @Test
+    fun aPiAvatarWearsItsBadgeUnderTheSameSettings() {
+        rule.setHappyContent {
+            CompositionLocalProvider(LocalAvatarSettings provides AvatarSettings(showFlavorIcons = true)) {
+                Box(Modifier.padding(10.dp)) {
+                    Avatar(id = "s", size = 60.dp, flavor = "pi", badgeLocation = AvatarBadgeLocation.SessionList)
+                }
+            }
+        }
+        assertBox("badge", rule.node(AvatarTags.BADGE).bounds, (10 + 60 + 2 - 25).dp, (10 + 60 + 2 - 25).dp, 25.dp, 25.dp)
+    }
+
+    @Test
+    fun aPiAvatarFollowsTheBadgeSettings() {
+        rule.setHappyContent {
+            Column {
+                Avatar(id = "a", size = 48.dp, flavor = "pi", badgeLocation = AvatarBadgeLocation.SessionList)
+                CompositionLocalProvider(LocalAvatarSettings provides AvatarSettings(showFlavorIcons = true, showHarnessIconInSessionHeader = false)) {
+                    Avatar(id = "b", size = 48.dp, flavor = "pi", badgeLocation = AvatarBadgeLocation.SessionHeader)
+                }
+            }
+        }
+        rule.onAllNodesWithTag(AvatarTags.BADGE, useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test

@@ -78,8 +78,11 @@ data class SpawnTargetOverride(val target: HappyAgentSpawnTarget?)
  * Agent is told the workspace or project rather than the path. Nothing is
  * typed for it: the draft's text belongs to whatever is being written elsewhere.
  */
-fun newSessionLikeSession(session: Session, mirror: ComposerMirror?): SessionStartRequest {
+fun newSessionLikeSession(session: Session, sessionMirror: ComposerMirror?): SessionStartRequest {
     val metadata = session.metadata
+    // pi is not startable: its chat opens a Claude draft, and pi's picks (codes from
+    // pi's own catalogs) mean nothing to Claude, so the draft keeps Claude's defaults.
+    val mirror = if (metadata.isPi()) null else sessionMirror
     val path = metadata?.path?.trim().orEmpty()
     val rig = metadata.isRig()
     val modelMode = mirror?.modelMode ?: if (rig) metadata.rigSelectedModel()?.let { (provider, id) -> qualifyRigModelKey(provider, id) } else null
