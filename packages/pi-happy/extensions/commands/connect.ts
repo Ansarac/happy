@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import type { UserMessage } from '@slopus/happy-wire';
+
 import type { PiHappyCredentials } from '../credentials';
 import { loadCredentials } from '../credentials';
 import { loadConfig } from '../config';
@@ -14,7 +16,7 @@ import type { ConnectionUIManager } from '../ui';
 import { STATUS_NOT_LOGGED_IN, STATUS_DISCONNECTED } from '../ui';
 import type { PiHappyConfig, PiHappyExtensionContext, PiHappyLiveRefs } from '../types';
 import { ConnectionState } from '../types';
-import { logger } from '../../vendor/logger';
+import { describeError, logger } from '../../vendor/logger';
 
 import packageJson from '../../package.json';
 
@@ -22,6 +24,13 @@ export interface ConnectDependencies {
   /** Live pi/ctx for callbacks that outlive this command (abort, kill, inbound bridge). */
   live: PiHappyLiveRefs;
   uiManager: ConnectionUIManager;
+  /**
+   * Archive and close the active session (bounded, never throws), close its open
+   * turn, and clear the client, mapper and keepalive. Same path as quit and /new.
+   */
+  shutdownActiveSession: () => Promise<void>;
+  /** Queue a phone message that arrives while no pi is live; see the inbound bridge. */
+  deferInboundMessage: (message: UserMessage) => void;
   getClient: () => HappySessionClientLike | null;
   setClient: (client: HappySessionClientLike | null) => void;
   getConfig: () => PiHappyConfig | null;
@@ -50,33 +59,7 @@ export async function handleDisconnectCommand(
     return;
   }
 
-  try {
-    await client.updateLifecycleState('archived');
-  } catch (error) {
-    logger.error('failed to archive session during disconnect', error);
-  }
-
-  try {
-    client.sendSessionDeath();
-  } catch (error) {
-    logger.error('failed to send session death during disconnect', error);
-  }
-
-  try {
-    await client.flush();
-  } catch (error) {
-    logger.error('failed to flush during disconnect', error);
-  }
-
-  try {
-    await client.close();
-  } catch (error) {
-    logger.error('failed to close during disconnect', error);
-  }
-
-  deps.setClient(null);
-  deps.uiManager.detach();
-  deps.uiManager.setStatusDirect(STATUS_DISCONNECTED);
+  await deps.shutdownActiveSession();
 
   if (ctx.hasUI) {
     ctx.ui.notify?.('📱 Happy: Disconnected', 'info');
@@ -99,6 +82,11 @@ export async function handleConnectCommand(
       }
       return;
     }
+
+    // Disconnected or Offline: this client is still registered and still routes
+    // phone messages into pi. Archive and close it before creating the next
+    // session, otherwise two sessions would deliver to the same pi.
+    await deps.shutdownActiveSession();
   }
 
   const config = loadConfig();
@@ -127,6 +115,10 @@ export async function handleConnectCommand(
   const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch);
 
   try {
+    // The offline stub this call returns; a recovery that lands after the session
+    // was replaced or closed must not be adopted.
+    const created: { stub: HappySessionClientLike | null } = { stub: null };
+
     const client = await HappySessionClient.createWithOfflineFallback(
       credentials,
       {
@@ -135,13 +127,17 @@ export async function handleConnectCommand(
         onAbort: () => deps.live.getCtx().abort(),
         onShutdown: () => deps.live.getCtx().shutdown(),
         onSessionSwap: async recovered => {
+          if (!created.stub || deps.getClient() !== created.stub) {
+            return;
+          }
+
           deps.setClient(recovered);
           deps.uiManager.updateSessionId(recovered.sessionId);
           deps.uiManager.notifyReconnected();
           try {
             await notifyDaemonSessionStarted(config.daemonStateFile, recovered.sessionId, recovered.getMetadata());
           } catch (error) {
-            logger.warn('failed to notify daemon after reconnect', error);
+            logger.warn('failed to notify daemon after reconnect', describeError(error));
           }
         },
       },
@@ -150,6 +146,7 @@ export async function handleConnectCommand(
       buildInitialAgentState(),
     );
 
+    created.stub = client;
     deps.setClient(client);
     deps.uiManager.resetStats();
     deps.uiManager.attach(client);
@@ -160,19 +157,20 @@ export async function handleConnectCommand(
         deps.uiManager.recordReceived();
         deps.uiManager.notifyMobileMessage();
       },
+      onDeferred: message => deps.deferInboundMessage(message),
     });
 
     try {
       await notifyDaemonSessionStarted(config.daemonStateFile, client.sessionId, client.getMetadata());
     } catch (error) {
-      logger.warn('failed to notify daemon on connect', error);
+      logger.warn('failed to notify daemon on connect', describeError(error));
     }
 
     if (ctx.hasUI) {
       ctx.ui.notify?.('📱 Happy: Connected', 'info');
     }
   } catch (error) {
-    logger.error('failed to create Happy session during connect', error);
+    logger.error('failed to create Happy session during connect', describeError(error));
     if (ctx.hasUI) {
       ctx.ui.notify?.('📱 Happy: Connection failed', 'error');
     }

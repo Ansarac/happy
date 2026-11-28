@@ -22,6 +22,7 @@ import {
   type HappySessionMetadata,
 } from '../happy-session-client';
 import { OfflineHappySessionStub } from '../offline-stub';
+import { archiveAndCloseClient } from '../session-shutdown';
 import { ConnectionState } from '../types';
 
 const { mockIo, mockAxiosGet, mockAxiosPost } = vi.hoisted(() => ({
@@ -71,6 +72,7 @@ function createMockSocket() {
       }
     }),
     emitWithAck: vi.fn(async () => ({ result: 'error' as const })),
+    timeout: vi.fn((_ms: number) => socket),
     close: vi.fn(() => {
       socket.connected = false;
     }),
@@ -597,5 +599,185 @@ describe('HappySessionClient', () => {
     ]);
 
     await client.close();
+  });
+  describe('outbox (finding 1)', () => {
+    it('keeps the batch when the POST fails and sends the same messages once on retry', async () => {
+      const session = makeSession();
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', session, {
+        cwd: '/tmp/project',
+      });
+
+      mockAxiosPost
+        .mockRejectedValueOnce(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }))
+        .mockResolvedValue({ data: { messages: [] } });
+
+      client.sendSessionProtocolMessage({ id: 'e1', time: 1, role: 'user', ev: { t: 'text', text: 'one' } } as SessionEnvelope);
+      client.sendSessionProtocolMessage({ id: 'e2', time: 2, role: 'user', ev: { t: 'text', text: 'two' } } as SessionEnvelope);
+
+      // The InvalidateSync backoff retries on its own (250-1000 ms).
+      await waitFor(() => expect(mockAxiosPost.mock.calls.length).toBeGreaterThanOrEqual(2), 4_000);
+      await waitFor(() => expect((client as any).pendingOutbox).toHaveLength(0), 4_000);
+
+      const batches = mockAxiosPost.mock.calls.map(call => call[1].messages as Array<{ content: string; localId: string }>);
+      expect(batches).toHaveLength(2);
+      // The first POST (only 'one' was queued yet) failed. The retry carries the
+      // same entry with the same localId (the server deduplicates on it), plus 'two'.
+      expect(batches[0]).toHaveLength(1);
+      expect(batches[1]).toHaveLength(2);
+      expect(batches[1]).toContainEqual(batches[0]![0]);
+
+      const decrypted = batches[1]!.map(message =>
+        (decrypt(session.encryptionKey, session.encryptionVariant, decodeBase64(message.content)) as any).content.ev.text);
+      expect(decrypted.sort()).toEqual(['one', 'two']);
+
+      await client.close();
+    });
+
+    it('leaves the outbox untouched when a POST rejects', async () => {
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+      (client as any).pendingOutbox = [{ content: 'a', localId: 'l-a' }, { content: 'b', localId: 'l-b' }];
+      mockAxiosPost.mockRejectedValueOnce(new Error('down'));
+
+      await expect((client as any).flushOutbox()).rejects.toThrow('down');
+      expect((client as any).pendingOutbox).toEqual([{ content: 'a', localId: 'l-a' }, { content: 'b', localId: 'l-b' }]);
+
+      await client.close();
+    });
+  });
+
+  describe('offline detection and create timeout (finding 10)', () => {
+    it.each([
+      ['ECONNABORTED', Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' })],
+      ['EAI_AGAIN', Object.assign(new Error('getaddrinfo EAI_AGAIN server.test'), { code: 'EAI_AGAIN' })],
+      ['ERR_NETWORK', Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' })],
+      ['a timeout without a code', new Error('timeout of 10000ms exceeded')],
+    ])('treats %s as offline and returns a stub that retries', async (_name, error) => {
+      mockAxiosPost.mockRejectedValueOnce(error);
+
+      const client = await HappySessionClient.createWithOfflineFallback(makeLegacyCredentials(), {
+        serverUrl: 'https://server.test',
+        initialReconnectDelayMs: 60_000,
+      }, 'tag', makeMetadata(), null);
+
+      expect(client).toBeInstanceOf(OfflineHappySessionStub);
+      await client.close();
+    });
+
+    it('does not treat an unrelated error as offline', async () => {
+      mockAxiosPost.mockRejectedValueOnce(new Error('schema mismatch'));
+
+      await expect(HappySessionClient.createWithOfflineFallback(makeLegacyCredentials(), {
+        serverUrl: 'https://server.test',
+      }, 'tag', makeMetadata(), null)).rejects.toThrow('schema mismatch');
+    });
+
+    it('creates sessions with a 10 second timeout', async () => {
+      mockAxiosPost.mockRejectedValueOnce({ code: 'ECONNREFUSED' });
+
+      const client = await HappySessionClient.createWithOfflineFallback(makeLegacyCredentials(), {
+        serverUrl: 'https://server.test',
+        initialReconnectDelayMs: 60_000,
+      }, 'tag', makeMetadata(), null);
+
+      expect(mockAxiosPost.mock.calls[0]![2]).toMatchObject({ timeout: 10_000 });
+      await client.close();
+    });
+  });
+
+  describe('recovery racing a shutdown (finding 4)', () => {
+    it('archives the session the server created after the stub was marked closing, before closing it', async () => {
+      vi.useFakeTimers();
+      let finishCreate!: (value: unknown) => void;
+      mockAxiosPost
+        .mockRejectedValueOnce({ code: 'ECONNREFUSED' })
+        .mockImplementationOnce((_url: string, body: any) => new Promise(resolve => {
+          finishCreate = () => resolve({
+            data: {
+              session: {
+                id: 'late-session',
+                seq: 1,
+                metadata: body.metadata,
+                metadataVersion: 1,
+                agentState: null,
+                agentStateVersion: 0,
+              },
+            },
+          });
+        }));
+      const onSessionSwap = vi.fn();
+
+      const stub = await HappySessionClient.createWithOfflineFallback(makeLegacyCredentials(), {
+        serverUrl: 'https://server.test',
+        initialReconnectDelayMs: 100,
+        healthCheck: vi.fn(async () => undefined),
+        onSessionSwap,
+      }, 'race-tag', makeMetadata(), null);
+
+      // The create request is in flight when the user quits or switches session.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(finishCreate).toBeTypeOf('function');
+      (stub as OfflineHappySessionStub).markClosing();
+
+      finishCreate(undefined);
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(onSessionSwap).not.toHaveBeenCalled();
+      const updateCall = (socketControl.socket.emitWithAck.mock.calls as unknown as unknown[][]).find(call => call[0] === 'update-metadata');
+      expect(updateCall).toBeDefined();
+      expect(socketControl.socket.emit).toHaveBeenCalledWith('session-end', expect.objectContaining({ sid: 'late-session' }));
+      expect(socketControl.socket.close).toHaveBeenCalledTimes(1);
+      expect(socketControl.socket.emit.mock.invocationCallOrder.at(-1)!)
+        .toBeLessThan(socketControl.socket.close.mock.invocationCallOrder[0]!);
+    });
+  });
+
+  describe('shutdown against a disconnected socket (finding 5)', () => {
+    it('asks for acks with a timeout and finishes within the shutdown budget', async () => {
+      vi.useFakeTimers();
+      // Never answers: a disconnected socket buffers the packet.
+      socketControl.socket.emitWithAck.mockImplementation(() => new Promise(() => undefined) as never);
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+      socketControl.socket.connected = false;
+
+      let done = false;
+      void archiveAndCloseClient(client).then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(3_900);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(done).toBe(true);
+      expect(socketControl.socket.timeout).toHaveBeenCalledWith(10_000);
+      expect(socketControl.socket.close).toHaveBeenCalledTimes(1);
+      expect(socketControl.socket.emit).toHaveBeenCalledWith('session-end', expect.objectContaining({ sid: 'session-123' }));
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('stops retrying a timed-out metadata update once the client is closed', async () => {
+      vi.useFakeTimers();
+      socketControl.socket.emitWithAck.mockRejectedValue(new Error('operation has timed out'));
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+
+      const update = client.updateLifecycleState('archived');
+      await vi.advanceTimersByTimeAsync(2_000);
+      const attemptsWhileOpen = socketControl.socket.emitWithAck.mock.calls.length;
+      expect(attemptsWhileOpen).toBeGreaterThan(1);
+
+      await client.close();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(update).resolves.toBeUndefined();
+      expect(socketControl.socket.emitWithAck.mock.calls.length).toBeLessThanOrEqual(attemptsWhileOpen + 1);
+    });
+
+    it('flush leaves no timer behind', async () => {
+      vi.useFakeTimers();
+      socketControl.socket.connected = true;
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {});
+      socketControl.socket.connected = true;
+
+      await client.flush();
+
+      expect(vi.getTimerCount()).toBe(0);
+      await client.close();
+    });
   });
 });

@@ -19,7 +19,7 @@ import type { PiHappyCredentials } from './credentials';
 import { createOfflineSessionStub, type HappySessionClientLike } from './offline-stub';
 import { ConnectionState } from './types';
 import { AsyncLock } from '../vendor/async-lock';
-import { logger } from '../vendor/logger';
+import { describeError, logger } from '../vendor/logger';
 import { registerCommonHandlers } from '../vendor/register-common-handlers';
 import { RpcHandlerManager } from '../vendor/rpc/handler-manager';
 import { InvalidateSync } from '../vendor/invalidate-sync';
@@ -128,7 +128,22 @@ const NETWORK_ERROR_CODES = new Set([
   'ECONNRESET',
   'EHOSTUNREACH',
   'ENETUNREACH',
+  // axios request timeout (and a socket the OS aborted)
+  'ECONNABORTED',
+  // DNS lookup failed temporarily (a laptop waking up, a captive portal)
+  'EAI_AGAIN',
+  // axios in a browser-like adapter, and a request that never got a response
+  'ERR_NETWORK',
 ]);
+
+/** Session creation must not hold up pi's startup for long; offline mode takes over. */
+const CREATE_TIMEOUT_MS = 10_000;
+
+/** A socket ack that never comes (disconnected socket) must reject, not buffer forever. */
+const ACK_TIMEOUT_MS = 10_000;
+
+/** Time allowed for archiving a session that was created while shutdown was in progress. */
+const LATE_ARCHIVE_TIMEOUT_MS = 3_000;
 
 function isHappySessionMetadata(value: unknown): value is HappySessionMetadata {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -144,7 +159,13 @@ function isNetworkError(error: unknown): boolean {
   }
 
   const code = 'code' in error ? (error as { code?: unknown }).code : undefined;
-  return typeof code === 'string' && NETWORK_ERROR_CODES.has(code);
+  if (typeof code === 'string' && NETWORK_ERROR_CODES.has(code)) {
+    return true;
+  }
+
+  // A timeout that carries no error code of its own.
+  const { message, response } = error as { message?: unknown; response?: unknown };
+  return !response && typeof message === 'string' && /timeout|timed out/i.test(message);
 }
 
 function isOfflineCreateError(error: unknown): boolean {
@@ -180,6 +201,29 @@ function isUnauthorizedError(error: unknown): boolean {
   return status === 401;
 }
 
+async function archiveLateSession(client: HappySessionClient): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      (async () => {
+        await client.updateLifecycleState('archived');
+        client.sendSessionDeath();
+      })(),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, LATE_ARCHIVE_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } catch (error) {
+    logger.debug('[HappySessionClient] failed to archive a session recovered after close', describeError(error));
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    await client.close();
+  }
+}
+
 function buildDataEncryptionKey(publicKey: Uint8Array, sessionKey: Uint8Array): Uint8Array {
   const encryptedKey = libsodiumEncryptForPublicKey(sessionKey, publicKey);
   const withVersion = new Uint8Array(1 + encryptedKey.length);
@@ -212,6 +256,22 @@ function decryptCreatedAgentState(
   return isHappySessionAgentState(decrypted) ? decrypted : fallback;
 }
 
+/** Run `fn` with a promise that resolves after `ms`; the timer is unref'd and always cleared. */
+async function withTimer<T>(ms: number, fn: (wait: Promise<void>) => Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const wait = new Promise<void>(resolve => {
+    timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+  try {
+    return await fn(wait);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export class HappySessionClient extends EventEmitter implements HappySessionClientLike {
   private static readonly MAX_OUTBOX_BATCH_SIZE = 50;
 
@@ -235,6 +295,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
   private pendingOutbox: Array<{ content: string; localId: string }> = [];
   private lastSeq = 0;
   private connectionState = ConnectionState.Disconnected;
+  private closed = false;
 
   constructor(
     credentials: PiHappyCredentials,
@@ -332,7 +393,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
             Authorization: `Bearer ${credentials.token}`,
             'Content-Type': 'application/json',
           },
-          timeout: 60_000,
+          timeout: CREATE_TIMEOUT_MS,
         },
       );
 
@@ -354,7 +415,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
         onAbort: config.onAbort,
       });
     } catch (error) {
-      logger.debug('[HappySessionClient] failed to create session', error);
+      logger.debug('[HappySessionClient] failed to create session', describeError(error));
       if (isOfflineCreateError(error)) {
         return null;
       }
@@ -390,7 +451,10 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
         }
 
         if (offlineStub.isClosed()) {
-          await recovered.close();
+          // The server created this session while pi was shutting down or switching
+          // sessions. Nobody will use it, so end it properly instead of leaving a
+          // live session that never gets archived.
+          await archiveLateSession(recovered);
           return;
         }
 
@@ -400,7 +464,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
           try {
             await config.onSessionSwap(recovered);
           } catch (error) {
-            logger.warn('[HappySessionClient] onSessionSwap failed after offline recovery', error);
+            logger.warn('[HappySessionClient] onSessionSwap failed after offline recovery', describeError(error));
             offlineStub.emit('error', error);
           }
         }
@@ -451,7 +515,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
         }
         failureCount += 1;
         const backoffDelay = exponentialBackoffDelay(failureCount, 5_000, 60_000, 10);
-        logger.debug(`[HappySessionClient] offline reconnect attempt ${failureCount} failed; retrying in ${backoffDelay}ms`, error);
+        logger.debug(`[HappySessionClient] offline reconnect attempt ${failureCount} failed; retrying in ${backoffDelay}ms`, describeError(error));
         scheduleNext(backoffDelay);
       }
     };
@@ -513,8 +577,11 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
   async updateMetadata(handler: (metadata: HappySessionMetadata) => HappySessionMetadata): Promise<void> {
     await this.metadataLock.inLock(async () => {
       await backoff(async () => {
+        if (this.closed) {
+          return;
+        }
         const updated = handler(this.metadata);
-        const answer = await this.socket.emitWithAck('update-metadata', {
+        const answer = await this.socket.timeout(ACK_TIMEOUT_MS).emitWithAck('update-metadata', {
           sid: this.sessionId,
           expectedVersion: this.metadataVersion,
           metadata: encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated)),
@@ -542,8 +609,11 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
   ): Promise<void> {
     await this.agentStateLock.inLock(async () => {
       await backoff(async () => {
+        if (this.closed) {
+          return;
+        }
         const updated = handler(this.agentState);
-        const answer = await this.socket.emitWithAck('update-state', {
+        const answer = await this.socket.timeout(ACK_TIMEOUT_MS).emitWithAck('update-state', {
           sid: this.sessionId,
           expectedVersion: this.agentStateVersion,
           agentState: updated ? encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, updated)) : null,
@@ -575,24 +645,24 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
   }
 
   async flush(): Promise<void> {
-    await Promise.race([
-      this.sendSync.invalidateAndAwait(),
-      delay(10_000),
-    ]);
+    await withTimer(10_000, wait => Promise.race([this.sendSync.invalidateAndAwait(), wait]));
 
     if (!this.socket.connected) {
       return;
     }
 
-    await new Promise<void>(resolve => {
-      this.socket.emit('ping', () => {
-        resolve();
-      });
-      setTimeout(resolve, 10_000);
-    });
+    await withTimer(10_000, wait => Promise.race([
+      new Promise<void>(resolve => {
+        this.socket.emit('ping', () => {
+          resolve();
+        });
+      }),
+      wait,
+    ]));
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.sendSync.stop();
     this.receiveSync.stop();
     this.socket.close();
@@ -618,7 +688,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
     });
 
     this.socket.on('connect_error', error => {
-      logger.debug('[HappySessionClient] socket connect_error', error);
+      logger.debug('[HappySessionClient] socket connect_error', describeError(error));
       this.rpcHandlerManager.onSocketDisconnect();
       this.setConnectionState(ConnectionState.Disconnected);
       this.emit('error', error);
@@ -674,7 +744,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
 
         this.emit('message', data.body);
       } catch (error) {
-        logger.debug('[HappySessionClient] failed to handle update', error);
+        logger.debug('[HappySessionClient] failed to handle update', describeError(error));
       }
     });
 
@@ -776,9 +846,15 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
   }
 
   private async flushOutbox(): Promise<void> {
+    // Send latest messages first so the user sees recent activity immediately,
+    // then backfill older messages in subsequent batches. A batch leaves the
+    // outbox only after the server accepted it: a failed POST is retried by the
+    // InvalidateSync backoff with the same entries and the same localIds, which
+    // the server uses to drop duplicates.
     while (this.pendingOutbox.length > 0) {
       const batchSize = Math.min(this.pendingOutbox.length, HappySessionClient.MAX_OUTBOX_BATCH_SIZE);
-      const batch = this.pendingOutbox.splice(-batchSize, batchSize);
+      const batchStart = this.pendingOutbox.length - batchSize;
+      const batch = this.pendingOutbox.slice(batchStart);
 
       await axios.post<V3PostSessionMessagesResponse>(
         `${this.serverUrl}/v3/sessions/${encodeURIComponent(this.sessionId)}/messages`,
@@ -793,6 +869,10 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
       // are our own; moving the cursor onto them steps over anything the phone wrote
       // in between, and that message is then never fetched. Our own messages come
       // back over the socket (or the next fetch) and move the cursor once seen.
+
+      // Entries are only ever appended while the POST is in flight, so the batch
+      // still sits at batchStart.
+      this.pendingOutbox.splice(batchStart, batch.length);
     }
   }
 

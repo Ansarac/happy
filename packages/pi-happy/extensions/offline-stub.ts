@@ -14,6 +14,8 @@ export interface HappySessionClientLike {
   on(eventName: 'connectionState', listener: (state: ConnectionState) => void): this;
   on(eventName: 'message', listener: (message: unknown) => void): this;
   on(eventName: 'error', listener: (error: unknown) => void): this;
+  /** Present on every EventEmitter-based client; optional so minimal fakes still fit. */
+  off?(eventName: 'connectionState', listener: (state: ConnectionState) => void): this;
   getMetadata(): HappySessionMetadata;
   getAgentState(): HappySessionAgentState | null;
   getConnectionState(): ConnectionState;
@@ -26,6 +28,12 @@ export interface HappySessionClientLike {
   updateLifecycleState(state: string): Promise<void>;
   flush(): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Offline stubs only: called at the very start of a shutdown, before the first
+   * await, so a recovery that completes while the shutdown is in progress knows
+   * it is too late to be adopted and archives its session instead.
+   */
+  markClosing?(): void;
 }
 
 export class OfflineHappySessionStub extends EventEmitter implements HappySessionClientLike {
@@ -128,9 +136,13 @@ export class OfflineHappySessionStub extends EventEmitter implements HappySessio
     await this.liveClient?.flush();
   }
 
-  async close(): Promise<void> {
+  markClosing(): void {
     this.closed = true;
     this.cancelReconnection?.();
+  }
+
+  async close(): Promise<void> {
+    this.markClosing();
     await this.liveClient?.close();
   }
 

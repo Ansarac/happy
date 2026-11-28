@@ -20,16 +20,45 @@ function buildToolDescription(toolName: string): string {
   return `Running ${toolName}`;
 }
 
+/** Longest tool output sent to the phone, in characters (head and tail are kept). */
+export const MAX_TOOL_RESULT_CHARS = 12_000;
+
+/**
+ * Longest single string inside tool-call arguments sent to the phone (the head is
+ * kept). A `write` call carries the whole file as one argument; the card only
+ * needs a preview, and the results are capped the same way.
+ */
+export const MAX_TOOL_ARG_STRING_CHARS = 4_000;
+
+const MAX_TOOL_ARG_DEPTH = 6;
+
+function capArgValue(value: unknown, depth: number): unknown {
+  if (typeof value === 'string') {
+    return value.length <= MAX_TOOL_ARG_STRING_CHARS
+      ? value
+      : `${value.slice(0, MAX_TOOL_ARG_STRING_CHARS)}… [${value.length - MAX_TOOL_ARG_STRING_CHARS} characters omitted]`;
+  }
+
+  if (depth >= MAX_TOOL_ARG_DEPTH || !value || typeof value !== 'object') {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(item => capArgValue(item, depth + 1));
+  }
+
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, capArgValue(item, depth + 1)]),
+  );
+}
+
 function normalizeToolArgs(args: unknown): Record<string, unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) {
     return {};
   }
 
-  return args as Record<string, unknown>;
+  return capArgValue(args, 0) as Record<string, unknown>;
 }
-
-/** Longest tool output sent to the phone, in characters (head and tail are kept). */
-export const MAX_TOOL_RESULT_CHARS = 12_000;
 
 function truncateMiddle(text: string, max: number): string {
   if (text.length <= max) {
@@ -166,11 +195,22 @@ export class PiSessionMapper {
     }
 
     const turnId = this.currentTurnId;
+
+    // A turn that ends with a tool still running (abort, error, shutdown) would
+    // leave its card spinning on the phone forever: close each one as failed.
+    const abandoned = [...this.toolCallToSessionCall.values()].map(call =>
+      createEnvelope('agent', {
+        t: 'tool-call-end',
+        call,
+        isError: true,
+      }, { turn: turnId, time: this.nextTime() }));
+
     this.currentTurnId = null;
     this.toolCallToSessionCall.clear();
 
     return [
       ...flushed,
+      ...abandoned,
       createEnvelope('agent', { t: 'turn-end', status }, { turn: turnId, time: this.nextTime() }),
     ];
   }
@@ -240,6 +280,7 @@ export class PiSessionMapper {
       return flushed;
     }
 
+    this.toolCallToSessionCall.delete(toolCallId);
     const result = serializeToolResult(output.result);
 
     return [

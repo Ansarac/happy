@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type { SessionEnvelope, SessionTurnEndStatus } from '@slopus/happy-wire';
+import type { SessionEnvelope, SessionTurnEndStatus, UserMessage } from '@slopus/happy-wire';
 
 import packageJson from '../package.json';
 import { loadConfig } from './config';
@@ -8,11 +8,12 @@ import type { PiHappyCredentials } from './credentials';
 import { loadCredentials } from './credentials';
 import { PiSessionMapper } from './event-mapper';
 import { HappySessionClient } from './happy-session-client';
-import { registerInboundMessageBridge } from './inbound-messages';
+import { bridgeInboundUserMessage, registerInboundMessageBridge } from './inbound-messages';
 import { collectMetadataPatch, syncModelSelection } from './metadata-sync';
 import type { HappySessionClientLike } from './offline-stub';
 import type { PiHappySettings } from './settings';
 import { loadSettings } from './settings';
+import { archiveAndCloseClient } from './session-shutdown';
 import {
   buildInitialAgentState,
   buildSessionMetadata,
@@ -40,7 +41,7 @@ import {
 } from './ui';
 import { handleStatusCommand } from './commands/status';
 import { handleDisconnectCommand, handleConnectCommand, type ConnectDependencies } from './commands/connect';
-import { logger } from '../vendor/logger';
+import { describeError, logger } from '../vendor/logger';
 
 // Re-export for backward-compat with existing tests
 export { STATUS_CONNECTED as PI_HAPPY_CONNECTED_STATUS } from './ui';
@@ -64,8 +65,15 @@ type BridgeRuntime = PiHappyRuntimeSession & {
   failureWarningShown: boolean;
   notifiedSessionIds: Set<string>;
   disabled: boolean;
-  /** Set by /happy-disconnect so a reload does not silently reconnect. */
+  /** Set by /happy-disconnect so a reload, /new, /resume or /fork does not silently reconnect. */
   userDisconnected: boolean;
+  /**
+   * Phone messages that arrived while no pi was live (between session_shutdown for
+   * new/resume/fork/reload and the next session_start). Delivered to whichever pi
+   * session starts next, even when the Happy session is replaced in between: the
+   * user typed it on their phone and expects pi to see it.
+   */
+  pendingInbound: UserMessage[];
   /**
    * Live pi API and context, refreshed on every event and cleared when pi is about
    * to invalidate them. pi re-runs the extension factory (new `pi`) and replaces
@@ -84,9 +92,24 @@ type BridgeRuntime = PiHappyRuntimeSession & {
  */
 const PROCESS_RUNTIME_KEY = Symbol.for('pi-happy.process-runtime');
 
+/**
+ * Assumption: one pi session per process at a time. A nested in-process pi
+ * session (an extension that spawns an SDK session in the same process) would
+ * load this module too and share this runtime; that is not supported.
+ */
 function acquireProcessRuntime(): BridgeRuntime {
   const holder = globalThis as unknown as Record<symbol, BridgeRuntime | undefined>;
-  return (holder[PROCESS_RUNTIME_KEY] ??= createRuntime());
+  const runtime = (holder[PROCESS_RUNTIME_KEY] ??= createRuntime());
+
+  // After /reload the runtime may have been created by an older version of this
+  // module that lacks newer fields. Fill in what is missing instead of trusting the shape.
+  const defaults = createRuntime() as unknown as Record<string, unknown>;
+  const target = runtime as unknown as Record<string, unknown>;
+  for (const key of Object.keys(defaults)) {
+    target[key] ??= defaults[key];
+  }
+
+  return runtime;
 }
 
 function createRuntime(): BridgeRuntime {
@@ -105,6 +128,7 @@ function createRuntime(): BridgeRuntime {
     notifiedSessionIds: new Set<string>(),
     disabled: false,
     userDisconnected: false,
+    pendingInbound: [],
     pi: null,
     lastCtx: null,
   };
@@ -112,6 +136,9 @@ function createRuntime(): BridgeRuntime {
 
 function createLiveRefs(runtime: BridgeRuntime): PiHappyLiveRefs {
   return {
+    isLive() {
+      return !!runtime.pi && !!runtime.lastCtx;
+    },
     getPi() {
       if (!runtime.pi) {
         throw new Error('pi-happy: no live pi API (session is being replaced)');
@@ -142,7 +169,7 @@ function recordFailure(
   error: unknown,
 ): void {
   runtime.consecutiveFailures += 1;
-  logger.error(`failed handling ${eventName}`, error);
+  logger.error(`failed handling ${eventName}`, describeError(error));
   if (runtime.consecutiveFailures >= 10) {
     notifyFailureOnce(runtime);
   }
@@ -195,6 +222,10 @@ function hasStringDelta(
   return event.type === type && typeof event.delta === 'string';
 }
 
+function isFailedTurn(event: PiHappyTurnEndEvent): boolean {
+  return isAssistantMessage(event.message) && event.message.stopReason === 'error';
+}
+
 function isCancelledTurn(event: PiHappyTurnEndEvent, ctx: Pick<PiHappyExtensionContext, 'isIdle'>): boolean {
   if (isAssistantMessage(event.message) && event.message.stopReason === 'aborted') {
     return true;
@@ -211,6 +242,10 @@ export function inferTurnEndStatus(
   event: PiHappyTurnEndEvent,
   ctx: Pick<PiHappyExtensionContext, 'isIdle'>,
 ): SessionTurnEndStatus {
+  if (isFailedTurn(event)) {
+    return 'failed';
+  }
+
   return isCancelledTurn(event, ctx) ? 'cancelled' : 'completed';
 }
 
@@ -231,18 +266,46 @@ async function maybeNotifyDaemon(runtime: BridgeRuntime, daemonStateFile: string
       runtime.notifiedSessionIds.add(sessionId);
     }
   } catch (error) {
-    logger.warn('failed to notify Happy daemon about session start', error);
+    logger.warn('failed to notify Happy daemon about session start', describeError(error));
+  }
+}
+
+const MAX_PENDING_INBOUND = 50;
+
+function deferInboundMessage(runtime: BridgeRuntime, message: UserMessage): void {
+  runtime.pendingInbound.push(message);
+  if (runtime.pendingInbound.length > MAX_PENDING_INBOUND) {
+    runtime.pendingInbound.shift();
+  }
+}
+
+/** Deliver phone messages that arrived while no pi was live. */
+function drainPendingInbound(runtime: BridgeRuntime, pi: PiExtensionApiLike, ctx: PiHappyExtensionContext): void {
+  if (runtime.pendingInbound.length === 0) {
+    return;
+  }
+
+  for (const message of runtime.pendingInbound.splice(0)) {
+    try {
+      bridgeInboundUserMessage(message, pi, ctx);
+      clearFailures(runtime);
+      runtime.uiManager?.recordReceived();
+    } catch (error) {
+      recordFailure(runtime, 'client.userMessage', error);
+    }
   }
 }
 
 async function shutdownActiveSession(runtime: BridgeRuntime, ctx?: PiHappyExtensionContext): Promise<void> {
-  stopKeepAliveLoop(runtime);
-
+  // Everything up to the first await is synchronous on purpose: from here on the
+  // session is closing (archiveAndCloseClient marks the stub closing before it
+  // awaits). An offline stub that recovers meanwhile must not be adopted.
   const client = runtime.client;
   const mapper = runtime.mapper;
   runtime.client = null;
   runtime.mapper = null;
   runtime.thinking = false;
+  stopKeepAliveLoop(runtime);
 
   if (!client) {
     runtime.uiManager?.detach();
@@ -254,35 +317,15 @@ async function shutdownActiveSession(runtime: BridgeRuntime, ctx?: PiHappyExtens
 
   if (mapper) {
     try {
-      sendEnvelopes({ ...runtime, client }, mapper.flush());
+      // An open turn is closed as cancelled (and its running tool cards as failed)
+      // so the phone does not show it as running forever.
+      sendEnvelopes({ ...runtime, client }, mapper.endTurn('cancelled'));
     } catch (error) {
-      logger.error('failed to flush pending mapper output during shutdown', error);
+      logger.error('failed to flush pending mapper output during shutdown', describeError(error));
     }
   }
 
-  try {
-    await client.updateLifecycleState('archived');
-  } catch (error) {
-    logger.error('failed to archive Happy session metadata', error);
-  }
-
-  try {
-    client.sendSessionDeath();
-  } catch (error) {
-    logger.error('failed to send Happy session death event', error);
-  }
-
-  try {
-    await client.flush();
-  } catch (error) {
-    logger.error('failed to flush Happy session client', error);
-  }
-
-  try {
-    await client.close();
-  } catch (error) {
-    logger.error('failed to close Happy session client', error);
-  }
+  await archiveAndCloseClient(client);
 
   runtime.uiManager?.detach();
   if (ctx) {
@@ -321,6 +364,10 @@ async function connectNewSession(
   const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch);
   const mapper = new PiSessionMapper();
 
+  // The offline stub this call returns; onSessionSwap compares against it so a
+  // recovery that lands after the session was replaced or closed is not adopted.
+  const created: { stub: HappySessionClientLike | null } = { stub: null };
+
   const client = await HappySessionClient.createWithOfflineFallback(
     credentials,
     {
@@ -329,6 +376,10 @@ async function connectNewSession(
       onAbort: () => live.getCtx().abort(),
       onShutdown: () => live.getCtx().shutdown(),
       onSessionSwap: async recovered => {
+        if (!created.stub || runtime.client !== created.stub) {
+          return;
+        }
+
         runtime.client = recovered;
         runtime.uiManager?.updateSessionId(recovered.sessionId);
         runtime.uiManager?.notifyReconnected();
@@ -340,6 +391,7 @@ async function connectNewSession(
     buildInitialAgentState(),
   );
 
+  created.stub = client;
   runtime.client = client;
   runtime.mapper = mapper;
   runtime.thinking = false;
@@ -351,7 +403,7 @@ async function connectNewSession(
   uiManager.attach(client);
 
   client.on('error', error => {
-    logger.error('Happy session client error', error);
+    logger.error('Happy session client error', describeError(error));
   });
 
   registerInboundMessageBridge(client, live, {
@@ -362,6 +414,7 @@ async function connectNewSession(
     onError: error => {
       recordFailure(runtime, 'client.userMessage', error);
     },
+    onDeferred: message => deferInboundMessage(runtime, message),
   });
 
   startKeepAliveLoop(runtime, () => {
@@ -391,6 +444,15 @@ async function keepSessionAcrossReload(
   await client.updateMetadata(metadata => ({ ...metadata, ...patch }));
 }
 
+function bindUiManager(runtime: BridgeRuntime, ctx: PiHappyExtensionContext): ConnectionUIManager {
+  if (!runtime.uiManager) {
+    runtime.uiManager = new ConnectionUIManager(ctx.hasUI, ctx.ui);
+  } else {
+    runtime.uiManager.rebind(ctx.hasUI, ctx.ui);
+  }
+  return runtime.uiManager;
+}
+
 async function handleSessionStart(
   pi: PiExtensionApiLike,
   runtime: BridgeRuntime,
@@ -399,33 +461,31 @@ async function handleSessionStart(
 ): Promise<void> {
   // A missing reason (an older pi) is a fresh start.
   const reason = event.reason ?? 'startup';
-  logger.info(`pi-happy session_start (${reason})`);
 
   runtime.pi = pi;
   runtime.lastCtx = ctx;
 
-  if (reason === 'reload') {
-    if (runtime.client) {
+  try {
+    if (runtime.userDisconnected) {
+      // /happy-disconnect holds across reload, /new, /resume and /fork. The new UI
+      // still needs to be bound and show the state.
+      bindUiManager(runtime, ctx).setStatusDirect(STATUS_DISCONNECTED);
+      return;
+    }
+
+    if (reason === 'reload' && runtime.client) {
       await keepSessionAcrossReload(pi, runtime, ctx);
       return;
     }
 
-    if (runtime.userDisconnected) {
-      return;
-    }
+    // startup, new, resume, fork (and a reload that had no session to keep):
+    // archive whatever Happy session is still open, then create a new one.
+    await shutdownActiveSession(runtime);
+    bindUiManager(runtime, ctx);
+    await connectNewSession(pi, runtime, ctx);
+  } finally {
+    drainPendingInbound(runtime, pi, ctx);
   }
-
-  // startup, new, resume, fork (and a reload that had no session to keep):
-  // archive whatever Happy session is still open, then create a new one.
-  await shutdownActiveSession(runtime);
-
-  if (!runtime.uiManager) {
-    runtime.uiManager = new ConnectionUIManager(ctx.hasUI, ctx.ui);
-  } else {
-    runtime.uiManager.rebind(ctx.hasUI, ctx.ui);
-  }
-
-  await connectNewSession(pi, runtime, ctx);
 }
 
 export default function piHappyExtension(pi: PiExtensionApiLike): void {
@@ -452,6 +512,8 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
     return {
       live,
       uiManager: runtime.uiManager!,
+      shutdownActiveSession: () => shutdownActiveSession(runtime, ctx),
+      deferInboundMessage: message => deferInboundMessage(runtime, message),
       getClient: () => runtime.client,
       setClient: (c) => { runtime.client = c; },
       getConfig: () => runtime.config,
@@ -463,7 +525,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       setAuthenticated: (v) => { runtime.authenticated = v; },
       onClientReady: (client) => {
         client.on('error', error => {
-          logger.error('Happy session client error', error);
+          logger.error('Happy session client error', describeError(error));
         });
 
         startKeepAliveLoop(runtime, () => {
@@ -494,8 +556,6 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       }
 
       await handleDisconnectCommand(buildConnectDeps(ctx), ctx);
-      stopKeepAliveLoop(runtime);
-      runtime.mapper = null;
       runtime.userDisconnected = true;
     },
   });
@@ -516,7 +576,11 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
 
       runtime.userDisconnected = false;
       await handleConnectCommand(buildConnectDeps(ctx), ctx);
-      runtime.mapper = new PiSessionMapper();
+      // Only a live client needs a mapper, and an existing mapper may be in the
+      // middle of a turn: replacing it would drop that turn and its open tool calls.
+      if (runtime.client && !runtime.mapper) {
+        runtime.mapper = new PiSessionMapper();
+      }
     },
   });
 

@@ -48,6 +48,7 @@ vi.mock('axios', () => ({
 }));
 
 import piHappyExtension, {
+  inferTurnEndStatus,
   PI_HAPPY_CONNECTED_STATUS,
   PI_HAPPY_DISCONNECTED_STATUS,
   PI_HAPPY_NOT_LOGGED_IN_STATUS,
@@ -77,6 +78,7 @@ class FakeSessionClient extends EventEmitter implements HappySessionClientLike {
     void mode;
   });
   readonly sendSessionDeath = vi.fn();
+  readonly markClosing = vi.fn();
   readonly flush = vi.fn(async () => undefined);
   readonly close = vi.fn(async () => undefined);
   readonly updateLifecycleState = vi.fn(async (state: string) => {
@@ -216,6 +218,8 @@ describe('pi-happy event wiring', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    // clearAllMocks keeps queued once-values; a test that queues more clients than it uses must not leak them.
+    mockCreateWithOfflineFallback.mockReset();
     mockLoadCredentials.mockResolvedValue(createCredentials());
     mockLoadSettings.mockResolvedValue({ machineId: 'machine-123' });
     mockAxiosPost.mockResolvedValue({ data: { status: 'ok' } });
@@ -821,6 +825,420 @@ describe('pi-happy event wiring', () => {
       expect(new Set(agentEnvelopes.map(e => e.turn)).size).toBe(1);
       expect(agentEnvelopes[0].ev.t).toBe('turn-start');
       expect(agentEnvelopes.at(-1)!.ev.t).toBe('turn-end');
+    });
+  });
+
+  describe('review fixes', () => {
+    function configure(): void {
+      const tempDir = mkdtempSync(join(tmpdir(), 'pi-happy-review-'));
+      tempDirs.push(tempDir);
+      const daemonStateFile = join(tempDir, 'daemon.state.json');
+      writeFileSync(daemonStateFile, JSON.stringify({ httpPort: 7654 }));
+      mockLoadConfig.mockReturnValue({
+        serverUrl: 'https://server.test',
+        happyHomeDir: tempDir,
+        privateKeyFile: join(tempDir, 'access.key'),
+        settingsFile: join(tempDir, 'settings.json'),
+        daemonStateFile,
+      });
+    }
+
+    function queueClients(
+      count: number,
+      state: ConnectionState = ConnectionState.Connected,
+    ): FakeSessionClient[] {
+      const clients = Array.from({ length: count }, (_, index) =>
+        new FakeSessionClient(`session-${index + 1}`, state, { flavor: 'pi' }));
+      for (const client of clients) {
+        mockCreateWithOfflineFallback.mockResolvedValueOnce(client);
+      }
+      return clients;
+    }
+
+    function withCommands(stub: ReturnType<typeof createPiApiStub>) {
+      const commands = new Map<string, { handler: (args: string, ctx: PiHappyExtensionContext) => Promise<void> }>();
+      stub.pi.registerCommand = ((name: string, opts: never) => { commands.set(name, opts); }) as never;
+      return commands;
+    }
+
+    function expectArchived(client: FakeSessionClient): void {
+      expect(client.updateLifecycleState).toHaveBeenCalledWith('archived');
+      expect(client.sendSessionDeath).toHaveBeenCalledTimes(1);
+      expect(client.close).toHaveBeenCalledTimes(1);
+    }
+
+    function notifications(ctx: PiHappyExtensionContext): string[] {
+      return (ctx.ui.notify as ReturnType<typeof vi.fn>).mock.calls.map(call => String(call[0]));
+    }
+
+    describe('logging (finding 2)', () => {
+      const consoleMethods = ['debug', 'info', 'warn', 'error', 'log'] as const;
+      let output: string[];
+
+      beforeEach(() => {
+        output = [];
+        for (const method of consoleMethods) {
+          vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+            output.push(args.map(arg => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '));
+          });
+        }
+      });
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+        delete process.env.PI_HAPPY_DEBUG;
+      });
+
+      function axiosLikeError(): Error {
+        return Object.assign(new Error('Request failed with status code 401'), {
+          isAxiosError: true,
+          config: { headers: { Authorization: 'Bearer SECRET-TOKEN-123' } },
+          response: { status: 401, config: { headers: { Authorization: 'Bearer SECRET-TOKEN-123' } } },
+        });
+      }
+
+      it('session_start writes nothing to the console and a client error never reaches it', async () => {
+        configure();
+        const [client] = queueClients(1);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+        client!.emit('error', axiosLikeError());
+
+        expect(output).toEqual([]);
+      });
+
+      it('with PI_HAPPY_DEBUG on, a token-bearing error is logged as message and status only', async () => {
+        process.env.PI_HAPPY_DEBUG = '1';
+        configure();
+        const [client] = queueClients(1);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+        client!.emit('error', axiosLikeError());
+
+        const text = output.join('\n');
+        expect(text).toContain('Request failed with status code 401 (status 401)');
+        expect(text).not.toContain('SECRET-TOKEN-123');
+        expect(text).not.toContain('pi-happy session_start');
+      });
+
+      it('a failing event handler is not printed by default', async () => {
+        configure();
+        const [client] = queueClients(1);
+        client!.sendSessionProtocolMessage.mockImplementation(() => { throw axiosLikeError(); });
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+        await handlers.turn_start?.({}, ctx);
+
+        expect(output).toEqual([]);
+      });
+    });
+
+    describe('inbound message in the gap between shutdown and start (finding 3)', () => {
+      it.each(['reload', 'new'] as const)('%s: is queued and delivered to the next live pi', async reason => {
+        configure();
+        const [first] = queueClients(reason === 'new' ? 2 : 1);
+        const old = createPiApiStub();
+        const oldCtx = createContext();
+
+        piHappyExtension(old.pi);
+        await old.handlers.session_start?.({ reason: 'startup' }, oldCtx);
+        await old.handlers.session_shutdown?.({ reason }, oldCtx);
+
+        first!.deliverUserMessage('typed during the switch');
+        expect(old.sendUserMessage).not.toHaveBeenCalled();
+
+        const fresh = createPiApiStub();
+        const newCtx = createContext();
+        piHappyExtension(fresh.pi);
+        await fresh.handlers.session_start?.({ reason }, newCtx);
+
+        // Even when the Happy session was replaced (/new): the user typed it, pi gets it once.
+        expect(fresh.sendUserMessage).toHaveBeenCalledTimes(1);
+        expect(fresh.sendUserMessage).toHaveBeenCalledWith('typed during the switch');
+        expect(old.sendUserMessage).not.toHaveBeenCalled();
+      });
+
+      it('uses a runtime created by an older module version that lacks the queue', async () => {
+        configure();
+        (globalThis as Record<symbol, unknown>)[Symbol.for('pi-happy.process-runtime')] = {
+          client: null, mapper: null, uiManager: null, config: null, settings: null, credentials: null,
+          authenticated: false, keepAliveTimer: null, thinking: false, consecutiveFailures: 0,
+          failureWarningShown: false, notifiedSessionIds: new Set<string>(), disabled: false,
+          pi: null, lastCtx: null,
+        };
+        const [first] = queueClients(1);
+        const old = createPiApiStub();
+        const oldCtx = createContext();
+
+        piHappyExtension(old.pi);
+        await old.handlers.session_start?.({ reason: 'startup' }, oldCtx);
+        await old.handlers.session_shutdown?.({ reason: 'reload' }, oldCtx);
+        expect(() => first!.deliverUserMessage('gap')).not.toThrow();
+
+        const fresh = createPiApiStub();
+        piHappyExtension(fresh.pi);
+        await fresh.handlers.session_start?.({ reason: 'reload' }, createContext());
+        expect(fresh.sendUserMessage).toHaveBeenCalledWith('gap');
+      });
+    });
+
+    describe('offline stub recovery racing a session switch (finding 4)', () => {
+      it('marks the stub closing before it archives, and a swap after quit is not adopted', async () => {
+        configure();
+        const [offline] = queueClients(1, ConnectionState.Offline);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+        const onSessionSwap = mockCreateWithOfflineFallback.mock.calls[0]![1].onSessionSwap;
+        mockAxiosPost.mockClear();
+        (ctx.ui.notify as ReturnType<typeof vi.fn>).mockClear();
+
+        const closing = handlers.session_shutdown?.({ reason: 'quit' }, ctx);
+        // Synchronously, before pi's handler first yields: a recovery cannot slip in before it.
+        expect(offline!.markClosing).toHaveBeenCalledTimes(1);
+        await closing;
+        expect(offline!.markClosing.mock.invocationCallOrder[0]!)
+          .toBeLessThan(offline!.updateLifecycleState.mock.invocationCallOrder[0]!);
+
+        const recovered = new FakeSessionClient('session-recovered', ConnectionState.Connected, { flavor: 'pi' });
+        await onSessionSwap(recovered);
+
+        expect(mockAxiosPost).not.toHaveBeenCalled();
+        expect(notifications(ctx)).not.toContain('📱 Happy: Reconnected!');
+        await handlers.turn_start?.({}, ctx);
+        expect(recovered.sentEnvelopes).toHaveLength(0);
+      });
+
+      it('a swap for a stub that /new already replaced is ignored', async () => {
+        configure();
+        const [offline] = queueClients(1, ConnectionState.Offline);
+        const [second] = queueClients(1);
+        void offline;
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+        const onSessionSwap = mockCreateWithOfflineFallback.mock.calls[0]![1].onSessionSwap;
+        await handlers.session_shutdown?.({ reason: 'new' }, ctx);
+        await handlers.session_start?.({ reason: 'new' }, ctx);
+
+        const recovered = new FakeSessionClient('session-recovered', ConnectionState.Connected, { flavor: 'pi' });
+        await onSessionSwap(recovered);
+
+        await handlers.turn_start?.({}, ctx);
+        expect(second!.sentEnvelopes).toHaveLength(1);
+        expect(recovered.sentEnvelopes).toHaveLength(0);
+        expect(mockAxiosPost).not.toHaveBeenCalledWith(
+          expect.any(String), expect.objectContaining({ sessionId: 'session-recovered' }), expect.anything(),
+        );
+      });
+    });
+
+    describe('shutdown cannot hang offline (finding 5)', () => {
+      it('quit resolves within the bound when archive and flush never answer', async () => {
+        configure();
+        const [first] = queueClients(1);
+        first!.updateLifecycleState.mockImplementation(() => new Promise<undefined>(() => undefined));
+        first!.flush.mockImplementation(() => new Promise<undefined>(() => undefined));
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        let done = false;
+        const shutdown = handlers.session_shutdown?.({ reason: 'quit' }, ctx);
+        void Promise.resolve(shutdown).then(() => { done = true; });
+
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(done).toBe(false);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(done).toBe(true);
+        expect(first!.sendSessionDeath).toHaveBeenCalledTimes(1);
+        expect(first!.close).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+    });
+
+    describe('turn status and open turns on shutdown (finding 6)', () => {
+      const idle = { isIdle: () => true };
+
+      it('stopReason error is failed, aborted is cancelled, stop is completed', () => {
+        const turn = (stopReason: string, content: unknown[] = [{ type: 'text', text: 'x' }]) =>
+          ({ message: { role: 'assistant', stopReason, content }, toolResults: [] });
+
+        expect(inferTurnEndStatus(turn('error'), idle)).toBe('failed');
+        expect(inferTurnEndStatus(turn('error', []), idle)).toBe('failed');
+        expect(inferTurnEndStatus(turn('aborted'), idle)).toBe('cancelled');
+        expect(inferTurnEndStatus(turn('stop'), idle)).toBe('completed');
+      });
+
+      it('turn_end with an errored assistant message sends turn-end failed', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        await handlers.turn_start?.({}, ctx);
+        await handlers.turn_end?.({ message: { role: 'assistant', stopReason: 'error', content: [] }, toolResults: [] }, ctx);
+
+        expect(first!.sentEnvelopes.at(-1)).toMatchObject({ ev: { t: 'turn-end', status: 'failed' } });
+      });
+
+      it('quit closes an open turn as cancelled and fails its running tool call, before archiving', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const { pi, handlers } = createPiApiStub();
+        const ctx = createContext();
+        piHappyExtension(pi);
+        await handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        await handlers.turn_start?.({}, ctx);
+        await handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'working' } }, ctx);
+        await handlers.tool_execution_start?.({ toolCallId: 't1', toolName: 'bash', args: {} }, ctx);
+        await handlers.session_shutdown?.({ reason: 'quit' }, ctx);
+
+        expect(first!.sentEnvelopes.map(e => e.ev.t)).toEqual([
+          'turn-start', 'text', 'tool-call-start', 'tool-call-end', 'turn-end',
+        ]);
+        expect(first!.sentEnvelopes[3]).toMatchObject({ ev: { t: 'tool-call-end', isError: true } });
+        expect(first!.sentEnvelopes[4]).toMatchObject({ ev: { t: 'turn-end', status: 'cancelled' } });
+        expect(first!.sendSessionProtocolMessage.mock.invocationCallOrder.at(-1)!)
+          .toBeLessThan(first!.updateLifecycleState.mock.invocationCallOrder[0]!);
+      });
+    });
+
+    describe('/happy-connect and /happy-disconnect (findings 8, 9 and nits)', () => {
+      it('does not replace the mapper while a turn is open', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const stub = createPiApiStub();
+        const commands = withCommands(stub);
+        const ctx = createContext();
+        piHappyExtension(stub.pi);
+        await stub.handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        await stub.handlers.turn_start?.({}, ctx);
+        await commands.get('happy-connect')!.handler('', ctx);
+        await stub.handlers.message_update?.({ assistantMessageEvent: { type: 'text_delta', delta: 'x' } }, ctx);
+        await stub.handlers.turn_end?.({
+          message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'x' }] },
+          toolResults: [],
+        }, ctx);
+
+        expect(first!.sentEnvelopes.map(e => e.ev.t)).toEqual(['turn-start', 'text', 'turn-end']);
+        expect(new Set(first!.sentEnvelopes.map(e => e.turn)).size).toBe(1);
+        expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+      });
+
+      it('creates no mapper when connecting fails (not logged in)', async () => {
+        configure();
+        mockLoadCredentials.mockResolvedValue(null);
+        const stub = createPiApiStub();
+        const commands = withCommands(stub);
+        const ctx = createContext();
+        piHappyExtension(stub.pi);
+        await stub.handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        await commands.get('happy-connect')!.handler('', ctx);
+        mockLoadCredentials.mockResolvedValue(createCredentials());
+        const [late] = queueClients(1);
+        await stub.handlers.turn_start?.({}, ctx);
+
+        expect(late!.sentEnvelopes).toHaveLength(0);
+        expect(mockCreateWithOfflineFallback).not.toHaveBeenCalled();
+      });
+
+      it('archives and closes an Offline client before it creates the next session', async () => {
+        configure();
+        const [offline] = queueClients(1, ConnectionState.Offline);
+        const [second] = queueClients(1);
+        const stub = createPiApiStub();
+        const commands = withCommands(stub);
+        const ctx = createContext();
+        piHappyExtension(stub.pi);
+        await stub.handlers.session_start?.({ reason: 'startup' }, ctx);
+
+        await commands.get('happy-connect')!.handler('', ctx);
+
+        expectArchived(offline!);
+        expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
+        expect(offline!.close.mock.invocationCallOrder[0]!)
+          .toBeLessThan(mockCreateWithOfflineFallback.mock.invocationCallOrder[1]!);
+
+        // Phone messages reach pi once: the old client no longer routes them.
+        second!.deliverUserMessage('after reconnect');
+        offline!.deliverUserMessage('from the closed one');
+        expect(stub.sendUserMessage).toHaveBeenCalledTimes(2);
+
+        await stub.handlers.turn_start?.({}, ctx);
+        expect(second!.sentEnvelopes).toHaveLength(1);
+        expect(offline!.sentEnvelopes).toHaveLength(0);
+      });
+
+      it('after /happy-disconnect, reload rebinds the new UI and stays disconnected', async () => {
+        configure();
+        const [first] = queueClients(1);
+        const stub = createPiApiStub();
+        const commands = withCommands(stub);
+        const ctx = createContext();
+        piHappyExtension(stub.pi);
+        await stub.handlers.session_start?.({ reason: 'startup' }, ctx);
+        await commands.get('happy-disconnect')!.handler('', ctx);
+        expectArchived(first!);
+
+        await stub.handlers.session_shutdown?.({ reason: 'reload' }, ctx);
+        const fresh = createPiApiStub();
+        const newCtx = createContext();
+        piHappyExtension(fresh.pi);
+        await fresh.handlers.session_start?.({ reason: 'reload' }, newCtx);
+
+        expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+        expect(newCtx.ui.setStatus).toHaveBeenLastCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_DISCONNECTED_STATUS);
+
+        // Later UI updates land on the new UI, not the old one.
+        (ctx.ui.setStatus as ReturnType<typeof vi.fn>).mockClear();
+        await fresh.handlers.session_start?.({ reason: 'reload' }, newCtx);
+        expect(ctx.ui.setStatus).not.toHaveBeenCalled();
+      });
+
+      it.each(['new', 'resume', 'fork'] as const)('after /happy-disconnect, %s does not reconnect', async reason => {
+        configure();
+        const [first] = queueClients(1);
+        queueClients(1);
+        const stub = createPiApiStub();
+        const commands = withCommands(stub);
+        const ctx = createContext();
+        piHappyExtension(stub.pi);
+        await stub.handlers.session_start?.({ reason: 'startup' }, ctx);
+        await commands.get('happy-disconnect')!.handler('', ctx);
+        expectArchived(first!);
+
+        await stub.handlers.session_shutdown?.({ reason }, ctx);
+        const newCtx = createContext();
+        await stub.handlers.session_start?.({ reason }, newCtx);
+
+        expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(1);
+        expect(newCtx.ui.setStatus).toHaveBeenLastCalledWith(PI_HAPPY_STATUS_KEY, PI_HAPPY_DISCONNECTED_STATUS);
+
+        // /happy-connect lifts the hold.
+        await commands.get('happy-connect')!.handler('', newCtx);
+        expect(mockCreateWithOfflineFallback).toHaveBeenCalledTimes(2);
+      });
     });
   });
 

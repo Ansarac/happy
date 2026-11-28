@@ -15,6 +15,12 @@ export function extractInboundUserText(message: UserMessage): string | null {
 export type InboundMessageBridgeOptions = {
   onSuccess?: () => void;
   onError?: (error: unknown) => void;
+  /**
+   * A message arrived while there is no live pi (between a session_shutdown for
+   * new/resume/fork/reload and the next session_start). The owner queues it and
+   * delivers it once a pi is live again; without this hook it is reported as an error.
+   */
+  onDeferred?: (message: UserMessage) => void;
 };
 
 export function bridgeInboundUserMessage(
@@ -50,6 +56,11 @@ export function registerInboundMessageBridge(
   options: InboundMessageBridgeOptions = {},
 ): void {
   client.onUserMessage(message => {
+    if (options.onDeferred && !live.isLive()) {
+      options.onDeferred(message);
+      return;
+    }
+
     try {
       bridgeInboundUserMessage(message, live.getPi(), live.getCtx());
       options.onSuccess?.();

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 
-import { MAX_TOOL_RESULT_CHARS, PiSessionMapper, serializeToolResult } from '../event-mapper';
+import { MAX_TOOL_ARG_STRING_CHARS, MAX_TOOL_RESULT_CHARS, PiSessionMapper, serializeToolResult } from '../event-mapper';
 
 describe('PiSessionMapper', () => {
   afterEach(() => {
@@ -294,6 +294,57 @@ describe('PiSessionMapper', () => {
 
     it('ignores empty prompts', () => {
       expect(new PiSessionMapper().mapUserMessage('')).toEqual([]);
+    });
+  });
+  describe('open tool calls (finding 7)', () => {
+    it('forgets a tool call once it has ended, so a repeated end sends nothing', () => {
+      const mapper = new PiSessionMapper();
+      mapper.startTurn();
+      mapper.mapToolStart('t1', 'bash', {});
+
+      expect(mapper.mapToolEnd('t1', { result: 'ok' })).toHaveLength(1);
+      expect(mapper.mapToolEnd('t1', { result: 'ok' })).toEqual([]);
+      // Ended calls are not "still open" at turn end either.
+      expect(mapper.endTurn('completed').map(e => e.ev.t)).toEqual(['turn-end']);
+    });
+
+    it('closes still-open tool calls as failed before the turn-end envelope', () => {
+      const mapper = new PiSessionMapper();
+      const [turnStart] = mapper.startTurn();
+      const [startA] = mapper.mapToolStart('a', 'bash', {}).slice(-1);
+      const [startB] = mapper.mapToolStart('b', 'read', {}).slice(-1);
+      mapper.mapToolEnd('b', { result: 'done' });
+
+      const envelopes = mapper.endTurn('cancelled');
+
+      expect(envelopes.map(e => e.ev.t)).toEqual(['tool-call-end', 'turn-end']);
+      expect(envelopes[0]).toMatchObject({
+        turn: turnStart.turn,
+        ev: { t: 'tool-call-end', call: (startA!.ev as { call: string }).call, isError: true },
+      });
+      expect((startB!.ev as { call: string }).call).not.toBe((startA!.ev as { call: string }).call);
+      expect(envelopes[1]).toMatchObject({ ev: { t: 'turn-end', status: 'cancelled' } });
+    });
+  });
+
+  describe('tool call arguments are capped (nit)', () => {
+    it('truncates long string values, keeps a marker, leaves short values alone', () => {
+      const mapper = new PiSessionMapper();
+      const big = 'x'.repeat(MAX_TOOL_ARG_STRING_CHARS + 500);
+      const envelopes = mapper.mapToolStart('t1', 'write', {
+        path: 'a.txt',
+        content: big,
+        nested: { edits: [{ newText: big }] },
+        count: 3,
+      });
+
+      const args = (envelopes.find(e => e.ev.t === 'tool-call-start')!.ev as { args: any }).args;
+      expect(args.path).toBe('a.txt');
+      expect(args.count).toBe(3);
+      expect(args.content.length).toBeLessThan(big.length);
+      expect(args.content.startsWith('x'.repeat(MAX_TOOL_ARG_STRING_CHARS))).toBe(true);
+      expect(args.content).toContain('[500 characters omitted]');
+      expect(args.nested.edits[0].newText).toContain('[500 characters omitted]');
     });
   });
 });

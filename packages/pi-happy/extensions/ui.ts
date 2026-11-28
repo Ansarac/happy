@@ -168,6 +168,7 @@ export class ConnectionUIManager {
   private currentConnectionState = ConnectionState.Disconnected;
   private previousConnectionState = ConnectionState.Disconnected;
   private sessionId: string | null = null;
+  private detachClientListener: (() => void) | null = null;
 
   constructor(hasUI: boolean, ui: PiHappyUiLike) {
     this.hasUI = hasUI;
@@ -192,6 +193,7 @@ export class ConnectionUIManager {
    * Bind to a session client and begin tracking its connection state.
    */
   attach(client: HappySessionClientLike): void {
+    this.removeClientListener();
     this.sessionId = client.sessionId;
     this.currentConnectionState = client.getConnectionState();
 
@@ -199,9 +201,13 @@ export class ConnectionUIManager {
       this.stats.connectedSince = Date.now();
     }
 
-    client.on('connectionState', (state: ConnectionState) => {
+    const listener = (state: ConnectionState): void => {
       this.handleConnectionStateChange(state);
-    });
+    };
+    client.on('connectionState', listener);
+    this.detachClientListener = () => {
+      client.off?.('connectionState', listener);
+    };
 
     this.refreshStatus();
     this.startWidgetLoop();
@@ -211,6 +217,7 @@ export class ConnectionUIManager {
    * Detach from the current session and clear all UI.
    */
   detach(): void {
+    this.removeClientListener();
     this.stopWidgetLoop();
     this.sessionId = null;
     this.currentConnectionState = ConnectionState.Disconnected;
@@ -341,6 +348,11 @@ export class ConnectionUIManager {
 
     this.widgetUpdateTimer.unref?.();
     this.refreshWidget();
+  }
+
+  private removeClientListener(): void {
+    this.detachClientListener?.();
+    this.detachClientListener = null;
   }
 
   private stopWidgetLoop(): void {

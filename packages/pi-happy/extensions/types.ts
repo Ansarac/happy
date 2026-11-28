@@ -159,6 +159,8 @@ export interface PiHappyCommandOptions {
  * instead of capturing them.
  */
 export interface PiHappyLiveRefs {
+  /** False between a session_shutdown and the next session_start (no live pi or ctx). */
+  isLive(): boolean;
   getPi(): PiExtensionApiLike;
   getCtx(): PiHappyExtensionContext;
 }

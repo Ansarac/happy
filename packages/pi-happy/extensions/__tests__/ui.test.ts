@@ -228,6 +228,26 @@ describe('ConnectionUIManager', () => {
       expect(ui.setWidget).toHaveBeenCalledWith(PI_HAPPY_WIDGET_KEY, undefined);
     });
 
+    it('removes its connectionState listener on detach and when re-attached to another client', () => {
+      const first = new FakeClient('session-1');
+      const second = new FakeClient('session-2');
+
+      manager.attach(first as unknown as HappySessionClientLike);
+      expect(first.listenerCount('connectionState')).toBe(1);
+      manager.detach();
+      expect(first.listenerCount('connectionState')).toBe(0);
+
+      // A late event from the detached client must not repaint the UI.
+      ui.setStatus.mockClear();
+      first.setConnectionState(ConnectionState.Offline);
+      expect(ui.setStatus).not.toHaveBeenCalled();
+
+      manager.attach(first as unknown as HappySessionClientLike);
+      manager.attach(second as unknown as HappySessionClientLike);
+      expect(first.listenerCount('connectionState')).toBe(0);
+      expect(second.listenerCount('connectionState')).toBe(1);
+    });
+
     it('stops the widget refresh loop on detach', () => {
       const client = new FakeClient('session-abc');
       manager.attach(client as unknown as HappySessionClientLike);
@@ -500,8 +520,11 @@ describe('handleDisconnectCommand', () => {
           registerCommand: vi.fn(),
         }),
         getCtx: () => { throw new Error('unused in this test'); },
+        isLive: () => true,
       },
       uiManager,
+      shutdownActiveSession: vi.fn(async () => { storedClient = null; }),
+      deferInboundMessage: vi.fn(),
       getClient: () => storedClient,
       setClient: (c: any) => { storedClient = c; },
       getConfig: () => null,
@@ -516,10 +539,9 @@ describe('handleDisconnectCommand', () => {
 
     await handleDisconnectCommand(deps, { hasUI: true, ui: createMockUI() });
 
-    expect(fakeClient.updateLifecycleState).toHaveBeenCalledWith('archived');
-    expect(fakeClient.sendSessionDeath).toHaveBeenCalledTimes(1);
-    expect(fakeClient.flush).toHaveBeenCalledTimes(1);
-    expect(fakeClient.close).toHaveBeenCalledTimes(1);
+    // Archiving, session-end, flush and close live in the shared shutdown path
+    // (covered in event-wiring.test.ts); the command delegates to it.
+    expect(deps.shutdownActiveSession).toHaveBeenCalledTimes(1);
     expect(storedClient).toBeNull();
   });
 
@@ -540,8 +562,11 @@ describe('handleDisconnectCommand', () => {
           registerCommand: vi.fn(),
         }),
         getCtx: () => { throw new Error('unused in this test'); },
+        isLive: () => true,
       },
       uiManager,
+      shutdownActiveSession: vi.fn(async () => undefined),
+      deferInboundMessage: vi.fn(),
       getClient: () => null,
       setClient: vi.fn(),
       getConfig: () => null,
