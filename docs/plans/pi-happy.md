@@ -125,9 +125,10 @@ on npm in this fork's versions, so:
    `session_shutdown.reason` (table above). The other events used
    (`agent_start/end`, `turn_start/end`, `message_update`,
    `tool_execution_start/end`, `model_select`) exist in 1.7.
-4. **Terminal input to phone**: handle `message_start` for user messages,
-   with the suppression flag for phone-originated messages (PR comment by
-   jasondostal, 2026-05-14).
+4. **Terminal input to phone**: PR comment by jasondostal (2026-05-14) uses
+   `message_start` plus a suppression flag for phone-originated messages.
+   Prefer pi 1.7's `input` event, forwarding only `source === 'interactive'`
+   (`sendUserMessage` gives `'extension'`), which needs no flag.
 5. **`happy-agent` exports**: pi-happy imports only `happy-agent/encryption`,
    so add that one subpath export (PR #918 added five). Check its signatures
    against this fork's `packages/happy-agent/src/encryption.ts`.
@@ -151,6 +152,21 @@ on npm in this fork's versions, so:
     (`happy-app/sources/sync/agentDefaults.ts`) maps every unknown flavor to
     `'claude'`, so a pi session would show Claude's model and permission
     pickers, which pi ignores. Give `pi` its own key or hide those controls.
+    Worse, the permission-mode check compares against `metadata.version`,
+    which for pi is the pi-happy version, so a saved `auto` mode makes every
+    send fail with `UnsupportedPermissionModeError` (`sync/messageMeta.ts`).
+12. **Tool results**: the event mapper sends `tool-call-end` with only
+    `call`, so the app shows no tool output and no errors. The app's schema
+    already accepts `result`/`isError`; add them as optional fields to
+    `happy-wire` `sessionProtocol.ts` and fill them from
+    `tool_execution_end`. Envelopes without `turn` are dropped by the app, so
+    every agent envelope must carry the open turn. Decide whether nested
+    calls (`parentToolCallId`) show as cards.
+13. **Stale context**: after `/new`, `/resume`, `/fork` pi invalidates the
+    old `ctx` (and `pi` if the factory re-runs); calls on it throw. The PR
+    captures both in closures. Use the live context, verify whether the
+    factory re-runs per session, and carry the Happy session across
+    `reason: 'reload'` (a re-run factory starts with no client).
 
 ## Phases
 
@@ -169,6 +185,8 @@ Every task adds or updates tests; all tests pass before the next task.
       resume, fork, reload, quit.
 - [ ] Terminal user messages to the phone without echo (delta 4), tests both
       directions.
+- [ ] Tool results and errors on the phone (delta 12).
+- [ ] No stale `ctx`/`pi` after session replacement or reload (delta 13).
 - [ ] Server URL default (delta 8).
 - [ ] No duplicate inbound messages (delta 10), test with a socket update
       arriving during a fetch.
@@ -182,7 +200,8 @@ Runs in parallel with Phases 2 and 3; it touches only `happy-app`.
 - [ ] `flavor: 'pi'`: own name/icon instead of the unknown-flavor fallback
       (`packages/happy-app/sources/utils/avatarHarness.ts` and the agent
       lists).
-- [ ] Agent key for `pi`, no Claude model/permission controls (delta 11).
+- [ ] Agent key for `pi`, no Claude model/permission controls, no Claude
+      overrides or CLI-version gate on sends (delta 11).
 - [ ] Session protocol from flavor `pi` renders without gaps (thinking, tool
       cards).
 - [ ] Ship through the `release` skill (OTA), not from this worktree.
