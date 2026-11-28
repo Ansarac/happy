@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { HARNESS_NAMES, isRetiredHarness, listAvailableHarnesses } from './harnessCatalog';
+import { getHarnessName, HARNESS_NAMES, HARNESS_ORDER, isRetiredHarness, listAvailableHarnesses } from './harnessCatalog';
 
 describe('harness catalog', () => {
     it('names Happy and Antigravity by product, not by CLI id', () => {
@@ -105,5 +105,13 @@ describe('harness catalog', () => {
             happyAgentAvailable: false,
             selected: null,
         }).map((harness) => harness.key)).toEqual(['claude', 'codex', 'rig']);
+    });
+
+    it('names pi for existing sessions without offering it as a harness to start', () => {
+        expect(getHarnessName('pi')).toBe('Pi');
+        expect(getHarnessName('claude')).toBe('Claude Code');
+        expect(getHarnessName('unknown-flavor')).toBe('unknown-flavor');
+        expect(HARNESS_ORDER).not.toContain('pi');
+        expect(listAvailableHarnesses({ happyAgentAvailable: true }).map((h) => h.key)).not.toContain('pi');
     });
 });

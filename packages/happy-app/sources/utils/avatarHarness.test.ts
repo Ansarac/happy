@@ -8,6 +8,10 @@ describe('resolveAvatarHarness', () => {
         expect(resolveAvatarHarness('agy')).toBe('agy');
     });
 
+    it('badges pi sessions with the pi mark', () => {
+        expect(resolveAvatarHarness('pi')).toBe('pi');
+    });
+
     it('uses Happy for the Rig client regardless of provider flavor', () => {
         expect(resolveAvatarHarness('codex', 'rig')).toBe('rig');
         expect(resolveAvatarHarness(null, 'rig')).toBe('rig');

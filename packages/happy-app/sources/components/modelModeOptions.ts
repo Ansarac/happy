@@ -3,6 +3,7 @@ import { hackModes } from '@/sync/modeHacks';
 import { sortPermissionModes } from '@/utils/permissionModeLabels';
 import { sortRigModelsForPicker } from '@/utils/rigModelPickerOrder';
 import { compareVersionsWithPrerelease, isWellFormedVersion } from '@/utils/versionUtils';
+import { isPiFlavor } from '@/utils/piFlavor';
 import { CLI_VERSION_WITH_AUTO, getCodeAgentDefaults, normalizeAgentKey, retireModelMode } from '@/sync/agentDefaults';
 export { CLI_VERSION_WITH_AUTO } from '@/sync/agentDefaults';
 import {
@@ -214,7 +215,7 @@ export function includeConfiguredModel(
     models: ModelMode[],
     configuredModelKey: string | null | undefined,
 ): ModelMode[] {
-    const isClaude = flavor !== 'rig' && normalizeAgentKey(flavor) === 'claude';
+    const isClaude = flavor !== 'rig' && !isPiFlavor(flavor) && normalizeAgentKey(flavor) === 'claude';
     const key = retireModelMode(flavor, configuredModelKey);
     if (
         (flavor !== 'codex' && flavor !== 'agy' && !isClaude)
@@ -444,6 +445,10 @@ export function getAvailableModels(
         }
         return metadataModels;
     }
+    // pi has no model list of its own to fall back on; Claude's would be a lie.
+    if (isPiFlavor(flavor)) {
+        return [];
+    }
     return includeConfiguredModel(
         flavor,
         getHardcodedModelModes(flavor, translate),
@@ -478,6 +483,11 @@ export function getAvailablePermissionModes(
             });
         }
         return modes;
+    }
+    if (isPiFlavor(flavor)) {
+        // Only what the session itself publishes; no hardcoded list, and no
+        // happy-cli version filter, since metadata.version is pi-happy's.
+        return sortPermissionModes(hackModes(mapMetadataOptions(metadata?.operatingModes)));
     }
     if (flavor === 'claude' || flavor === 'codex' || flavor === 'openclaw' || flavor === 'agy') {
         // metadata.version is the happy-cli version running this session

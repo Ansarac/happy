@@ -498,4 +498,24 @@ describe('modelModeOptions', () => {
         expect(truncateModelLabel('Supercalifragilisticexpialidocious'))
             .toBe('Supercalifragili\u2026');
     });
+
+    describe('pi flavor', () => {
+        it('offers no Claude models, permission modes or effort levels', () => {
+            const metadata = { flavor: 'pi', version: '0.1.0' } as any;
+            expect(getAvailableModels('pi', metadata, translate, 'claude-opus-5-5')).toEqual([]);
+            expect(getAvailablePermissionModes('pi', metadata, translate, 'auto')).toEqual([]);
+            expect(getEffortLevelsForModel('pi', 'default', metadata)).toEqual([]);
+        });
+
+        it('still shows a catalog the session publishes', () => {
+            const metadata = {
+                flavor: 'pi',
+                version: '0.1.0',
+                models: [{ code: 'pi-fast', value: 'Fast' }],
+                operatingModes: [{ code: 'safe', value: 'Safe' }],
+            } as any;
+            expect(getAvailableModels('pi', metadata, translate).map((model) => model.key)).toEqual(['pi-fast']);
+            expect(getAvailablePermissionModes('pi', metadata, translate).map((mode) => mode.key)).toEqual(['safe']);
+        });
+    });
 });

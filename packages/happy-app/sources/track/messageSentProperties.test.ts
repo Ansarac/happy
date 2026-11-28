@@ -131,7 +131,7 @@ describe('messageSentHarness', () => {
     const cli = (flavor?: string | null) => ({ path: '/r', host: 'h', flavor } as Metadata);
 
     it('names the CLI agent from an allowlist, folding gpt and openai into codex', () => {
-        for (const flavor of ['claude', 'codex', 'gemini', 'agy', 'opencode', 'openclaw', 'acp']) {
+        for (const flavor of ['claude', 'codex', 'gemini', 'agy', 'opencode', 'openclaw', 'acp', 'pi']) {
             expect(messageSentHarness(cli(flavor))).toBe(flavor);
         }
         expect(messageSentHarness(cli('gpt'))).toBe('codex');

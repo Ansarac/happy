@@ -431,4 +431,54 @@ describe('resolveMessageModeMeta', () => {
 
         expect(meta.effort).toBe('high');
     });
+
+    describe('pi flavor', () => {
+        const claudeOverrides = {
+            agentDefaultOverrides: {
+                claude: { permissionMode: 'auto', modelMode: 'claude-opus-5-5', effortLevel: 'high' },
+            },
+        };
+        const piMetadata = { flavor: 'pi', version: '0.1.0' };
+
+        it('sends plain text: no Claude overrides, no mode, model or effort, no version gate', () => {
+            const meta = resolveMessageModeMeta({
+                permissionMode: null,
+                modelMode: null,
+                effortLevel: null,
+                metadata: piMetadata,
+            } as any, claudeOverrides as any);
+
+            expect(meta).toEqual({});
+        });
+
+        it('never throws UnsupportedPermissionModeError for a saved auto mode', () => {
+            expect(() => resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'claude-opus-5-5',
+                effortLevel: 'high',
+                metadata: piMetadata,
+            } as any, claudeOverrides as any)).not.toThrow(UnsupportedPermissionModeError);
+            expect(resolveMessageModeMeta({
+                permissionMode: 'auto',
+                modelMode: 'claude-opus-5-5',
+                effortLevel: 'high',
+                metadata: piMetadata,
+            } as any, claudeOverrides as any)).toEqual({});
+        });
+
+        it('carries only an explicit pick from a catalog the session published', () => {
+            const meta = resolveMessageModeMeta({
+                permissionMode: 'safe',
+                modelMode: 'pi-fast',
+                effortLevel: 'high',
+                metadata: {
+                    ...piMetadata,
+                    operatingModes: [{ code: 'safe', value: 'Safe' }],
+                    models: [{ code: 'pi-fast', value: 'Fast' }],
+                },
+            } as any, claudeOverrides as any);
+
+            expect(meta).toEqual({ permissionMode: 'safe', model: 'pi-fast' });
+        });
+    });
 });

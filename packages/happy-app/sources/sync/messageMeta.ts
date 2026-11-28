@@ -3,6 +3,7 @@ import type { Settings } from './settings';
 import type { MessageMeta } from './typesMessageMeta';
 import { resolveSessionState } from './sessionState';
 import { getAgentDefaultOverride, resolveAgentDefaultConfig, retirePermissionMode } from './agentDefaults';
+import { isPiFlavor } from '@/utils/piFlavor';
 import { permissionModeSupportedByCli } from '@/components/modelModeOptions';
 import type { PermissionModeKey } from '@/components/PermissionModeSelector';
 import {
@@ -110,6 +111,22 @@ export function resolveMessageModeMeta(
     }
 
     const flavor = session.metadata?.flavor;
+    if (isPiFlavor(flavor)) {
+        // pi sends plain text: no account defaults or overrides (they are
+        // Claude's), no effort, and no CLI-version gate (metadata.version is
+        // pi-happy's). The one thing that can ride along is an explicit pick
+        // from a catalog the session itself published, which is the only way
+        // the composer offers a choice for pi.
+        const meta: MessageModeMeta = {};
+        const { permissionMode, modelMode } = session;
+        if (permissionMode && session.metadata?.operatingModes?.some((mode) => mode.code === permissionMode)) {
+            meta.permissionMode = permissionMode;
+        }
+        if (modelMode && session.metadata?.models?.some((model) => model.code === modelMode)) {
+            meta.model = modelMode === 'default' ? null : modelMode;
+        }
+        return meta;
+    }
     const agentOverrides = getAgentDefaultOverride(settings?.agentDefaultOverrides, flavor);
     const meta: MessageModeMeta = {};
     // The happy-cli version running this session. A mode key saved before the

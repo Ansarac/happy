@@ -2074,7 +2074,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                     sits against the send button and the pair does
                                     not drift when either label changes width. */}
                                 <View style={{ flex: 1 }} />
-                                {useNativeSettingsMenus && modelProviderSettingsGroups.length > 0 ? (
+                                {/* No models means nothing to show or pick (a pi
+                                    session that publishes none): no dead chip. */}
+                                {availableModels.length === 0 ? null : useNativeSettingsMenus && modelProviderSettingsGroups.length > 0 ? (
                                     <NativeSettingsMenu
                                         accessibilityLabel={t('agentInput.model.title')}
                                         groups={modelProviderSettingsGroups}

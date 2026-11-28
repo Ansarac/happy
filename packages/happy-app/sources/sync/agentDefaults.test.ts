@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    agentKeys,
     getAgentDefaultOverride,
     getAgentDefaultOverrideValue,
     getCodeAgentDefaults,
@@ -106,5 +107,17 @@ describe('agent defaults', () => {
         expect(resolveAgentDefaultConfig({}, 'gemini', '1.0.0').permissionMode).toBe('default');
         expect(resolveAgentDefaultConfig({}, 'openclaw', '1.0.0').permissionMode).toBe('default');
         expect(resolveAgentDefaultConfig({}, 'agy', '1.0.0').permissionMode).toBe('default');
+    });
+
+    it('gives pi no Claude defaults or overrides', () => {
+        const overrides = { claude: { permissionMode: 'bypassPermissions', modelMode: 'claude-haiku-5-5' } };
+        expect(getAgentDefaultOverride(overrides, 'pi')).toEqual({});
+        expect(resolveAgentDefaultConfig(overrides, 'pi', '0.1.0')).toEqual({
+            permissionMode: 'default',
+            modelMode: 'default',
+            effortLevel: null,
+        });
+        // Not a settings agent: Settings > Agents must not list it.
+        expect(agentKeys).not.toContain('pi');
     });
 });

@@ -31,6 +31,8 @@ const harnessIcons: Record<AvatarHarnessIcon, number> = {
     claude: require('@/assets/images/icon-claude.png'),
     codex: require('@/assets/images/icon-gpt.png'),
     agy: require('@/assets/images/icon-agy.png'),
+    // Monochrome mark from https://pi.dev/favicon.svg, drawn on its 4x4 grid.
+    pi: require('@/assets/images/icon-pi.png'),
     rig: require('@/assets/images/logo-black.png'),
 };
 
@@ -38,10 +40,10 @@ const harnessIcons: Record<AvatarHarnessIcon, number> = {
 // glyph ratios keep clear air between glyph and circle edge. The Happy "H"
 // is a square mark, so its corners reach √2 further than its width — at
 // 0.30 in a 0.42 circle the diagonal touched the rim exactly; 0.26 leaves a
-// real margin.
+// real margin. The pi mark is square too and takes the same ratio.
 function harnessBadgeSizes(size: number, harness: AvatarHarnessIcon) {
     const circleSize = Math.round(size * 0.42);
-    const iconSize = harness === 'rig'
+    const iconSize = harness === 'rig' || harness === 'pi'
         ? Math.round(size * 0.26)
         : harness === 'codex'
             ? Math.round(size * 0.3)
@@ -142,7 +144,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
                             source={harnessIcon}
                             style={{ width: iconSize, height: iconSize }}
                             contentFit="contain"
-                            tintColor={effectiveHarness === 'codex' || effectiveHarness === 'rig' ? theme.colors.text : undefined}
+                            tintColor={effectiveHarness === 'codex' || effectiveHarness === 'rig' || effectiveHarness === 'pi' ? theme.colors.text : undefined}
                         />
                     </View>
                 </View>
@@ -185,7 +187,7 @@ export const Avatar = React.memo((props: AvatarProps) => {
                         source={harnessIcon}
                         style={{ width: iconSize, height: iconSize }}
                         contentFit="contain"
-                        tintColor={effectiveHarness === 'codex' || effectiveHarness === 'rig' ? theme.colors.text : undefined}
+                        tintColor={effectiveHarness === 'codex' || effectiveHarness === 'rig' || effectiveHarness === 'pi' ? theme.colors.text : undefined}
                     />
                 </View>
             </View>

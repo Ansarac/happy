@@ -17,6 +17,8 @@ import { maybeCleanupWorktree } from '@/hooks/useWorktreeCleanup';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
+import { isPiFlavor } from '@/utils/piFlavor';
+import { getHarnessName } from '@/utils/harnessCatalog';
 import { CodeView } from '@/components/CodeView';
 import { Session } from '@/sync/storageTypes';
 import { useHappyAction } from '@/hooks/useHappyAction';
@@ -114,8 +116,9 @@ function SessionInfoContent({ session }: { session: Session }) {
         [session.metadata, gitStatus, gitStatusFiles],
     );
 
-    // Check if CLI version is outdated
-    const isCliOutdated = session.metadata?.version && !isVersionSupported(session.metadata.version, MINIMUM_CLI_VERSION);
+    // Check if CLI version is outdated. A pi session's version is pi-happy's,
+    // not a happy-cli version, so the minimum does not apply to it.
+    const isCliOutdated = session.metadata?.version && !isPiFlavor(session.metadata.flavor) && !isVersionSupported(session.metadata.version, MINIMUM_CLI_VERSION);
 
     const handleCopySessionId = useCallback(async () => {
         if (!session) return;
@@ -433,6 +436,7 @@ function SessionInfoContent({ session }: { session: Session }) {
                                 if (flavor === 'gpt' || flavor === 'openai') return 'Codex';
                                 if (flavor === 'gemini') return 'Gemini';
                                 if (flavor === 'openclaw') return 'OpenClaw';
+                                if (isPiFlavor(flavor)) return getHarnessName(flavor);
                                 return flavor;
                             })()}
                             icon={<Ionicons name="sparkles-outline" size={29} color="#5856D6" />}

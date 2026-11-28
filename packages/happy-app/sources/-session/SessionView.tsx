@@ -52,6 +52,7 @@ import { useOverlayNav } from '@/-session/sessionOverlayNav';
 import { formatPathRelativeToHome, getResumeCommandBlock, getSessionAvatarId, getSessionName, useSessionStatus } from '@/utils/sessionUtils';
 import { MISSING_SESSION, useSessionQuickActions } from '@/hooks/useSessionQuickActions';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/versionUtils';
+import { isPiFlavor } from '@/utils/piFlavor';
 import * as Clipboard from 'expo-clipboard';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -857,7 +858,8 @@ export function SessionViewLoaded({
     // Check if CLI version is outdated and not already acknowledged
     const cliVersion = session?.metadata?.version;
     const machineId = session?.metadata?.machineId;
-    const isCliOutdated = cliVersion && !isVersionSupported(cliVersion, MINIMUM_CLI_VERSION);
+    // A pi session's version is pi-happy's, not a happy-cli version.
+    const isCliOutdated = cliVersion && !isPiFlavor(session?.metadata?.flavor) && !isVersionSupported(cliVersion, MINIMUM_CLI_VERSION);
     const isAcknowledged = machineId && acknowledgedCliVersions[machineId] === cliVersion;
     const shouldShowCliWarning = isCliOutdated && !isAcknowledged;
     const flavor = composerSession?.metadata?.flavor;

@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { compareVersionsWithPrerelease, isWellFormedVersion } from '@/utils/versionUtils';
+import { isPiFlavor } from '@/utils/piFlavor';
 
 export const agentKeys = ['claude', 'codex', 'gemini', 'openclaw', 'agy'] as const;
 export type AgentKey = typeof agentKeys[number];
@@ -83,6 +84,10 @@ function resolveCodeDefaultModelMode(
         : CLAUDE_MODEL_BEFORE_OPUS_5_5;
 }
 
+// pi owns its model and permissions, so it has no defaults of its own to apply
+// and is not an AgentKey: Settings > Agents has nothing to configure for it.
+const PI_NO_DEFAULTS: AgentDefaultConfig = { permissionMode: 'default', modelMode: 'default', effortLevel: null };
+
 export function normalizeAgentKey(flavor: string | null | undefined): AgentKey {
     if (flavor === 'codex' || flavor === 'gemini' || flavor === 'openclaw' || flavor === 'agy') {
         return flavor;
@@ -94,6 +99,7 @@ export function getCodeAgentDefaults(
     flavor: string | null | undefined,
     cliVersion?: string | null,
 ): AgentDefaultConfig {
+    if (isPiFlavor(flavor)) return PI_NO_DEFAULTS;
     const agent = normalizeAgentKey(flavor);
     const defaults = codeAgentDefaults[agent];
     const permissionMode = resolveCodeDefaultPermissionMode(defaults.permissionMode, cliVersion);
@@ -149,7 +155,7 @@ export function retireModelMode<T extends string | null | undefined>(
     flavor: string | null | undefined,
     mode: T,
 ): T | string {
-    if (!mode || flavor === 'rig' || normalizeAgentKey(flavor) !== 'claude') {
+    if (!mode || flavor === 'rig' || isPiFlavor(flavor) || normalizeAgentKey(flavor) !== 'claude') {
         return mode;
     }
     return RETIRED_CLAUDE_MODEL_MODES[mode] ?? mode;
@@ -159,6 +165,7 @@ export function getAgentDefaultOverride(
     overrides: AgentDefaultOverrides | null | undefined,
     flavor: string | null | undefined,
 ): AgentDefaultOverride {
+    if (isPiFlavor(flavor)) return {};
     const override = overrides?.[normalizeAgentKey(flavor)] ?? {};
     const permissionMode = retirePermissionMode(override.permissionMode);
     const modelMode = retireModelMode(flavor, override.modelMode);

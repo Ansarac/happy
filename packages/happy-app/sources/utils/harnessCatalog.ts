@@ -1,4 +1,5 @@
 import type { NewSessionAgentType } from '@/sync/persistence';
+import { PI_FLAVOR } from '@/utils/piFlavor';
 
 /**
  * The coding agents Happy can start a session with, and what to call them in
@@ -12,6 +13,16 @@ export const HARNESS_NAMES: Record<NewSessionAgentType, string> = {
     agy: 'Antigravity',
     gemini: 'Gemini',
     openclaw: 'OpenClaw',
+};
+
+/**
+ * Harnesses that only ever show up as an existing session, because the app
+ * cannot start them (pi: the pi-happy extension creates its sessions). They
+ * are named here but are not NewSessionAgentType, so they stay out of every
+ * pick list and of Settings > Agents.
+ */
+const SESSION_ONLY_HARNESS_NAMES: Record<string, string> = {
+    [PI_FLAVOR]: 'Pi',
 };
 
 /**
@@ -48,7 +59,7 @@ export type HarnessOption = {
 };
 
 export function getHarnessName(key: NewSessionAgentType | string): string {
-    return HARNESS_NAMES[key as NewSessionAgentType] ?? key;
+    return HARNESS_NAMES[key as NewSessionAgentType] ?? SESSION_ONLY_HARNESS_NAMES[key] ?? key;
 }
 
 /** Whether this machine has given the app enough evidence to offer a harness. */
