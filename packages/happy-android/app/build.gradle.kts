@@ -114,6 +114,9 @@ val versionNameValue = providers.environmentVariable("HAPPY_VERSION_NAME").orNul
     ?: providers.gradleProperty("happy.versionName").orNull
     ?: defaultVersionName
 val calVer = Regex("""[1-9]\d{3}\.([1-9]|1[0-2])\.[1-9]\d*""")
+// Fork releases (Ansarac/happy, .github/workflows/fork-android-release.yml) are
+// versioned X.Y.Z of their own, from 2.0.0 (the React Native app was 1.x).
+val forkSemVer = Regex("""[1-9]\d*\.\d{1,2}\.\d{1,2}""")
 val versionCodeValue = (providers.environmentVariable("HAPPY_VERSION_CODE").orNull
     ?: providers.gradleProperty("happy.versionCode").orNull)
     ?.let { requireNotNull(it.toIntOrNull()?.takeIf { code -> code > 0 }) { "versionCode must be a positive integer, got '$it'" } }
@@ -310,13 +313,13 @@ tasks.configureEach {
         val signed = if (name == "preReleaseBuild") releaseKey != null else previewKey != null
         val versionCodeSet = versionCodeValue != null
         val versionName = versionNameValue
-        val versionNameCalVer = calVer.matches(versionName)
+        val versionNameCalVer = calVer.matches(versionName) || forkSemVer.matches(versionName)
         doFirst {
             check(!signed || versionCodeSet) {
                 "A signed $taskName needs a versionCode above the last store upload: set HAPPY_VERSION_CODE or -Phappy.versionCode"
             }
             check(!signed || versionNameCalVer) {
-                "A signed $taskName needs a CalVer versionName (YYYY.M.C, e.g. 2026.11.1), got '$versionName': see scripts/native-version.cjs"
+                "A signed $taskName needs a CalVer versionName (YYYY.M.C, e.g. 2026.11.1) or a fork X.Y.Z, got '$versionName': see scripts/native-version.cjs"
             }
         }
     }
