@@ -246,6 +246,22 @@ describe('daemon session tracking', () => {
       expect(awaiter).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['non-pi', createMetadata({ flavor: 'claude' }), createMetadata({ flavor: 'claude', name: 'forged' })],
+      ['pi report against non-pi entry', createMetadata({ flavor: 'claude' }), createPiMetadata({ name: 'forged' })],
+      ['non-pi report against pi entry', createPiMetadata(), createMetadata({ flavor: 'claude', name: 'forged' })],
+    ])('persists nothing for an ignored different-id webhook with encryption (%s)', (_label, first, forged) => {
+      webhook('session-1', first);
+      const tracked = pidToTrackedSession.get(4242);
+
+      webhook('session-2', forged, createEncryption(2));
+
+      expect(store.persistSession).not.toHaveBeenCalled();
+      expect(store.removePersistedSession).not.toHaveBeenCalled();
+      expect(pidToTrackedSession.get(4242)).toBe(tracked);
+      expect(tracked?.happySessionId).toBe('session-1');
+    });
+
     it('does not carry the old session key over to a replacement session', () => {
       webhook('session-1', createPiMetadata(), createEncryption(1));
       webhook('session-2', createPiMetadata({ name: 'next' }));
@@ -263,8 +279,10 @@ describe('daemon session tracking', () => {
         encryptionKey: encodeBase64(secondEncryption.encryptionKey),
         metadata: secondMetadata,
       }));
+      expect(store.persistSession).toHaveBeenCalledTimes(2);
       expect(store.removePersistedSession).toHaveBeenCalledTimes(1);
       expect(store.removePersistedSession).toHaveBeenCalledWith('session-1');
+      expect(store.persistSession.mock.invocationCallOrder[1]).toBeLessThan(store.removePersistedSession.mock.invocationCallOrder[0]);
     });
 
     it('also drops the old session from the finished-session cache', () => {

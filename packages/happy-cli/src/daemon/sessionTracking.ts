@@ -71,6 +71,19 @@ export function onHappySessionWebhook(
     return;
   }
 
+  // A tracked external PID reporting a different session id is replaced only
+  // by pi (pi -> pi). Anything else, including a pi report against a non-pi
+  // entry, is ignored. Decide before persisting: the webhook is
+  // unauthenticated, so an ignored report must not leave its key on disk.
+  const isExternalSessionIdChange = !!existingSession
+    && existingSession.startedBy !== 'daemon'
+    && existingSession.happySessionId !== sessionId;
+  if (isExternalSessionIdChange
+    && (sessionMetadata.flavor !== 'pi' || existingSession.happySessionMetadataFromLocalWebhook?.flavor !== 'pi')) {
+    logger.debug(`[DAEMON RUN] Ignoring webhook for session ${sessionId} from tracked external PID ${pid} (session ${existingSession.happySessionId ?? 'unknown'}): replacement is pi-only`);
+    return;
+  }
+
   // Persist encryption data to disk so it survives daemon restarts
   if (encryption) {
     store.persistSession(sessionId, {
@@ -115,12 +128,6 @@ export function onHappySessionWebhook(
   }
 
   if (existingSession.happySessionId !== sessionId) {
-    // Only pi swaps its Happy session under a fixed PID. Anything else, or a
-    // pi report against a non-pi entry, keeps the original behavior: ignore.
-    if (sessionMetadata.flavor !== 'pi' || existingSession.happySessionMetadataFromLocalWebhook?.flavor !== 'pi') {
-      logger.debug(`[DAEMON RUN] Ignoring webhook for session ${sessionId} from tracked external PID ${pid} (session ${existingSession.happySessionId ?? 'unknown'}): replacement is pi-only`);
-      return;
-    }
     const previousSessionId = existingSession.happySessionId;
     existingSession.happySessionId = sessionId;
     existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;
