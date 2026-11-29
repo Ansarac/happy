@@ -20,6 +20,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.slopus.happy.ui.HappyApp
 import com.slopus.happy.ui.PHONE
 import com.slopus.happy.model.NewSessionPage
+import com.slopus.happy.model.SessionType
+import com.slopus.happy.model.WorktreeSelection
 import com.slopus.happy.model.ComposeKind
 import com.slopus.happy.ui.bounds
 import com.slopus.happy.ui.components.StateArt
@@ -249,6 +251,110 @@ class ComposeJourneyTest {
             rule.onAllNodes(hasTestTag(FlatRowTags.ROW) and isSelected() and hasAnyDescendant(hasText("Fresh chat")), useUnmergedTree = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    private val porcelain = "worktree /h/repo\nHEAD aaa\nbranch refs/heads/main\n"
+
+    /**
+     * The old app's Worktree row: the empty chat draws it under the folder
+     * ("No worktree" until another is picked), where the folder is a git
+     * repository, with a new worktree to create and the choice stored in the
+     * draft the start reads.
+     */
+    @Test
+    fun theEmptyChatOffersAWorktreeForAGitFolder() {
+        journey.machine()
+        journey.session("s0", updatedAt = 100, title = "Existing chat")
+        val bash = journey.rpc(Journey.MACHINE, "bash") { buildJsonObject { put("success", true); put("stdout", porcelain); put("stderr", ""); put("exitCode", 0) } }
+        val graph = journey.graph()
+        journey.signIn(graph)
+        val newSession = HomeServices.of(graph).newSession(ApplicationProvider.getApplicationContext())
+        rule.setContent { HappyApp(graph) }
+        rule.waitFor(FlatRowTags.ROW)
+
+        rule.node(HomeTags.COMPOSE).performClick()
+        // Held back until git has answered for the folder: the folder is there, the worktree is not yet.
+        rule.waitFor(NewWorkTags.FOLDER)
+        rule.waitUntil(10_000) { bash.any { it["command"]!!.jsonPrimitive.content == "git worktree list --porcelain" } }
+        rule.waitFor(NewWorkTags.WORKTREE)
+        rule.node(NewWorkTags.WORKTREE).assertContentDescriptionEquals("Worktree: No worktree")
+        // Under the folder, over the harness, in the same columns.
+        val folder = rule.node(NewWorkTags.FOLDER).bounds
+        val worktree = rule.node(NewWorkTags.WORKTREE).bounds
+        val harness = rule.node(NewWorkTags.HARNESS).bounds
+        assertTrue(folder.bottom <= worktree.top && worktree.bottom <= harness.top)
+        assertEquals(folder.left, worktree.left)
+        rule.node(NewWorkTags.WORKTREE).performClick()
+        rule.waitFor(ComposeChatTags.WORKTREE_MENU)
+        rule.node(ComposeChatTags.option(NewSessionPage.Worktree, WorktreeSelection.NONE)).assertExists()
+        rule.node(ComposeChatTags.option(NewSessionPage.Worktree, WorktreeSelection.NEW)).performClick()
+        rule.waitUntil(5_000) { newSession.draft.value.sessionType == SessionType.Worktree }
+        rule.node(NewWorkTags.WORKTREE).assertContentDescriptionEquals("Worktree: Create New Worktree")
+    }
+
+    /**
+     * A folder git says is no repository has no Worktree row and no
+     * "Create New Worktree": a pick kept from another folder is dropped, so
+     * the start never asks git for one ("Not a Git repository").
+     */
+    @Test
+    fun aFolderThatIsNotAGitRepositoryHasNoWorktreeAndTheStalePickIsDropped() {
+        journey.machine()
+        journey.session("s0", updatedAt = 100, title = "Existing chat")
+        val bash = journey.rpc(Journey.MACHINE, "bash") {
+            buildJsonObject { put("success", false); put("stdout", ""); put("stderr", "fatal: not a git repository (or any of the parent directories): .git"); put("exitCode", 128) }
+        }
+        val spawns = journey.rpc(Journey.MACHINE, "spawn-happy-session") { request ->
+            server.addSession(NEW, updatedAt = 90_000, metadata = Journey.sessionMetadata(request["directory"]!!.jsonPrimitive.content, "Fresh chat"))
+            buildJsonObject { put("type", "success"); put("sessionId", NEW) }
+        }
+        val graph = journey.graph()
+        journey.signIn(graph)
+        val newSession = HomeServices.of(graph).newSession(ApplicationProvider.getApplicationContext())
+        // The sticky pick the dock left behind.
+        newSession.select(NewSessionPage.Worktree, WorktreeSelection.NEW)
+        assertEquals(SessionType.Worktree, newSession.draft.value.sessionType)
+        rule.setContent { HappyApp(graph) }
+        rule.waitFor(FlatRowTags.ROW)
+
+        rule.node(HomeTags.COMPOSE).performClick()
+        rule.waitFor(ComposeChatTags.TARGET)
+        rule.waitUntil(10_000) { bash.any { it["command"]!!.jsonPrimitive.content == "git worktree list --porcelain" } }
+        rule.waitUntil(10_000) { newSession.draft.value.sessionType == SessionType.Simple }
+        rule.waitUntilDoesNotExist(hasTestTag(NewWorkTags.WORKTREE), 5_000)
+        rule.node(NewWorkTags.FOLDER).assertExists()
+
+        rule.node(ComposerTags.INPUT).performTextInput("Hello")
+        rule.node(ComposerTags.PRIMARY).performClick()
+        rule.waitFor(MessageTags.USER, 15_000)
+        assertEquals("/h/repo", spawns.single()["directory"]!!.jsonPrimitive.content)
+        assertTrue(bash.none { it["command"]!!.jsonPrimitive.content.startsWith("git worktree add") || it["command"]!!.jsonPrimitive.content.startsWith("git rev-parse") })
+    }
+
+    /**
+     * With no stale pick, a folder that is no git repository never shows the
+     * Worktree row, not even for the moment before git has answered: the
+     * row is held back until the listing says repository.
+     */
+    @Test
+    fun aFolderThatIsNotAGitRepositoryNeverFlashesAWorktreeRow() {
+        journey.machine()
+        journey.session("s0", updatedAt = 100, title = "Existing chat")
+        val bash = journey.rpc(Journey.MACHINE, "bash") {
+            buildJsonObject { put("success", false); put("stdout", ""); put("stderr", "fatal: not a git repository (or any of the parent directories): .git"); put("exitCode", 128) }
+        }
+        val graph = journey.graph()
+        journey.signIn(graph)
+        rule.setContent { HappyApp(graph) }
+        rule.waitFor(FlatRowTags.ROW)
+
+        rule.node(HomeTags.COMPOSE).performClick()
+        rule.waitFor(NewWorkTags.FOLDER)
+        rule.node(NewWorkTags.WORKTREE).assertDoesNotExist()
+        rule.waitUntil(10_000) { bash.any { it["command"]!!.jsonPrimitive.content == "git worktree list --porcelain" } }
+        rule.waitForIdle()
+        rule.node(NewWorkTags.WORKTREE).assertDoesNotExist()
+        rule.node(NewWorkTags.HARNESS).assertExists()
     }
 
     /**

@@ -16,6 +16,7 @@
     <string name="machine_stop_daemon_confirm_message">在电脑上重新启动守护进程之前，你将无法在这台设备上开始新会话。当前的会话会继续运行。</string>
     <string name="machine_daemon_stopped">守护进程已停止</string>
     <string name="machine_stop_daemon_failed">无法停止守护进程，它可能没有在运行。</string>
+    <string name="machine_cli_unknown">未报告</string>
     <string name="machine_rename_title">重命名设备</string>
     <string name="machine_rename_message">为这台设备取一个名字。留空则使用默认主机名。</string>
     <string name="machine_rename_placeholder">输入设备名称</string>

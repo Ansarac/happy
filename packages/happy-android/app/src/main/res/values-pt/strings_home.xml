@@ -16,6 +16,7 @@
     <string name="machine_stop_daemon_confirm_message">Você não poderá iniciar novas sessões nesta máquina até reiniciar o daemon no seu computador. Suas sessões atuais continuarão ativas.</string>
     <string name="machine_daemon_stopped">Daemon parado</string>
     <string name="machine_stop_daemon_failed">Falha ao parar o daemon. Ele pode não estar em execução.</string>
+    <string name="machine_cli_unknown">Não informado</string>
     <string name="machine_rename_title">Renomear máquina</string>
     <string name="machine_rename_message">Dê um nome personalizado a esta máquina. Deixe em branco para usar o nome de host padrão.</string>
     <string name="machine_rename_placeholder">Digite o nome da máquina</string>

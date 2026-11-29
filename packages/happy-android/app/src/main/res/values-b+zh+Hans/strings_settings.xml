@@ -36,6 +36,8 @@
     <string name="settings_agents_permission">权限</string>
     <string name="settings_agents_model">模型</string>
     <string name="settings_agents_effort">推理强度</string>
+    <string name="settings_agents_pi_hint">运行过 Pi 会话后，Pi 的模型和思考级别会显示在这里。</string>
+    <string name="settings_agents_pi_unset">由 Pi 自行选择</string>
     <string name="settings_agents_custom_codex_title">自定义 Codex 模型</string>
     <string name="settings_agents_custom_codex_message">输入准确的模型 ID。是否可用取决于你的 Codex 账号或 API 配置。</string>
     <string name="settings_commit">提交</string>

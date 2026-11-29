@@ -6,7 +6,8 @@ import com.slopus.happy.attachments.AttachmentNotice
 import com.slopus.happy.attachments.AttachmentPreview
 import com.slopus.happy.attachments.AttachmentUploadResult
 import com.slopus.happy.attachments.prepareAttachmentSend
-import com.slopus.happy.model.GitWorktree
+import com.slopus.happy.model.GitRepo
+import com.slopus.happy.model.WorktreeReading
 import com.slopus.happy.model.SessionMetadata
 import com.slopus.happy.sync.AccountSync
 import com.slopus.happy.sync.AgentModeField
@@ -22,7 +23,7 @@ import com.slopus.happy.sync.SpawnSessionResult
 interface MachineActions {
     suspend fun spawnSession(options: SpawnSessionOptions): SpawnSessionResult
     suspend fun createWorktree(machineId: String, basePath: String): WorktreeOutcome
-    suspend fun listWorktrees(machineId: String, basePath: String): List<GitWorktree>
+    suspend fun listWorktrees(machineId: String, basePath: String): WorktreeReading
     suspend fun stopSession(machineId: String, sessionId: String): OpResult
 }
 
@@ -36,8 +37,8 @@ class LiveMachineActions(private val ops: () -> MachineOps?) : MachineActions {
         return createWorktree(basePath) { command -> ops.bash(machineId, command, basePath) }
     }
 
-    override suspend fun listWorktrees(machineId: String, basePath: String): List<GitWorktree> {
-        val ops = ops() ?: return emptyList()
+    override suspend fun listWorktrees(machineId: String, basePath: String): WorktreeReading {
+        val ops = ops() ?: return WorktreeReading(emptyList(), GitRepo.Unknown)
         return listWorktrees { command -> ops.bash(machineId, command, basePath) }
     }
 

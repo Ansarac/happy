@@ -16,6 +16,7 @@
     <string name="machine_stop_daemon_confirm_message">コンピューターでデーモンを再起動するまで、このマシンで新しいセッションを開始できなくなります。現在のセッションは動作し続けます。</string>
     <string name="machine_daemon_stopped">デーモンを停止しました</string>
     <string name="machine_stop_daemon_failed">デーモンを停止できませんでした。実行されていない可能性があります。</string>
+    <string name="machine_cli_unknown">未報告</string>
     <string name="machine_rename_title">マシン名を変更</string>
     <string name="machine_rename_message">このマシンに名前を付けます。空欄にするとデフォルトのホスト名を使います。</string>
     <string name="machine_rename_placeholder">マシン名を入力</string>

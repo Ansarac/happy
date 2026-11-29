@@ -17,6 +17,7 @@ import com.slopus.happy.model.Settings
 import com.slopus.happy.model.SpawnTargetOverride
 import com.slopus.happy.model.StartPhase
 import com.slopus.happy.model.UnavailableWorkspaceException
+import com.slopus.happy.model.PiCatalog
 import com.slopus.happy.model.WorktreeSelection
 import com.slopus.happy.model.collectMachineChoices
 import com.slopus.happy.model.collectSessionPlaces
@@ -291,8 +292,16 @@ class SessionStarter(
                 happyAgentTarget = target,
             )
         } else if (agent == AgentType.Pi) {
-            // Its models, thinking levels and modes come from the running session: nothing to send, nothing to pin.
-            SpawnSessionOptions(machineId = machine.id, directory = spawnDirectory, agent = agent.wire)
+            // Its modes come from the running session: nothing to pin. Only the user's own defaults for a
+            // new pi session ride the spawn, a thinking level only where the model it names takes it.
+            val piDefaults = AgentDefaults.override(settings().agentDefaultOverrides, agent.wire)
+            val catalog = PiCatalog.of(sessions)
+            // A model the catalog no longer lists would fail the spawn: it goes, and so does what hung on it.
+            val model = piDefaults.modelMode?.takeIf { it.isNotBlank() && (catalog == null || catalog.hasModel(it)) }
+            val effort = piDefaults.effortLevel?.takeIf { level ->
+                catalog == null || if (model != null) catalog.accepts(model, level) else catalog.thinkingLevels(null).any { it.key == level }
+            }
+            SpawnSessionOptions(machineId = machine.id, directory = spawnDirectory, agent = agent.wire, modelMode = model, effortLevel = effort)
         } else {
             // The code agents take the user's defaults over the code's.
             val defaults = AgentDefaults.resolve(settings().agentDefaultOverrides, agent.wire, machine.metadata?.happyCliVersion)

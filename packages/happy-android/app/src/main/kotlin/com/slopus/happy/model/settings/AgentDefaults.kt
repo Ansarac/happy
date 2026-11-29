@@ -11,10 +11,17 @@ enum class AgentKey(val wire: String) {
     Codex("codex"),
     Gemini("gemini"),
     Openclaw("openclaw"),
-    Agy("agy");
+    Agy("agy"),
+
+    /**
+     * The pi coding agent (the fork's). It has no permission modes and no catalog of its own
+     * before it runs, so only a model and a thinking level can be defaulted, and none of Claude's
+     * lists or defaults are ever read for it.
+     */
+    Pi("pi");
 
     companion object {
-        /** normalizeAgentKey: an unknown or missing flavor is Claude. */
+        /** normalizeAgentKey: an unknown or missing flavor is Claude; pi is its own. */
         fun normalize(flavor: String?): AgentKey = entries.firstOrNull { it.wire == flavor && it != Claude } ?: Claude
     }
 }
@@ -97,6 +104,8 @@ object AgentDefaults {
         AgentKey.Gemini to AgentDefaultConfig("default", "gemini-2.5-pro", null),
         AgentKey.Openclaw to AgentDefaultConfig("default", "default", null),
         AgentKey.Agy to AgentDefaultConfig("default", "Gemini 4 Hydrogen", "medium"),
+        // Neutral: pi starts on what it was configured with, with no pick of its own.
+        AgentKey.Pi to AgentDefaultConfig("default", "default", null),
     )
 
     /** `auto` first shipped in happy-cli 1.2.1-beta.2, for Claude and Codex alike. */
@@ -143,12 +152,9 @@ object AgentDefaults {
         return modelMode
     }
 
-    /** A pi session starts with no pick of its own: nothing of Claude's, and no CLI-version gate. */
-    private val piDefaults = AgentDefaultConfig("default", "default", null)
-
-    /** getCodeAgentDefaults. */
+    /** getCodeAgentDefaults. Pi's are neutral and ungated: its `version` is the extension's, not a CLI's. */
     fun codeDefaults(flavor: String?, cliVersion: String? = null): AgentDefaultConfig {
-        if (isPiFlavor(flavor)) return piDefaults
+        if (isPiFlavor(flavor)) return codeAgentDefaults.getValue(AgentKey.Pi)
         val agent = AgentKey.normalize(flavor)
         val defaults = codeAgentDefaults.getValue(agent)
         return defaults.copy(
@@ -166,9 +172,15 @@ object AgentDefaults {
         return retiredClaudeModelModes[mode] ?: mode
     }
 
-    /** getAgentDefaultOverride: the agent's override with retired keys mapped; pi has none (it is not Claude). */
+    /**
+     * getAgentDefaultOverride: the agent's override with retired keys mapped. Pi's is its own
+     * (never Claude's), with a model and a thinking level only: it has no permission modes.
+     */
     fun override(overrides: AgentDefaultOverrides?, flavor: String?): AgentDefaultOverride {
-        if (isPiFlavor(flavor)) return AgentDefaultOverride()
+        if (isPiFlavor(flavor)) {
+            val pi = overrides?.agents?.get(AgentKey.Pi) ?: return AgentDefaultOverride()
+            return pi.copy(permissionMode = null)
+        }
         val override = overrides?.agents?.get(AgentKey.normalize(flavor)) ?: AgentDefaultOverride()
         return override.copy(
             permissionMode = retirePermissionMode(override.permissionMode),
@@ -214,8 +226,8 @@ object AgentDefaults {
      * agent left with none of the three fields is dropped, unknown keys and all.
      */
     fun set(overrides: AgentDefaultOverrides?, flavor: String?, field: AgentDefaultField, value: String?): AgentDefaultOverrides {
-        // Pi has no defaults to set; never write them into Claude's.
-        if (isPiFlavor(flavor)) return overrides ?: AgentDefaultOverrides()
+        // Pi has no permission modes to default, and nothing it sets lands in Claude's.
+        if (isPiFlavor(flavor) && field == AgentDefaultField.PermissionMode) return overrides ?: AgentDefaultOverrides()
         val key = AgentKey.normalize(flavor)
         val current = (overrides?.agents?.get(key) ?: AgentDefaultOverride()).with(field, value)
         val agents = (overrides?.agents ?: emptyMap()).toMutableMap()

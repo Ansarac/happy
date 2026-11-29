@@ -16,6 +16,7 @@
     <string name="machine_stop_daemon_confirm_message">Non potrai avviare nuove sessioni su questa macchina finché non riavvii il daemon sul computer. Le sessioni attuali resteranno attive.</string>
     <string name="machine_daemon_stopped">Daemon arrestato</string>
     <string name="machine_stop_daemon_failed">Impossibile arrestare il daemon. Potrebbe non essere in esecuzione.</string>
+    <string name="machine_cli_unknown">Non segnalato</string>
     <string name="machine_rename_title">Rinomina macchina</string>
     <string name="machine_rename_message">Dai a questa macchina un nome personalizzato. Lascia vuoto per usare il nome host predefinito.</string>
     <string name="machine_rename_placeholder">Inserisci il nome della macchina</string>

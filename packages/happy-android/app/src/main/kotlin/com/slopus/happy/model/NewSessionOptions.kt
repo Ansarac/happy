@@ -36,9 +36,24 @@ data class GitWorktree(val path: String, val branch: String)
 @Immutable
 data class WorktreeTarget(val machineId: String, val basePath: String)
 
+/** Whether a directory is a git repository, as far as a listing could tell. */
+enum class GitRepo {
+    Yes,
+
+    /** git itself said it is not one: no worktree can be made there. */
+    No,
+
+    /** Not asked, not answered (the shell call failed) or git failed for another reason. */
+    Unknown,
+}
+
+/** What listing a directory's worktrees found: the worktrees, and whether it is a repository at all. */
+@Immutable
+data class WorktreeReading(val worktrees: List<GitWorktree>, val repo: GitRepo)
+
 /** The worktrees last listed, and for which target; a listing for another target is ignored. */
 @Immutable
-data class WorktreeListing(val target: WorktreeTarget, val worktrees: List<GitWorktree>)
+data class WorktreeListing(val target: WorktreeTarget, val worktrees: List<GitWorktree>, val repo: GitRepo = GitRepo.Unknown)
 
 /** The words HomeDock writes into its pickers (English literals in happy-app). */
 @Immutable
@@ -105,7 +120,8 @@ fun NewSessionDraft.selectingAgent(
     return base.copy(
         permissionMode = defaults.permissionMode,
         modelMode = defaults.modelMode,
-        effortLevel = defaults.effortLevel ?: base.effortLevel,
+        // Pi's thinking level is its own default or none, to and from Pi: a level of one vocabulary left on the draft means nothing to the other.
+        effortLevel = if (agent == AgentType.Pi || agentType == AgentType.Pi) defaults.effortLevel else defaults.effortLevel ?: base.effortLevel,
     )
 }
 
@@ -164,7 +180,16 @@ data class NewSessionOptions(
     val offline: ComposeOffline? = null,
     /** The account's computers have been fetched; until then none listed means "not here yet". */
     val machinesSynced: Boolean = true,
+    /** Whether the draft's directory is a git repository, once its listing says; [GitRepo.Unknown] until then and for a project. */
+    val repo: GitRepo = GitRepo.Unknown,
 ) {
+    /**
+     * There is something to choose besides "no worktree" (or "main"): a new
+     * one can be made, or one exists. False for a harness that has none, and
+     * for a directory known not to be a git repository.
+     */
+    val offersWorktree: Boolean get() = worktrees.any { it.key != WorktreeSelection.NONE }
+
     /** Some computer's Happy Agent makes bots. */
     val offersBots: Boolean get() = targets.any { it.makesBots }
 
@@ -209,6 +234,10 @@ data class NewSessionOptions(
         if (resolvedMachineId != next.selectedMachineId) next = next.copy(selectedMachineId = resolvedMachineId)
         if (resolvedAgent != next.agentType) next = next.selectingAgent(resolvedAgent, picked = false, machines, overrides)
         if (!supportsWorktree && !picksWorkspaces && next.sessionType == SessionType.Worktree) {
+            next = next.copy(sessionType = SessionType.Simple, worktreeKey = null)
+        }
+        // A directory git says is no repository: a kept pick would fail the start ("Not a Git repository").
+        if (repo == GitRepo.No && next.sessionType == SessionType.Worktree) {
             next = next.copy(sessionType = SessionType.Simple, worktreeKey = null)
         }
         return next
@@ -294,14 +323,17 @@ fun resolveNewSessionOptions(
     } else {
         null
     }
+    val listed = worktrees?.takeIf { it.target == worktreeTarget }
+    val repo = listed?.repo ?: GitRepo.Unknown
     val existing = if (picksWorkspaces) {
         collectSessionWorkspaces(placeMachineIds, selectedProjectId, sessions).map { PickerOption(it.key, it.name, it.path) }
     } else {
-        worktrees?.takeIf { it.target == worktreeTarget }?.worktrees.orEmpty().map { PickerOption(it.path, it.branch, it.path) }
+        listed?.worktrees.orEmpty().map { PickerOption(it.path, it.branch, it.path) }
     }
     val createsNativeWorkspace = agentType == AgentType.Rig && picksWorkspaces && rigCreation != null
+    // Unknown (offline, not listed yet) offers it as before; only a directory known not to be a repository doesn't.
     val canCreateWorktree = createsNativeWorkspace ||
-        (agentType != AgentType.Rig && resolveWorktreeCreationMachine(choice, agentType, supportsWorktree) != null)
+        (agentType != AgentType.Rig && repo != GitRepo.No && resolveWorktreeCreationMachine(choice, agentType, supportsWorktree) != null)
     val worktreeOptions = if (!supportsWorktree && !picksWorkspaces) {
         listOf(PickerOption(WorktreeSelection.NONE, labels.noWorktree, labels.notSupportedBy(agentType.displayName)))
     } else {
@@ -310,7 +342,7 @@ fun resolveNewSessionOptions(
             // No workspace is the project's own checkout: a place with a name.
             add(PickerOption(WorktreeSelection.NONE, if (picksWorkspaces) labels.main else labels.noWorktree))
             addAll(existing)
-            draft.worktreeKey?.let { key -> if (none { it.key == key }) add(PickerOption(key, key)) }
+            if (repo != GitRepo.No) draft.worktreeKey?.let { key -> if (none { it.key == key }) add(PickerOption(key, key)) }
         }
     }
 
@@ -390,5 +422,6 @@ fun resolveNewSessionOptions(
         currentTarget = choice?.let { picked -> targets.find { it.id == picked.id } },
         offline = offline,
         machinesSynced = machinesSynced,
+        repo = repo,
     )
 }
