@@ -101,16 +101,33 @@ change is re-applied by hand, not cherry-picked. The daemon stays optional.
 
 ### Packaging
 
-pi installs packages from npm, git or a local path, and loads TypeScript
-itself. The workspace dependencies (`happy-agent`, `@slopus/happy-wire`) are not
-on npm in this fork's versions, so:
+Source stays in `packages/pi-happy`. `pnpm --filter pi-happy run bundle` builds
+one ESM file with every dependency inlined (pi's own package is a peer), and
+`.github/workflows/pi-happy-package.yml` tests, bundles, smoke-tests it in real
+pi, and pushes it to the split repository `Ansarac/pi-happy` (deploy key in the
+secret `PI_HAPPY_DEPLOY_KEY`, tag `v<version>` per new version, never forced).
+pi's git sources take a whole repository, not a subdirectory, hence the split.
 
-- development: `pi -e ./packages/pi-happy/extensions/index.ts`;
-- distribution: bundle `extensions/` and the workspace dependencies into one
-  ESM file (esbuild), keep `@earendil-works/*` and `typebox` external (pi
-  provides them; see pi `docs/packages.md`), publish the tarball on GitHub
-  Releases next to the CLI, install by unpacking it and `pi install <path>`.
-  Publishing to npm under a scope is the alternative; decide in Phase 4b.
+- install: `pi install git:github.com/Ansarac/pi-happy`; update with
+  `pi update --extensions`;
+- it loads in every pi session but stays dormant until `pi --happy`,
+  `PI_HAPPY=1` or `/happy-connect`;
+- development: `pi -e ./packages/pi-happy/extensions/index.ts --happy`.
+
+### Started from the app
+
+The daemon runs `exec pi --happy [--model …] [--thinking …]` in the tmux
+session `happy` (pi is a TUI; no tmux, no pi from the app) and refuses when
+`pi list` lacks pi-happy. A daemon-spawned pi may replace its tracked session on
+`/new` only when the daemon spawned it as pi (`spawnedAgent`) and the machineId
+matches. pi needs its provider keys in the daemon's environment: the systemd
+unit reads them through a drop-in `EnvironmentFile`, whose file must hold plain
+`KEY=VALUE` lines (systemd skips lines starting with `export`).
+
+The native Android client (`android/main`, released as `android-vX.Y.Z` by
+`.github/workflows/fork-android-release.yml`) offers Pi when the machine reports
+`cliAvailability.pi`, lists the session's own models and thinking levels, and
+keeps Settings > Agents > Pi defaults.
 
 ## Port deltas against PR #918
 
@@ -196,22 +213,18 @@ Every task adds or updates tests; all tests pass before the next task.
       daemon tests plus the PR's `daemon-session-tracking.test.ts`.
 
 ### Phase 4a: App
-Runs in parallel with Phases 2 and 3; it touches only `happy-app`.
-- [x] `flavor: 'pi'`: own name/icon instead of the unknown-flavor fallback
-      (`packages/happy-app/sources/utils/avatarHarness.ts` and the agent
-      lists). Badge: the monochrome mark of `https://pi.dev/favicon.svg`.
-- [x] Agent key for `pi`, no Claude model/permission controls, no Claude
-      overrides or CLI-version gate on sends (delta 11).
-- [ ] Session protocol from flavor `pi` renders without gaps (thinking, tool
-      cards).
-- [ ] Ship through the `release` skill (OTA), not from this worktree.
+Done in the React Native app (`happy-app`), then redone in the native Android
+client, which is what phones run (upstream removed the React Native app). No OTA:
+the Expo project belongs to upstream.
 
 ### Phase 4b: Real-world verification
-- [ ] Local smoke test without a phone: this fork's server, `pi -e ...` in a
-      terminal, `happy-agent` as the phone (list, send, history).
-- [ ] forge (Linux) and Windows: `pi -e ...` against this fork's server, app
-      on Android. Matrix below.
-- [ ] Packaging decision and bundle (Packaging).
+- [x] Local smoke test with this fork's server and `happy-agent` as the phone.
+- [x] Linux (hid8133u) with the Android client: sessions, streaming, tools,
+      terminal prompts once, phone prompts and steer, abort, `/new`, models,
+      thinking level, context usage, delete, a second session in one folder,
+      start from the app.
+- [ ] Windows: `pi --happy` against this fork's server (no start from the app:
+      no tmux).
 
 ### Phase 5: Later
 - Extension UI prompts on the phone: pi 1.7 emits `ui_prompt_start/end`
@@ -220,27 +233,9 @@ Runs in parallel with Phases 2 and 3; it touches only `happy-app`.
   UI. Design separately.
 - Push notifications at turn end and on `ui_prompt_start`.
 - One Happy session per pi session file across `/resume`.
-- Start a pi session from the app (daemon spawns `pi` in a terminal
-  multiplexer); needs app changes. The daemon rejects a second session id
-  from a PID it spawned (`sessionTracking.ts`, anti-hijack); narrow that to
-  `registeringPids` for daemon-spawned pi, or `/new` there is ignored.
-
-## Verification matrix (Phase 4b)
-
-| Check | forge | Windows |
-|---|---|---|
-| Session appears under the right machine | | |
-| Streaming text, thinking, tool calls render | | |
-| Terminal prompt shows on phone, once | | |
-| Phone prompt runs; steer while streaming | | |
-| Abort from phone | | |
-| `/new`, `/resume`: old archived, new listed | | |
-| Server down at start, then up: reconnects | | |
-| File browse, bash, search RPC | | |
-| `--no-happy` and no credentials: no effect | | |
+- Images typed in pi's terminal are not forwarded to the phone.
 
 ## Open questions
 
-- Distribution: GitHub Releases tarball or a scoped npm package.
 - Should phone RPC (bash, file write) be opt-in for pi sessions? Today Claude
   sessions expose the same handlers.

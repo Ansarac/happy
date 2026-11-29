@@ -79,3 +79,6 @@ happy-workspaces/
 
 .context/
 .happy-tmp/
+
+# Session handoff (handoff skill), never committed
+HANDOFF.md
