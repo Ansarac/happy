@@ -522,4 +522,27 @@ describe('TmuxUtilities.spawnInTmux environment', () => {
             rmSync(dir, { recursive: true, force: true });
         }
     }, 15000);
+
+    it.skipIf(!tmuxAvailable)('creates a missing named session detached instead of using a prefix-matching one (private socket)', async () => {
+        const socket = `happy-test-${process.pid}-${Date.now()}-c`;
+        const utils = new TmuxUtilities('happy');
+        const runCommand = (utils as any).runCommand.bind(utils);
+        (utils as any).runCommand = (args: string[], options?: object) =>
+            runCommand(args[0] === 'tmux' ? ['tmux', '-L', socket, ...args.slice(1)] : args, options);
+        const sessions = () => spawnSync('tmux', ['-L', socket, 'list-sessions', '-F', '#{session_name}']).stdout.toString().trim().split('\n').sort();
+        try {
+            // An unrelated session whose name starts with 'happy' must not catch the windows.
+            expect(spawnSync('tmux', ['-L', socket, 'new-session', '-d', '-s', 'happy-old']).status).toBe(0);
+            const result = await utils.spawnInTmux(['sleep 30'], { sessionName: 'happy' });
+            expect(result.error ?? '').toBe('');
+            expect(result.success).toBe(true);
+            expect(result.sessionId?.startsWith('happy:')).toBe(true);
+            expect(sessions()).toEqual(['happy', 'happy-old']);
+            const windows = (name: string) => spawnSync('tmux', ['-L', socket, 'list-windows', '-t', `=${name}`]).stdout.toString().trim().split('\n').length;
+            expect(windows('happy')).toBe(2);
+            expect(windows('happy-old')).toBe(1);
+        } finally {
+            spawnSync('tmux', ['-L', socket, 'kill-server']);
+        }
+    }, 15000);
 });

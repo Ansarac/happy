@@ -189,7 +189,7 @@ describe('daemon pi spawn', () => {
     expect(mocks.children()[0]).toMatchObject({ startedBy: 'daemon', happySessionId: 'pi-session-2' });
   });
 
-  it('uses the first existing tmux session and expands ~ in the extension path', async () => {
+  it('expands ~ in the extension path', async () => {
     mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath: "~/it's/index.ts" });
     const pending = spawnPi();
     await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
@@ -197,9 +197,64 @@ describe('daemon pi spawn', () => {
     expect(mocks.access).toHaveBeenCalledWith("/home/person/it's/index.ts");
     const [commands, tmuxOptions] = mocks.spawnInTmux.mock.calls[0];
     expect(commands[0]).toContain(`exec pi -e '/home/person/it'\\''s/index.ts'`);
-    expect(tmuxOptions.sessionName).toBe('');
+    expect(tmuxOptions.sessionName).toBe('happy');
     mocks.webhook('pi-session-1', piMetadata);
     expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+  });
+
+  it.each([
+    [{}, 'happy'],
+    [{ environmentVariables: { TMUX_SESSION_NAME: '' } }, 'happy'],
+    [{ environmentVariables: { TMUX_SESSION_NAME: '  ' } }, 'happy'],
+    [{ environmentVariables: { TMUX_SESSION_NAME: 'work' } }, 'work'],
+  ])('picks the tmux session for %j: %s', async (extra, expected) => {
+    const pending = spawnPi(extra);
+    await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+    expect(mocks.spawnInTmux.mock.calls[0][1].sessionName).toBe(expected);
+    mocks.webhook('pi-session-1', piMetadata);
+    await pending;
+  });
+
+  describe('defaults from the app', () => {
+    const launch = async (extra: Record<string, unknown>) => {
+      const pending = spawnPi(extra);
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      const command: string = mocks.spawnInTmux.mock.calls[0][0][0];
+      mocks.webhook('pi-session-1', piMetadata);
+      await pending;
+      return command;
+    };
+
+    it('passes --model and --thinking', async () => {
+      const command = await launch({ modelMode: 'anthropic/claude-sonnet-4-5', effortLevel: 'high', permissionMode: 'yolo' });
+      expect(command).toContain(`exec pi -e '${EXTENSION}' --model 'anthropic/claude-sonnet-4-5' --thinking 'high'`);
+      expect(command).not.toContain('yolo');
+    });
+
+    it('passes only the one that is given', async () => {
+      expect(await launch({ effortLevel: 'xhigh' })).toMatch(/exec pi -e '[^']+' --thinking 'xhigh'/);
+      vi.clearAllMocks();
+      expect(await launch({ modelMode: 'gpt-5:high' })).toMatch(/exec pi -e '[^']+' --model 'gpt-5:high'/);
+    });
+
+    it('omits both when absent', async () => {
+      const command = await launch({});
+      expect(command).not.toContain('--model');
+      expect(command).not.toContain('--thinking');
+    });
+
+    it.each(['', 'ultra', 'HIGH', 'high; id'])('ignores effortLevel %j', async (effortLevel) => {
+      expect(await launch({ effortLevel })).not.toContain('--thinking');
+    });
+
+    it.each(["x'; touch /tmp/pwn; '", 'a b', '$(id)', '`id`', 'a\nb', 'x'.repeat(201)])('ignores modelMode %j', async (modelMode) => {
+      expect(await launch({ modelMode })).not.toContain('--model');
+    });
+
+    it('quotes each value as one shell word', async () => {
+      const { buildPiDefaultArgs } = await import('./run');
+      expect(buildPiDefaultArgs({ modelMode: 'm', effortLevel: 'low' })).toEqual(['--model', "'m'", '--thinking', "'low'"]);
+    });
   });
 
   it('returns the tmux error without falling back to a regular spawn', async () => {

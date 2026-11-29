@@ -39,6 +39,34 @@ import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
 import { hasPersistedProcessConflict, isPidAlive, machineBootTimeMs } from './sessionLiveness';
 
+const PI_DEFAULT_TMUX_SESSION = 'happy';
+const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const PI_MODEL_PATTERN = /^[A-Za-z0-9._:/@+-]{1,200}$/;
+
+/**
+ * pi flags for the model and thinking level chosen in the app. Invalid values
+ * are dropped (pi then uses its own defaults). permissionMode does not apply to pi.
+ */
+export function buildPiDefaultArgs(options: Pick<SpawnSessionOptions, 'modelMode' | 'effortLevel'>): string[] {
+  const args: string[] = [];
+  const { modelMode, effortLevel } = options;
+  if (modelMode !== undefined && modelMode !== '') {
+    if (typeof modelMode === 'string' && PI_MODEL_PATTERN.test(modelMode)) {
+      args.push('--model', shellescape(modelMode));
+    } else {
+      logger.debug('[DAEMON RUN] Ignoring invalid modelMode for pi');
+    }
+  }
+  if (effortLevel !== undefined && effortLevel !== '') {
+    if (typeof effortLevel === 'string' && PI_THINKING_LEVELS.has(effortLevel)) {
+      args.push('--thinking', shellescape(effortLevel));
+    } else {
+      logger.debug('[DAEMON RUN] Ignoring invalid effortLevel for pi');
+    }
+  }
+  return args;
+}
+
 /** Shell-escape a string for safe interpolation into tmux commands. */
 function shellescape(s: string): string {
     return "'" + s.replace(/'/g, "'\\''") + "'";
@@ -316,10 +344,16 @@ export async function startDaemon(): Promise<void> {
       directoryCreated: boolean,
       extensionPath: string,
     ): Promise<SpawnSessionResult> => {
-      const tmuxSessionName = extraEnv.TMUX_SESSION_NAME ?? '';
-      logger.debug(`[DAEMON RUN] Spawning pi in tmux session: ${tmuxSessionName || 'current/most recent session'}`);
+      // pi gets its own tmux session ('happy', created detached when missing)
+      // instead of the first existing one, unless the app names a session.
+      const tmuxSessionName = extraEnv.TMUX_SESSION_NAME?.trim() || PI_DEFAULT_TMUX_SESSION;
+      logger.debug(`[DAEMON RUN] Spawning pi in tmux session: ${tmuxSessionName}`);
 
-      const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(`exec pi -e ${shellescape(extensionPath)}`, extraEnv);
+      const piArgs = buildPiDefaultArgs(options);
+      const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(
+        `exec pi -e ${shellescape(extensionPath)}${piArgs.map((arg) => ` ${arg}`).join('')}`,
+        extraEnv,
+      );
       const tmuxEnv: Record<string, string> = {};
       const childEnv: NodeJS.ProcessEnv = {
         ...buildSessionChildEnvironment(ambientEnvironment, extraEnv),
@@ -344,8 +378,7 @@ export async function startDaemon(): Promise<void> {
         return { type: 'error', errorMessage: `Failed to start pi in tmux: ${tmuxResult.error ?? 'unknown error'}` };
       }
       logger.debug(`[DAEMON RUN] Spawned pi in tmux: ${tmuxResult.sessionId}, PID: ${tmuxResult.pid}`);
-      const sessionLabel = tmuxSessionName || tmuxResult.sessionId?.split(':')[0] || 'current/most recent session';
-      return trackTmuxSpawn(tmuxResult, tmuxSessionName, sessionLabel, options.directory, directoryCreated, 'pi');
+      return trackTmuxSpawn(tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi');
     };
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
