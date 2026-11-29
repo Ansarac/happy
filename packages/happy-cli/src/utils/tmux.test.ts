@@ -482,7 +482,7 @@ describe('TmuxUtilities.spawnInTmux environment', () => {
         const newWindow = calls.find((c) => c[0] === 'new-window')!;
         // Flags and target come before the command, which is last.
         expect(newWindow[newWindow.length - 1]).toBe('echo hi');
-        expect(newWindow.slice(newWindow.indexOf('-P'))).toEqual(['-P', '-F', '#{pane_pid}', '-t', 'sess', 'echo hi']);
+        expect(newWindow.slice(newWindow.indexOf('-P'))).toEqual(['-P', '-F', '#{pane_pid}', '-t', 'sess:', 'echo hi']);
         expect(newWindow.filter((a) => a === '-t')).toHaveLength(1);
         const eFlags = newWindow.flatMap((a, i) => (newWindow[i - 1] === '-e' ? [a] : []));
         expect(eFlags).toEqual([
@@ -541,6 +541,27 @@ describe('TmuxUtilities.spawnInTmux environment', () => {
             const windows = (name: string) => spawnSync('tmux', ['-L', socket, 'list-windows', '-t', `=${name}`]).stdout.toString().trim().split('\n').length;
             expect(windows('happy')).toBe(2);
             expect(windows('happy-old')).toBe(1);
+        } finally {
+            spawnSync('tmux', ['-L', socket, 'kill-server']);
+        }
+    }, 15000);
+
+    it.skipIf(!tmuxAvailable)('a second spawn lands in the session even when a window is named happy-… (private socket)', async () => {
+        const socket = `happy-test-${process.pid}-${Date.now()}-d`;
+        const utils = new TmuxUtilities('happy');
+        const runCommand = (utils as any).runCommand.bind(utils);
+        (utils as any).runCommand = (args: string[], options?: object) =>
+            runCommand(args[0] === 'tmux' ? ['tmux', '-L', socket, ...args.slice(1)] : args, options);
+        try {
+            // The daemon names its windows happy-<ts>-<agent>; a bare `-t happy` matched
+            // such a window by prefix and new-window failed with "index 1 in use".
+            const first = await utils.spawnInTmux(['sleep 30'], { sessionName: 'happy', windowName: 'happy-1-pi' });
+            expect(first.error ?? '').toBe('');
+            const second = await utils.spawnInTmux(['sleep 30'], { sessionName: 'happy', windowName: 'happy-2-pi' });
+            expect(second.error ?? '').toBe('');
+            expect(second.success).toBe(true);
+            const names = spawnSync('tmux', ['-L', socket, 'list-windows', '-t', '=happy', '-F', '#{window_name}']).stdout.toString().trim().split('\n');
+            expect(names).toEqual(expect.arrayContaining(['happy-1-pi', 'happy-2-pi']));
         } finally {
             spawnSync('tmux', ['-L', socket, 'kill-server']);
         }

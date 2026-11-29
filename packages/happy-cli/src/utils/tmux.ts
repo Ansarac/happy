@@ -829,7 +829,10 @@ export class TmuxUtilities {
             // parsing at the first non-option argument, so anything after the
             // command would become part of the command itself.
             // -P -F prints the pane PID immediately.
-            createWindowArgs.push('-P', '-F', '#{pane_pid}', '-t', sessionName);
+            // 'name:' is the session. A bare 'name' is matched against window names
+            // first, and our windows are named 'happy-…': -t happy picked one of them
+            // and new-window failed with "index N in use".
+            createWindowArgs.push('-P', '-F', '#{pane_pid}', '-t', `${sessionName}:`);
 
             // Add the command to run in the window (runs immediately when window is created)
             createWindowArgs.push(fullCommand);

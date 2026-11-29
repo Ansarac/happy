@@ -203,7 +203,10 @@ export class ApiMachineClient {
                     return { type: 'requestToApproveDirectoryCreation', directory: result.directory };
 
                 case 'error':
-                    throw new Error(result.errorMessage);
+                    // Answer, don't throw: a thrown error reaches the app as a bare
+                    // {error} that it cannot read, so the reason never shows.
+                    logger.debug(`[API MACHINE] Spawn failed: ${result.errorMessage}`);
+                    return { type: 'error', errorMessage: result.errorMessage };
             }
         });
 

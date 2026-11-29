@@ -91,6 +91,25 @@ describe('ApiMachineClient Codex fork RPCs', () => {
         }));
     });
 
+    it('answers a failed spawn with {type: error} instead of throwing', async () => {
+        const spawnSession = vi.fn().mockResolvedValue({ type: 'error', errorMessage: 'pi sessions run in tmux' });
+
+        const { ApiMachineClient } = await import('./apiMachine');
+        const client = new ApiMachineClient('token', machineClient());
+        client.setRPCHandlers({
+            spawnSession,
+            stopSession: vi.fn(),
+            requestShutdown: vi.fn(),
+        });
+
+        const result = await handlersFrom(client).get('machine-1:spawn-happy-session')?.({
+            directory: '/tmp/project',
+            agent: 'pi',
+        });
+
+        expect(result).toEqual({ type: 'error', errorMessage: 'pi sessions run in tmux' });
+    });
+
     it('lists Codex rewind points from thread/read', async () => {
         codexClientMethods.readThread.mockResolvedValue({
             thread: {
