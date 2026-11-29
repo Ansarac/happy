@@ -8,9 +8,9 @@ computer running pi transcribe it with the same Gemini-on-Databricks call as
 edited and sent. Audio and text travel only as session RPC, sealed with the
 session key, so the Happy server sees ciphertext and holds no secret.
 
-## RPC contract (`<sessionId>:transcribe`)
+## RPC contract (`<sessionId>:transcribe` and `<machineId>:transcribe`)
 
-Request (JSON, sealed like every session RPC):
+Request (JSON, sealed like every session or machine RPC):
 
 ```json
 { "audio": "<standard base64 of the file bytes>", "mimeType": "audio/mp4" }
@@ -32,10 +32,10 @@ Response:
 
 - An empty `text` with `success: true` means no speech.
 - `error` is short, human-readable, and never contains the token or the audio.
-- An old pi-happy without the handler answers with the RPC layer's
-  method-not-found error; the phone says to update pi-happy.
+- An old pi-happy or happy-cli daemon without the handler answers with the RPC
+  layer's method-not-found error; the phone says to update it on the computer.
 
-## Transcription (pi-happy)
+## Transcription (`pi-happy` and `happy-cli` daemon)
 
 Same environment and behaviour as dictate.ts: `DATABRICKS_TOKEN` (required),
 `DATABRICKS_GEMINI_BASE`, `DATABRICKS_STT_MODEL` (default carbon),
@@ -47,11 +47,12 @@ through axios so `https_proxy` is honoured like the rest of pi-happy.
 
 ## Android
 
-Shown only in a pi session (`metadata.isPi()`) that is online. Tap: ask
-RECORD_AUDIO, record; tap again: stop and transcribe; a cancel control drops
-the clip. While transcribing the button shows progress; the RPC waits up to
-35 s. The text goes in at the cursor, separated by a space from adjacent text.
-The temporary file is deleted afterwards.
+Shown in an online pi session (`metadata.isPi()`) and in a new-session compose
+chat when Pi is selected and the chosen computer's Happy CLI daemon is online
+(not while starting). Tap: ask RECORD_AUDIO, record; tap again: stop and
+transcribe; a cancel control drops the clip. While transcribing the button shows
+progress; the RPC waits up to 35 s. The text goes in at the cursor, separated by
+a space from adjacent text. The temporary file is deleted afterwards.
 
 Send while recording or transcribing stops the clip and sends the words once
 they are in the input (enter in dictate.ts); the mic's stop only inserts them.
@@ -61,5 +62,5 @@ placeholder says that Send sends it right away.
 
 ## Later
 
-- Home's new-session composer (no session yet): a machine RPC on the daemon.
-- Claude/Codex sessions: the same handler in happy-cli.
+- Retry after a failed transcription; keep the clip when the app goes to the
+  background.

@@ -34,6 +34,7 @@ import {
     forkCodexThread,
     listCodexRewindPoints,
 } from '@/codex/codexThreadFork';
+import { transcribe } from '@/daemon/transcribe';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -172,6 +173,9 @@ export class ApiMachineClient {
         // null = unrestricted: the daemon serves the whole machine, and its
         // process.cwd() is an accident of where it was started, not a workspace.
         registerCommonHandlers(this.rpcHandlerManager, null);
+
+        // Phone dictation before a session exists (docs/plans/pi-happy-dictation.md).
+        this.rpcHandlerManager.registerHandler('transcribe', transcribe);
     }
 
     setRPCHandlers({
