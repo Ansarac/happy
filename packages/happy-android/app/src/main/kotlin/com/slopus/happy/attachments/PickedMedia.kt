@@ -1,6 +1,7 @@
 package com.slopus.happy.attachments
 
 import com.slopus.happy.model.SessionMetadata
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRigV1
 
 /** What a pick in the attachment sheet is: a gallery photo, a gallery video, or any file. */
@@ -76,17 +77,21 @@ data class AttachAccepts(
         /** A relay chat with no session yet (the compose chat): pictures. */
         val RelayPictures = AttachAccepts(photos = true, videos = false, files = false, maxFileBytes = MAX_NORMALIZED_FILE_SIZE.toLong())
 
+        /** A pi session (`pi-happy` >= 0.4.0): pictures and non-video files up to the server's 10 MB. */
+        val PiRelay = AttachAccepts(photos = true, videos = false, files = true, maxFileBytes = MAX_NORMALIZED_FILE_SIZE.toLong())
+
         /** Nothing: the session takes no attachments. */
         val None = AttachAccepts(photos = false, videos = false, files = false, maxFileBytes = 0)
 
         /**
-         * A relay session: pictures where it takes them; with a rig v1
-         * policy, what the policy lists (videos when it takes `video/`,
-         * the File tab when it takes anything else), within its size and
-         * the server's 10 MB.
+         * A relay session: pictures where it takes them; for pi, pictures and
+         * files; with a rig v1 policy, what the policy lists (videos when it
+         * takes `video/`, the File tab when it takes anything else), within
+         * its size and the server's 10 MB.
          */
         fun relay(metadata: SessionMetadata?, canUseAttachments: Boolean): AttachAccepts {
             if (!canUseAttachments) return None
+            if (metadata.isPi()) return PiRelay
             val policy = if (metadata.isRigV1()) metadata.rigAttachmentPolicy() else null
             if (policy == null) return RelayPictures
             val max = minOf(policy.maxBytes.toLong().takeIf { it > 0 } ?: Long.MAX_VALUE, MAX_NORMALIZED_FILE_SIZE.toLong())

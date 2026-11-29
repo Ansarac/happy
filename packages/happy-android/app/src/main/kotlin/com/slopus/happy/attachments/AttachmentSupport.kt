@@ -1,7 +1,9 @@
 package com.slopus.happy.attachments
 
 import com.slopus.happy.model.SessionMetadata
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRigV1
+import com.slopus.happy.model.piCanUseAttachments
 import com.slopus.happy.sync.rigCanUseAttachments
 
 // attachmentSupport.ts: which agents take images, and what a send does with
@@ -53,7 +55,11 @@ fun imageAttachmentSendPlan(metadata: SessionMetadata?, text: String, attachment
     flavor = metadata?.flavor,
     text = text,
     attachmentCount = attachmentCount,
-    supportsAttachments = if (metadata.isRigV1()) metadata.rigCanUseAttachments() else null,
+    supportsAttachments = when {
+        metadata.isRigV1() -> metadata.rigCanUseAttachments()
+        metadata.isPi() -> metadata.piCanUseAttachments()
+        else -> null
+    },
 )
 
 /** The rig's policy, for rig v1 sessions only. */

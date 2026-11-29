@@ -14,6 +14,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -190,7 +191,7 @@ class AttachmentTransferTest {
         assertEquals(0, result.failed)
         assertEquals(listOf("a.jpg", "b.jpg"), result.uploaded.map { it.name })
         val first = result.uploaded.first()
-        assertEquals(UploadedAttachment(first.ref, "a.jpg", 1234, 4032, 3024), first)
+        assertEquals(UploadedAttachment(first.ref, "a.jpg", 1234, 4032, 3024, mimeType = "image/jpeg"), first)
 
         // Encrypted with the key the CLI derives from the session's data key.
         val blobKey = AccountEncryption.blobKeyForDataKey(server.dataKey("s1"))
@@ -262,9 +263,11 @@ class AttachmentTransferTest {
         )
         val withThumb = fileEventRecord(UploadedAttachment("r", "b.png", 5, 2, 1, thumbhash = "abc"), id = "e2", time = 8)
         assertEquals("""{"width":2,"height":1,"thumbhash":"abc"}""", ((((withThumb["content"] as JsonObject)["data"] as JsonObject)["ev"] as JsonObject)["image"]).toString())
-        // Without dimensions there is no image block.
-        val file = fileEventRecord(UploadedAttachment("r", "c.bin", 5, 0, 0), id = "e3", time = 9)
-        assertFalse((((file["content"] as JsonObject)["data"] as JsonObject)["ev"] as JsonObject).containsKey("image"))
+        // Without dimensions there is no image block; mimeType is carried when present.
+        val file = fileEventRecord(UploadedAttachment("r", "c.bin", 5, 0, 0, mimeType = "application/pdf"), id = "e3", time = 9)
+        val fileEv = (((file["content"] as JsonObject)["data"] as JsonObject)["ev"] as JsonObject)
+        assertFalse(fileEv.containsKey("image"))
+        assertEquals(JsonPrimitive("application/pdf"), fileEv["mimeType"])
         assertEquals(2, fileEventRecords(listOf(UploadedAttachment("r", "a", 1, 1, 1), UploadedAttachment("s", "b", 1, 1, 1))).size)
     }
 

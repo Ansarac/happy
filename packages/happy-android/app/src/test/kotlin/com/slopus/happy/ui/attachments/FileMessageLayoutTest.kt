@@ -151,4 +151,15 @@ class FileMessageLayoutTest {
         rule.node(ToolTags.INLINE).assertDoesNotExist()
         rule.node(ToolTags.COMPACT).assertDoesNotExist()
     }
+
+    @Test
+    fun nonImageFileShowsDocumentCardWithoutDownloadingPicture() {
+        val attachments = FakeAttachments(byteArrayOf(1, 2, 3))
+        show(input("""{"ref":"r-pdf","name":"report.pdf","size":2048,"mimeType":"application/pdf"}"""), attachments)
+        rule.node(FileMessageTags.DOCUMENT).assertExists()
+        rule.node(FileMessageTags.IMAGE).assertDoesNotExist()
+        rule.node(FileMessageTags.ERROR).assertDoesNotExist()
+        rule.node(FileMessageTags.NAME).assertTextEquals("report.pdf")
+        assertEquals(0, attachments.loads.get())
+    }
 }

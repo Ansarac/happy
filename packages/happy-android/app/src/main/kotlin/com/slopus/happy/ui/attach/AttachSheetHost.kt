@@ -396,7 +396,7 @@ fun AttachSheet(
             onManage = { permissions.launch(GalleryAccess.permissions()) },
             onBrowse = { browse.launch(accepts.fileTypes?.toTypedArray() ?: arrayOf("*/*")) },
             onFilesGallery = {
-                val type = if (accepts.files || accepts.videos) ActivityResultContracts.PickVisualMedia.ImageAndVideo else ActivityResultContracts.PickVisualMedia.ImageOnly
+                val type = if (accepts.videos) ActivityResultContracts.PickVisualMedia.ImageAndVideo else ActivityResultContracts.PickVisualMedia.ImageOnly
                 galleryFiles.launch(PickVisualMediaRequest.Builder().setMediaType(type).build())
             },
             onPaste = ::paste,
