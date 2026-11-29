@@ -204,3 +204,32 @@ export function decryptBoxBundle(bundle: Uint8Array, recipientSecretKey: Uint8Ar
     return decrypted ? new Uint8Array(decrypted) : null;
 }
 
+// --- Binary blob encryption (session attachments) ---
+
+export function deriveBlobKey(encryptionKey: Uint8Array, variant: 'legacy' | 'dataKey'): Uint8Array {
+    return deriveKey(encryptionKey, 'Happy Blobs', variant === 'dataKey' ? ['session'] : ['master']);
+}
+
+export function encryptBlob(data: Uint8Array, key: Uint8Array): Uint8Array {
+    const nonce = getRandomBytes(tweetnacl.secretbox.nonceLength);
+    const dataStandalone = data.byteOffset === 0 && data.buffer.byteLength === data.length ? data : data.slice();
+    const keyStandalone = key.byteOffset === 0 && key.buffer.byteLength === key.length ? key : key.slice();
+    const encrypted = tweetnacl.secretbox(dataStandalone, nonce, keyStandalone);
+    const result = new Uint8Array(nonce.length + encrypted.length);
+    result.set(nonce, 0);
+    result.set(encrypted, nonce.length);
+    return result;
+}
+
+export function decryptBlob(bundle: Uint8Array, key: Uint8Array): Uint8Array | null {
+    if (bundle.length < tweetnacl.secretbox.nonceLength + tweetnacl.secretbox.overheadLength) {
+        return null;
+    }
+    const nonce = bundle.slice(0, tweetnacl.secretbox.nonceLength);
+    const ciphertext = bundle.slice(tweetnacl.secretbox.nonceLength);
+    const keyStandalone = key.byteOffset === 0 && key.buffer.byteLength === key.length ? key : key.slice();
+    const decrypted = tweetnacl.secretbox.open(ciphertext, nonce, keyStandalone);
+    return decrypted ? new Uint8Array(decrypted) : null;
+}
+
+

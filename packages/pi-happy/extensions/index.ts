@@ -8,10 +8,12 @@ import type { PiHappyCredentials } from './credentials';
 import { loadCredentials } from './credentials';
 import { PiSessionMapper, usageFromPiMessage } from './event-mapper';
 import { HappySessionClient } from './happy-session-client';
+import type { InboundAttachmentOutcome } from './attachments';
 import {
   createInboundHandler,
   createInboundSerializer,
   registerInboundMessageBridge,
+  type DeferredInboundItem,
   type InboundSerializer,
 } from './inbound-messages';
 import { applyMetadataPatch, collectMetadataPatch, syncModelMetadata } from './metadata-sync';
@@ -92,7 +94,7 @@ type BridgeRuntime = PiHappyRuntimeSession & {
    * session starts next, even when the Happy session is replaced in between: the
    * user typed it on their phone and expects pi to see it.
    */
-  pendingInbound: UserMessage[];
+  pendingInbound: Array<DeferredInboundItem | UserMessage>;
   /** Phone model/effort requests already reported in the terminal (see InboundMessageBridgeOptions.warned). */
   inboundWarnings: Set<string>;
   /** Keeps phone messages in order across bridges and the drain of deferred ones. */
@@ -313,8 +315,12 @@ async function maybeNotifyDaemon(runtime: BridgeRuntime, daemonStateFile: string
 
 const MAX_PENDING_INBOUND = 50;
 
-function deferInboundMessage(runtime: BridgeRuntime, message: UserMessage): void {
-  runtime.pendingInbound.push(message);
+function deferInboundMessage(
+  runtime: BridgeRuntime,
+  message: UserMessage,
+  attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>,
+): void {
+  runtime.pendingInbound.push({ message, attachments });
   if (runtime.pendingInbound.length > MAX_PENDING_INBOUND) {
     runtime.pendingInbound.shift();
   }
@@ -336,12 +342,13 @@ function drainPendingInbound(runtime: BridgeRuntime): void {
       runtime.uiManager?.recordReceived();
     },
     onError: error => recordFailure(runtime, 'client.userMessage', error),
-    onDeferred: message => deferInboundMessage(runtime, message),
+    onDeferred: (message, attachments) => deferInboundMessage(runtime, message, attachments),
     warned: runtime.inboundWarnings,
   });
 
-  for (const message of runtime.pendingInbound.splice(0)) {
-    runtime.inboundSerializer.run(() => handle(message));
+  for (const entry of runtime.pendingInbound.splice(0)) {
+    const item: DeferredInboundItem = 'message' in entry ? entry : { message: entry };
+    runtime.inboundSerializer.run(() => handle(item.message, item.attachments));
   }
 }
 
@@ -463,7 +470,7 @@ async function connectNewSession(
     onError: error => {
       recordFailure(runtime, 'client.userMessage', error);
     },
-    onDeferred: message => deferInboundMessage(runtime, message),
+    onDeferred: (message, attachments) => deferInboundMessage(runtime, message, attachments),
     warned: runtime.inboundWarnings,
     serializer: runtime.inboundSerializer,
   });
@@ -496,9 +503,13 @@ async function keepSessionAcrossReload(
   const client = runtime.client!;
   runtime.uiManager?.rebind(ctx.hasUI, ctx.ui);
 
-  // Tools, commands, the model list, the model and the thinking level can differ after a reload.
+  // Tools, commands, the model list, the model, the thinking level and the
+  // package version can differ after a reload.
   const patch = collectMetadataPatch(pi, ctx);
-  await client.updateMetadata(metadata => applyMetadataPatch(metadata, patch), { budgetMs: RELOAD_METADATA_BUDGET_MS });
+  await client.updateMetadata(
+    metadata => ({ ...applyMetadataPatch(metadata, patch), version: packageJson.version }),
+    { budgetMs: RELOAD_METADATA_BUDGET_MS },
+  );
 }
 
 function bindUiManager(runtime: BridgeRuntime, ctx: PiHappyExtensionContext): ConnectionUIManager {
@@ -578,7 +589,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       live,
       uiManager: runtime.uiManager!,
       shutdownActiveSession: () => shutdownActiveSession(runtime, ctx),
-      deferInboundMessage: message => deferInboundMessage(runtime, message),
+      deferInboundMessage: (message, attachments) => deferInboundMessage(runtime, message, attachments),
       inboundSerializer: runtime.inboundSerializer,
       startedByDaemon: () => runtime.startedByDaemon === true,
       getClient: () => runtime.client,

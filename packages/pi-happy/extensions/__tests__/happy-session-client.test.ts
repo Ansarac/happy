@@ -4,9 +4,11 @@ import {
   decodeBase64,
   decrypt,
   decryptBoxBundle,
+  deriveBlobKey,
   deriveContentKeyPair,
   encodeBase64,
   encrypt,
+  encryptBlob,
   getRandomBytes,
 } from 'happy-agent/encryption';
 
@@ -860,5 +862,81 @@ describe('HappySessionClient', () => {
       expect(vi.getTimerCount()).toBe(0);
       await client.close();
     });
+  });
+
+  it('claims preceding file events per user message and sends Bearer only to same-origin download URLs', async () => {
+    const session = makeSession({ seq: 1, encryptionVariant: 'dataKey' });
+    const blobKey = deriveBlobKey(session.encryptionKey, 'dataKey');
+    const plainA = new Uint8Array([10, 20, 30]);
+    const plainB = new Uint8Array([40, 50]);
+    const encA = encryptBlob(plainA, blobKey);
+    const encB = encryptBlob(plainB, blobKey);
+
+    mockAxiosPost.mockImplementation(async (url: string, body: any) => {
+      if (url.endsWith('/attachments/request-download')) {
+        if (body.ref === 'ref-s3') {
+          return { data: { downloadUrl: 'https://s3.example.com/bucket/ref-s3?sig=1' } };
+        }
+        return { data: { downloadUrl: 'https://server.test/v1/blobs/ref-local' } };
+      }
+      throw new Error(`unexpected post ${url}`);
+    });
+    const getHeaders: Record<string, Record<string, string>> = {};
+    mockAxiosGet.mockImplementation(async (url: string, config: any) => {
+      getHeaders[url] = config?.headers ?? {};
+      const buf = url.includes('ref-s3') ? encA : encB;
+      return { data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    });
+
+    const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', session, {});
+    (client as any).lastSeq = 1;
+    const received: Array<{ text: string; outcomes: unknown[] }> = [];
+    client.onUserMessage(async (msg, attachments) => {
+      received.push({ text: msg.content.text, outcomes: await Promise.all(attachments ?? []) });
+    });
+
+    const emitMsg = (seq: number, payload: unknown) => {
+      socketControl.emit('update', {
+        id: `u-${seq}`,
+        seq,
+        body: {
+          t: 'new-message',
+          sid: session.id,
+          message: {
+            id: `m-${seq}`,
+            seq,
+            localId: null,
+            content: { t: 'encrypted', c: encryptContent(session, payload) },
+            createdAt: seq,
+            updatedAt: seq,
+          },
+        },
+        createdAt: seq,
+      });
+    };
+
+    emitMsg(2, {
+      role: 'session',
+      content: { type: 'session', data: { id: 'f1', time: 1, role: 'user', ev: { t: 'file', ref: 'ref-s3', name: 'a.bin', size: 3 } } },
+    });
+    emitMsg(3, { role: 'user', content: { type: 'text', text: 'first' } });
+    emitMsg(4, {
+      role: 'session',
+      content: { type: 'session', data: { id: 'f2', time: 2, role: 'user', ev: { t: 'file', ref: 'ref-local', name: 'b.bin', size: 2 } } },
+    });
+    emitMsg(5, { role: 'user', content: { type: 'text', text: 'second' } });
+
+    await waitFor(() => expect(received).toHaveLength(2));
+    expect(received[0]).toEqual({
+      text: 'first',
+      outcomes: [{ ok: true, name: 'a.bin', data: plainA, mimeType: undefined }],
+    });
+    expect(received[1]).toEqual({
+      text: 'second',
+      outcomes: [{ ok: true, name: 'b.bin', data: plainB, mimeType: undefined }],
+    });
+    expect(getHeaders['https://s3.example.com/bucket/ref-s3?sig=1']).toEqual({});
+    expect(getHeaders['https://server.test/v1/blobs/ref-local']).toEqual({ Authorization: 'Bearer test-token' });
+    await client.close();
   });
 });

@@ -11,6 +11,7 @@ import type {
   PiHappyCommandOptions,
   PiHappyEventMap,
   PiHappyExtensionContext,
+  PiHappyUserContent,
 } from '../../extensions/types';
 
 export type RegisteredHandlers = {
@@ -18,7 +19,7 @@ export type RegisteredHandlers = {
 };
 
 export type SentUserMessageRecord = {
-  content: string;
+  content: PiHappyUserContent;
   options?: { deliverAs?: 'steer' | 'followUp' };
 };
 
@@ -141,7 +142,7 @@ export function createPiHarness(overrides: Partial<PiHappyExtensionContext> = {}
   const widgetHistory: Array<string[] | undefined> = [];
   const flagValues: Record<string, unknown> = {};
 
-  const sendUserMessage = vi.fn((content: string, options?: { deliverAs?: 'steer' | 'followUp' }) => {
+  const sendUserMessage = vi.fn((content: PiHappyUserContent, options?: { deliverAs?: 'steer' | 'followUp' }) => {
     sentUserMessages.push({ content, options });
   });
 

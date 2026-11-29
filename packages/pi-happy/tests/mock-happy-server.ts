@@ -4,7 +4,14 @@ import { createServer, type IncomingMessage, type Server as HttpServer, type Ser
 import type { AddressInfo } from 'node:net';
 
 import type { SessionEnvelope } from '@slopus/happy-wire';
-import { decodeBase64, decrypt, encodeBase64, encrypt } from 'happy-agent/encryption';
+import {
+  decodeBase64,
+  decrypt,
+  deriveBlobKey,
+  encodeBase64,
+  encrypt,
+  encryptBlob,
+} from 'happy-agent/encryption';
 import { Server as SocketIoServer, type Socket as ServerSocket } from 'socket.io';
 
 export type MockHappyServerConfig = {
@@ -149,6 +156,7 @@ export class MockHappyServer {
   private httpServer: HttpServer | null = null;
   private ioServer: SocketIoServer | null = null;
   private readonly sessions = new Map<string, MockSessionRecord>();
+  private readonly blobs = new Map<string, Uint8Array>();
   readonly createdSessions: MockSessionRecord[] = [];
   readonly messagePollRequests: MockMessagePollRequest[] = [];
 
@@ -401,6 +409,50 @@ export class MockHappyServer {
     return stored;
   }
 
+  emitIncomingAttachment(
+    sessionId: string,
+    attachment: { name: string; data: Uint8Array; image?: { width: number; height: number } },
+  ): MockStoredMessage {
+    const ref = `sessions/${sessionId}/attachments/${randomUUID()}.enc`;
+    const blobKey = deriveBlobKey(this.secret, 'legacy');
+    this.blobs.set(ref, encryptBlob(attachment.data, blobKey));
+
+    const stored = this.addStoredMessage(
+      sessionId,
+      {
+        role: 'session',
+        content: {
+          type: 'session',
+          data: {
+            id: randomUUID(),
+            time: Date.now(),
+            role: 'user',
+            ev: {
+              t: 'file',
+              ref,
+              name: attachment.name,
+              size: attachment.data.length,
+              ...(attachment.image ? { image: attachment.image } : {}),
+            },
+          },
+        },
+      },
+      'mobile',
+    );
+    const session = this.getSession(sessionId);
+    session.socket?.emit('update', {
+      id: randomUUID(),
+      seq: stored.seq,
+      body: {
+        t: 'new-message',
+        sid: sessionId,
+        message: this.publicMessage(stored),
+      },
+      createdAt: Date.now(),
+    });
+    return stored;
+  }
+
   async callRpc(sessionId: string, method: string, params: unknown, timeoutMs: number = 10_000): Promise<unknown> {
     const session = this.getSession(sessionId);
     const socket = session.socket;
@@ -607,6 +659,38 @@ export class MockHappyServer {
         res.end(JSON.stringify({ messages: responseMessages }));
         return;
       }
+    }
+
+    const downloadReqMatch = url.pathname.match(/^\/v1\/sessions\/([^/]+)\/attachments\/request-download$/);
+    if (req.method === 'POST' && downloadReqMatch) {
+      this.assertAuth(req);
+      const body = await readJsonBody(req);
+      const ref = isRecord(body) && typeof body.ref === 'string' ? body.ref : '';
+      if (!this.blobs.has(ref)) {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ error: 'Blob not found' }));
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ downloadUrl: `${this.serverUrl}/blobs?ref=${encodeURIComponent(ref)}` }));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/blobs') {
+      this.assertAuth(req);
+      const ref = url.searchParams.get('ref') ?? '';
+      const blob = this.blobs.get(ref);
+      if (!blob) {
+        res.statusCode = 404;
+        res.end('Not found');
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.end(Buffer.from(blob));
+      return;
     }
 
     res.statusCode = 404;

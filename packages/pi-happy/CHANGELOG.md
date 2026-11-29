@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0]
+
+### Added
+
+- **Photo and file attachments from the phone.** Preceding session-protocol `file` events are downloaded and decrypted with the session's blob key (`Happy Blobs`) and delivered with the user message that follows them, in arrival order. PNG, JPEG, GIF and WebP images go to pi inline as `ImageContent` when the active model accepts `image` input; any other file (and images when the active model is text-only) is saved under `.happy/attachments/` in the session's working directory and referenced in the prompt. Image- or file-only messages without caption text are delivered instead of dropped.
+
 ## [0.3.0]
 
 ### Added

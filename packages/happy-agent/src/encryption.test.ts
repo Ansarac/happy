@@ -19,6 +19,9 @@ import {
     decrypt,
     libsodiumEncryptForPublicKey,
     decryptBoxBundle,
+    deriveBlobKey,
+    encryptBlob,
+    decryptBlob,
     authChallenge,
 } from './encryption';
 
@@ -358,3 +361,38 @@ describe('getRandomBytes', () => {
         expect(a).not.toEqual(b);
     });
 });
+
+describe('blob encryption', () => {
+    it('round-trips binary data for both dataKey and legacy session keys', () => {
+        const key = getRandomBytes(32);
+        const data = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+        for (const variant of ['dataKey', 'legacy'] as const) {
+            const blobKey = deriveBlobKey(key, variant);
+            expect(blobKey.length).toBe(32);
+            const encrypted = encryptBlob(data, blobKey);
+            expect(encrypted.length).toBe(24 + 16 + data.length);
+            expect(decryptBlob(encrypted, blobKey)).toEqual(data);
+        }
+        expect(deriveBlobKey(key, 'dataKey')).not.toEqual(deriveBlobKey(key, 'legacy'));
+    });
+
+    it('returns null on truncated or tampered bundles or the wrong key', () => {
+        const blobKey = deriveBlobKey(getRandomBytes(32), 'dataKey');
+        const otherKey = deriveBlobKey(getRandomBytes(32), 'dataKey');
+        const encrypted = encryptBlob(new Uint8Array([1, 2, 3]), blobKey);
+        expect(decryptBlob(new Uint8Array(39), blobKey)).toBeNull();
+        expect(decryptBlob(encrypted, otherKey)).toBeNull();
+        const tampered = encrypted.slice();
+        tampered[tampered.length - 1] ^= 1;
+        expect(decryptBlob(tampered, blobKey)).toBeNull();
+    });
+
+    it('works when inputs are subarray views over a larger buffer', () => {
+        const backing = getRandomBytes(100);
+        const key = backing.subarray(10, 42);
+        const data = backing.subarray(50, 75);
+        const encrypted = encryptBlob(data, key);
+        expect(decryptBlob(encrypted, key)).toEqual(data);
+    });
+});
+

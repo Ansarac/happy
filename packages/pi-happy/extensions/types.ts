@@ -28,6 +28,11 @@ export interface PiHappyUiLike {
 /** pi thinking levels (pi-agent-core `ThinkingLevel`); kept as a string for older/newer pi. */
 export type PiHappyThinkingLevel = string;
 
+/** pi user-message content blocks (`@earendil-works/pi-ai` `TextContent | ImageContent`). */
+export type PiHappyTextContent = { type: 'text'; text: string };
+export type PiHappyImageContent = { type: 'image'; data: string; mimeType: string };
+export type PiHappyUserContent = string | Array<PiHappyTextContent | PiHappyImageContent>;
+
 /**
  * The parts of a pi `Model` this extension reads. Everything except `name` is
  * optional so minimal test doubles and older pi versions still type-check; the
@@ -39,6 +44,8 @@ export interface PiHappyModelLike {
   provider?: string;
   contextWindow?: number;
   reasoning?: boolean;
+  /** Modalities the model accepts (`['text', 'image']` on vision models); absent in minimal test doubles. */
+  input?: readonly string[];
   /** pi `ThinkingLevelMap`: level -> provider value, `null` marks a level unsupported. */
   thinkingLevelMap?: Partial<Record<string, unknown>>;
 }
@@ -199,7 +206,7 @@ export interface PiExtensionApiLike {
     eventName: K,
     handler: (event: PiHappyEventMap[K], ctx: PiHappyExtensionContext) => void | Promise<void>,
   ): void;
-  sendUserMessage(content: string, options?: { deliverAs?: 'steer' | 'followUp' }): void;
+  sendUserMessage(content: PiHappyUserContent, options?: { deliverAs?: 'steer' | 'followUp' }): void;
   getAllTools(): PiHappyToolInfo[];
   getCommands(): PiHappyCommandInfo[];
   registerFlag(name: string, options: PiHappyFlagOptions): void;

@@ -3,9 +3,10 @@ import { EventEmitter } from 'node:events';
 import type { UserMessage } from '@slopus/happy-wire';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { InboundAttachmentOutcome } from '../attachments';
 import { bridgeInboundUserMessage, MAX_WARNED_REQUESTS, registerInboundMessageBridge } from '../inbound-messages';
-import type { HappySessionClientLike } from '../offline-stub';
-import type { PiHappyLiveRefs, PiHappyModelLike } from '../types';
+import type { HappySessionClientLike, InboundUserMessageCallback } from '../offline-stub';
+import type { PiHappyLiveRefs, PiHappyModelLike, PiHappyUserContent } from '../types';
 
 const opus: PiHappyModelLike = { name: 'Opus', id: 'opus', provider: 'anthropic', contextWindow: 200_000, reasoning: true };
 const sonnet: PiHappyModelLike = { name: 'Sonnet', id: 'sonnet', provider: 'anthropic', contextWindow: 200_000, reasoning: true };
@@ -20,7 +21,12 @@ function setup(options: { setModelResult?: boolean | Error; idle?: boolean; hasU
   const state = { model: opus as PiHappyModelLike, level: 'medium' };
   const notify = vi.fn();
   const pi = {
-    sendUserMessage: vi.fn((text: string, opts?: unknown) => { calls.push(`send:${text}${opts ? ':steer' : ''}`); }),
+    sendUserMessage: vi.fn((content: PiHappyUserContent, opts?: unknown) => {
+      const label = typeof content === 'string'
+        ? content
+        : content.map(p => (p.type === 'text' ? p.text : `[img:${p.mimeType}]`)).join('+');
+      calls.push(`send:${label}${opts ? ':steer' : ''}`);
+    }),
     setModel: vi.fn(async (model: PiHappyModelLike) => {
       calls.push(`setModel:${model.id}`);
       if (options.setModelResult instanceof Error) {
@@ -262,10 +268,13 @@ describe('bridgeInboundUserMessage warnings', () => {
 
 describe('registerInboundMessageBridge', () => {
   function bridge(live: PiHappyLiveRefs, options = {}) {
-    const client = new EventEmitter() as EventEmitter & { onUserMessage: (cb: (m: UserMessage) => void) => void; emitMessage: (m: UserMessage) => void };
-    let callback: (m: UserMessage) => void = () => undefined;
+    const client = new EventEmitter() as EventEmitter & {
+      onUserMessage: (cb: InboundUserMessageCallback) => void;
+      emitMessage: (m: UserMessage, a?: ReadonlyArray<Promise<InboundAttachmentOutcome>>) => void;
+    };
+    let callback: InboundUserMessageCallback = () => undefined;
     client.onUserMessage = cb => { callback = cb; };
-    client.emitMessage = m => callback(m);
+    client.emitMessage = (m, a) => callback(m, a);
     registerInboundMessageBridge(client as unknown as HappySessionClientLike, live, options);
     return client;
   }
@@ -303,7 +312,7 @@ describe('registerInboundMessageBridge', () => {
 
     client.emitMessage(message);
     live = false;
-    await vi.waitFor(() => expect(onDeferred).toHaveBeenCalledWith(message));
+    await vi.waitFor(() => expect(onDeferred).toHaveBeenCalledWith(message, undefined));
     expect(s.calls).toEqual(['setModel:mini']);
     expect(onError).not.toHaveBeenCalled();
   });
@@ -324,5 +333,25 @@ describe('registerInboundMessageBridge', () => {
     const client = bridge(liveOf(s), { onError });
     client.emitMessage(userMessage('hi'));
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('orders attachment downloads ahead of later text messages and warns when an attachment fails', async () => {
+    const s = setup();
+    const client = bridge(liveOf(s));
+    let finishDownload!: (value: InboundAttachmentOutcome) => void;
+    const slow = new Promise<InboundAttachmentOutcome>(resolve => { finishDownload = resolve; });
+
+    client.emitMessage(userMessage('with photo'), [slow]);
+    client.emitMessage(userMessage('after'));
+    expect(s.calls).toEqual([]);
+
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]);
+    finishDownload({ ok: true, name: 'a.png', data: png });
+    await vi.waitFor(() => expect(s.calls).toEqual(['send:with photo+[img:image/png]', 'send:after']));
+
+    // Failed attachment alone: warns in terminal, sends nothing to pi.
+    client.emitMessage(userMessage(''), [Promise.resolve({ ok: false, name: 'lost.png' })]);
+    await vi.waitFor(() => expect(s.notify).toHaveBeenCalledWith(expect.stringContaining('lost.png'), 'warning'));
+    expect(s.calls).toHaveLength(2);
   });
 });

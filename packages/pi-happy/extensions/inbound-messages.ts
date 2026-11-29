@@ -1,9 +1,10 @@
 import type { UserMessage } from '@slopus/happy-wire';
 
 import { describeError, logger } from '../vendor/logger';
+import { prepareInboundContent, type InboundAttachmentOutcome } from './attachments';
 import { clampThinkingLevel, findModelByCode, isThinkingLevel, modelCode } from './model-info';
 import type { HappySessionClientLike } from './offline-stub';
-import type { PiExtensionApiLike, PiHappyExtensionContext, PiHappyLiveRefs } from './types';
+import type { PiExtensionApiLike, PiHappyExtensionContext, PiHappyLiveRefs, PiHappyUserContent } from './types';
 
 export function extractInboundUserText(message: UserMessage): string | null {
   if (message.role !== 'user' || message.content.type !== 'text') {
@@ -14,6 +15,11 @@ export function extractInboundUserText(message: UserMessage): string | null {
   return text.length > 0 ? text : null;
 }
 
+export type DeferredInboundItem = {
+  message: UserMessage;
+  attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>;
+};
+
 export type InboundMessageBridgeOptions = {
   onSuccess?: () => void;
   onError?: (error: unknown) => void;
@@ -22,7 +28,7 @@ export type InboundMessageBridgeOptions = {
    * new/resume/fork/reload and the next session_start). The owner queues it and
    * delivers it once a pi is live again; without this hook it is reported as an error.
    */
-  onDeferred?: (message: UserMessage) => void;
+  onDeferred?: (message: UserMessage, attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>) => void;
   /**
    * Model and thinking-level requests that already failed, keyed by what was asked
    * for. One terminal notice per request, not one per message: the app sends the
@@ -38,7 +44,7 @@ export type InboundMessageBridgeOptions = {
 };
 
 type InboundPi = Pick<PiExtensionApiLike, 'sendUserMessage' | 'setModel' | 'getThinkingLevel' | 'setThinkingLevel'>;
-type InboundCtx = Pick<PiHappyExtensionContext, 'hasUI' | 'isIdle' | 'ui' | 'model' | 'modelRegistry'>;
+type InboundCtx = Pick<PiHappyExtensionContext, 'hasUI' | 'isIdle' | 'ui' | 'model' | 'modelRegistry'> & { cwd?: string };
 
 /** Thrown when pi was replaced while a model switch was awaited; the message is deferred instead. */
 class NoLivePiError extends Error {}
@@ -177,13 +183,19 @@ function applyRequestedEffort(message: UserMessage, pi: InboundPi, ctx: InboundC
   }
 }
 
-function deliver(text: string, message: UserMessage, pi: InboundPi, ctx: InboundCtx, warned: Set<string>): void {
+function deliver(
+  content: PiHappyUserContent,
+  message: UserMessage,
+  pi: InboundPi,
+  ctx: InboundCtx,
+  warned: Set<string>,
+): void {
   applyRequestedEffort(message, pi, ctx, warned);
 
   if (ctx.isIdle()) {
-    pi.sendUserMessage(text);
+    pi.sendUserMessage(content);
   } else {
-    pi.sendUserMessage(text, { deliverAs: 'steer' });
+    pi.sendUserMessage(content, { deliverAs: 'steer' });
   }
 
   if (ctx.hasUI) {
@@ -191,11 +203,57 @@ function deliver(text: string, message: UserMessage, pi: InboundPi, ctx: Inbound
   }
 }
 
+function notifyFailedAttachments(ctx: Pick<PiHappyExtensionContext, 'hasUI' | 'ui'>, names: readonly string[]): void {
+  if (!ctx.hasUI || names.length === 0) {
+    return;
+  }
+  const shown = names.slice(0, 3).map(printable).join(', ');
+  const suffix = names.length > 3 ? ` (+${names.length - 3} more)` : '';
+  try {
+    ctx.ui.notify?.(`📱 Happy: failed to receive attachment${names.length === 1 ? '' : 's'}: ${shown}${suffix}`, 'warning');
+  } catch (error) {
+    logger.debug('failed to show attachment warning', describeError(error));
+  }
+}
+
+function safeModel(ctx: InboundCtx): InboundCtx['model'] {
+  try {
+    return ctx.model;
+  } catch {
+    return undefined;
+  }
+}
+
+async function deliverWithAttachments(
+  rawText: string,
+  attachments: ReadonlyArray<Promise<InboundAttachmentOutcome>>,
+  message: UserMessage,
+  pi: InboundPi,
+  ctx: InboundCtx,
+  warned: Set<string>,
+  refresh?: () => { pi: InboundPi; ctx: InboundCtx },
+): Promise<void> {
+  const outcomes = await Promise.all(attachments);
+  await applyRequestedModel(message, pi, ctx, warned);
+  const live = refresh ? refresh() : { pi, ctx };
+  const prepared = await prepareInboundContent(rawText, outcomes, {
+    cwd: live.ctx.cwd ?? process.cwd(),
+    model: safeModel(live.ctx),
+  });
+  // Re-resolve after any disk write so we still never touch a replaced pi/ctx.
+  const target = refresh ? refresh() : live;
+  notifyFailedAttachments(target.ctx, prepared.failedNames);
+  if (prepared.content === null) {
+    return;
+  }
+  deliver(prepared.content, message, target.pi, target.ctx, warned);
+}
+
 /**
- * Deliver one phone message: model, then thinking level, then the text. Returns
- * a promise only when a model switch had to be awaited. `refresh` re-resolves pi
- * and ctx after that wait (they may have been replaced meanwhile); it throws when
- * there is no live pi.
+ * Deliver one phone message: model, then thinking level, then the text (and any
+ * claimed attachments). Returns a promise only when a model switch or attachment
+ * download had to be awaited. `refresh` re-resolves pi and ctx after waits (they
+ * may have been replaced meanwhile); it throws when there is no live pi.
  */
 export function bridgeInboundUserMessage(
   message: UserMessage,
@@ -203,7 +261,16 @@ export function bridgeInboundUserMessage(
   ctx: InboundCtx,
   warned: Set<string> = new Set(),
   refresh?: () => { pi: InboundPi; ctx: InboundCtx },
+  attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>,
 ): Promise<void> | void {
+  if (message.role !== 'user' || message.content.type !== 'text') {
+    return;
+  }
+
+  if (attachments && attachments.length > 0) {
+    return deliverWithAttachments(message.content.text, attachments, message, pi, ctx, warned, refresh);
+  }
+
   const text = extractInboundUserText(message);
   if (!text) {
     return;
@@ -265,7 +332,7 @@ export function createInboundSerializer(): InboundSerializer {
 export function createInboundHandler(
   live: PiHappyLiveRefs,
   options: InboundMessageBridgeOptions = {},
-): (message: UserMessage) => Promise<void> | void {
+): (message: UserMessage, attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>) => Promise<void> | void {
   const warned = options.warned ?? new Set<string>();
 
   const refresh = () => {
@@ -275,32 +342,36 @@ export function createInboundHandler(
     return { pi: live.getPi(), ctx: live.getCtx() };
   };
 
-  const report = (error: unknown, message: UserMessage) => {
+  const report = (
+    error: unknown,
+    message: UserMessage,
+    attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>,
+  ) => {
     if (error instanceof NoLivePiError && options.onDeferred) {
-      options.onDeferred(message);
+      options.onDeferred(message, attachments);
       return;
     }
     options.onError?.(error);
   };
 
-  return message => {
+  return (message, attachments) => {
     if (options.onDeferred && !live.isLive()) {
-      options.onDeferred(message);
+      options.onDeferred(message, attachments);
       return;
     }
 
     try {
-      const pending = bridgeInboundUserMessage(message, live.getPi(), live.getCtx(), warned, refresh);
+      const pending = bridgeInboundUserMessage(message, live.getPi(), live.getCtx(), warned, refresh, attachments);
       if (!pending) {
         options.onSuccess?.();
         return;
       }
       return pending.then(
         () => options.onSuccess?.(),
-        error => report(error, message),
+        error => report(error, message, attachments),
       );
     } catch (error) {
-      report(error, message);
+      report(error, message, attachments);
     }
     return undefined;
   };
@@ -309,12 +380,12 @@ export function createInboundHandler(
 /**
  * Route phone messages into pi. `live` is resolved per message so a bridge that
  * outlives a session replacement or reload never touches a stale pi or ctx.
- * Only the text, and the model and effort the app selected, reach pi;
- * `message.meta` (which carries the app's large `appendSystemPrompt`, permission
- * mode, ...) is otherwise never forwarded.
+ * Only the text (and any preceding `file` attachments), and the model and effort
+ * the app selected, reach pi; `message.meta` (which carries the app's large
+ * `appendSystemPrompt`, permission mode, ...) is otherwise never forwarded.
  *
- * Messages stay in order: while a model switch is being awaited, later messages
- * queue behind it.
+ * Messages stay in order: while a model switch or attachment download is being
+ * awaited, later messages queue behind it.
  */
 export function registerInboundMessageBridge(
   client: HappySessionClientLike,
@@ -323,5 +394,5 @@ export function registerInboundMessageBridge(
 ): void {
   const handle = createInboundHandler(live, options);
   const serializer = options.serializer ?? createInboundSerializer();
-  client.onUserMessage(message => serializer.run(() => handle(message)));
+  client.onUserMessage((message, attachments) => serializer.run(() => handle(message, attachments)));
 }

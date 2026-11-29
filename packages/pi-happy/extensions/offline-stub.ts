@@ -2,8 +2,14 @@ import { EventEmitter } from 'node:events';
 
 import type { SessionEnvelope, UserMessage } from '@slopus/happy-wire';
 
+import type { InboundAttachmentOutcome } from './attachments';
 import { ConnectionState } from './types';
 import type { HappySessionAgentState, HappySessionMetadata } from './happy-session-client';
+
+export type InboundUserMessageCallback = (
+  message: UserMessage,
+  attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>,
+) => void;
 
 export interface UpdateMetadataOptions {
   /** Upper bound in ms for the whole update, retries included; the update is dropped when it runs out. */
@@ -24,7 +30,7 @@ export interface HappySessionClientLike {
   getMetadata(): HappySessionMetadata;
   getAgentState(): HappySessionAgentState | null;
   getConnectionState(): ConnectionState;
-  onUserMessage(callback: (message: UserMessage) => void): void;
+  onUserMessage(callback: InboundUserMessageCallback): void;
   sendSessionProtocolMessage(envelope: SessionEnvelope): void;
   keepAlive(thinking: boolean, mode?: 'local' | 'remote'): void;
   sendSessionDeath(): void;
@@ -55,7 +61,7 @@ export class OfflineHappySessionStub extends EventEmitter implements HappySessio
   private closed = false;
   private reconnected = false;
   private liveClient: HappySessionClientLike | null = null;
-  private pendingUserMessageCallback: ((message: UserMessage) => void) | null = null;
+  private pendingUserMessageCallback: InboundUserMessageCallback | null = null;
 
   constructor(
     sessionTag: string,
@@ -84,7 +90,7 @@ export class OfflineHappySessionStub extends EventEmitter implements HappySessio
     return this.liveClient?.getConnectionState() ?? this.connectionState;
   }
 
-  onUserMessage(callback: (message: UserMessage) => void): void {
+  onUserMessage(callback: InboundUserMessageCallback): void {
     this.pendingUserMessageCallback = callback;
     this.liveClient?.onUserMessage(callback);
   }

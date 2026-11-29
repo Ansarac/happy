@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getRandomBytes } from 'happy-agent/encryption';
 
@@ -93,6 +96,62 @@ describe.sequential('pi-happy integration: inbound messages', () => {
       20,
       'Expected non-idle inbound message to be delivered as steer',
     );
+
+    await harness.dispatch('session_shutdown', { reason: 'quit' });
+  });
+
+  it('downloads and decrypts preceding file events: images inline, other files into .happy/attachments/', async () => {
+    const fixture = await createHappyHomeFixture({
+      secret,
+      token,
+      machineId: 'machine-inbound-att',
+      daemonPort: daemonServer!.httpPort,
+    });
+    cleanupFixture = fixture.cleanup;
+    restoreEnv = setHappyTestEnv(fixture.happyHomeDir, server!.serverUrl);
+
+    const harness = createPiHarness({
+      cwd: fixture.projectDir,
+      model: { name: 'opus', provider: 'anthropic', id: 'opus', input: ['text', 'image'] },
+    });
+    piHappyExtension(harness.pi);
+
+    await harness.dispatch('session_start', { reason: 'startup' });
+    await server!.waitForCreatedSessions(1);
+
+    const session = server!.getLastSession();
+    await server!.waitForSocketConnection(session.id);
+    await waitFor(() => harness.latestStatus() === STATUS_CONNECTED, 10_000, 20, 'Expected connected status');
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const pdfBytes = new TextEncoder().encode('%PDF-1.7\nhello');
+
+    // Image-only send (empty text) still delivers.
+    server!.emitIncomingAttachment(session.id, { name: 'shot.png', data: pngBytes, image: { width: 100, height: 80 } });
+    server!.emitIncomingUserMessage(session.id, '');
+
+    await waitFor(() => harness.sentUserMessages.length === 1, 10_000, 20, 'Expected image-only message');
+    expect(harness.sentUserMessages[0]!.content).toEqual([
+      { type: 'text', text: '' },
+      { type: 'image', data: Buffer.from(pngBytes).toString('base64'), mimeType: 'image/png' },
+    ]);
+
+    // File + image + caption: image goes inline, file lands in .happy/attachments/.
+    server!.emitIncomingAttachment(session.id, { name: 'shot.png', data: pngBytes });
+    server!.emitIncomingAttachment(session.id, { name: 'notes.pdf', data: pdfBytes });
+    server!.emitIncomingUserMessage(session.id, 'Read the PDF and check the screenshot');
+
+    await waitFor(() => harness.sentUserMessages.length === 2, 10_000, 20, 'Expected mixed attachment message');
+    expect(harness.sentUserMessages[1]!.content).toEqual([
+      {
+        type: 'text',
+        text: 'Read the PDF and check the screenshot\n\n[Attached file saved to .happy/attachments/notes.pdf]',
+      },
+      { type: 'image', data: Buffer.from(pngBytes).toString('base64'), mimeType: 'image/png' },
+    ]);
+
+    const onDisk = await readFile(join(fixture.projectDir, '.happy', 'attachments', 'notes.pdf'));
+    expect(new Uint8Array(onDisk)).toEqual(pdfBytes);
 
     await harness.dispatch('session_shutdown', { reason: 'quit' });
   });

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { UserMessage } from '@slopus/happy-wire';
 
+import type { InboundAttachmentOutcome } from '../attachments';
 import type { PiHappyCredentials } from '../credentials';
 import { loadCredentials } from '../credentials';
 import { loadConfig } from '../config';
@@ -31,7 +32,7 @@ export interface ConnectDependencies {
    */
   shutdownActiveSession: () => Promise<void>;
   /** Queue a phone message that arrives while no pi is live; see the inbound bridge. */
-  deferInboundMessage: (message: UserMessage) => void;
+  deferInboundMessage: (message: UserMessage, attachments?: ReadonlyArray<Promise<InboundAttachmentOutcome>>) => void;
   /** Shared with the other bridges and the deferred-message drain, so phone messages stay ordered. */
   inboundSerializer?: InboundSerializer;
   /** Whether the daemon started this pi process (read once at startup, see index.ts). */
@@ -162,7 +163,7 @@ export async function handleConnectCommand(
         deps.uiManager.recordReceived();
         deps.uiManager.notifyMobileMessage();
       },
-      onDeferred: message => deps.deferInboundMessage(message),
+      onDeferred: (message, attachments) => deps.deferInboundMessage(message, attachments),
       serializer: deps.inboundSerializer,
     });
 

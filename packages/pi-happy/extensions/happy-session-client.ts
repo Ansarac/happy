@@ -7,7 +7,9 @@ import { UserMessageSchema } from '@slopus/happy-wire';
 import {
   decodeBase64,
   decrypt,
+  decryptBlob,
   decryptBoxBundle,
+  deriveBlobKey,
   encodeBase64,
   encrypt,
   getRandomBytes,
@@ -16,8 +18,19 @@ import {
 import { io, type Socket } from 'socket.io-client';
 import { getSocketIoProxyAgent } from '../vendor/proxy-agent';
 
+import {
+  MAX_ENCRYPTED_ATTACHMENT_BYTES,
+  parseInboundFileEvent,
+  type InboundAttachmentOutcome,
+  type InboundFileEvent,
+} from './attachments';
 import type { PiHappyCredentials } from './credentials';
-import { createOfflineSessionStub, type HappySessionClientLike, type UpdateMetadataOptions } from './offline-stub';
+import {
+  createOfflineSessionStub,
+  type HappySessionClientLike,
+  type InboundUserMessageCallback,
+  type UpdateMetadataOptions,
+} from './offline-stub';
 import { transcribe } from './transcribe';
 import { ConnectionState } from './types';
 import { AsyncLock } from '../vendor/async-lock';
@@ -288,12 +301,14 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
   readonly rpcHandlerManager: RpcHandlerManager;
   private readonly encryptionKey: Uint8Array;
   private readonly encryptionVariant: 'legacy' | 'dataKey';
+  private blobKey: Uint8Array | null = null;
   private readonly sendSync: InvalidateSync;
   private readonly receiveSync: InvalidateSync;
   private readonly metadataLock = new AsyncLock();
   private readonly agentStateLock = new AsyncLock();
-  private pendingMessages: UserMessage[] = [];
-  private pendingMessageCallback: ((message: UserMessage) => void) | null = null;
+  private pendingMessages: Array<{ message: UserMessage; attachments?: Array<Promise<InboundAttachmentOutcome>> }> = [];
+  private pendingMessageCallback: InboundUserMessageCallback | null = null;
+  private pendingAttachmentDownloads: Array<Promise<InboundAttachmentOutcome>> = [];
   private pendingOutbox: Array<{ content: string; localId: string }> = [];
   private lastSeq = 0;
   private connectionState = ConnectionState.Disconnected;
@@ -558,10 +573,15 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
     return this.connectionState;
   }
 
-  onUserMessage(callback: (message: UserMessage) => void): void {
+  onUserMessage(callback: InboundUserMessageCallback): void {
     this.pendingMessageCallback = callback;
     while (this.pendingMessages.length > 0) {
-      callback(this.pendingMessages.shift()!);
+      const next = this.pendingMessages.shift()!;
+      if (next.attachments) {
+        callback(next.message, next.attachments);
+      } else {
+        callback(next.message);
+      }
     }
   }
 
@@ -817,15 +837,90 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
   private routeIncomingMessage(message: unknown): void {
     const userResult = UserMessageSchema.safeParse(message);
     if (userResult.success) {
+      // Atomically claim every file event received before this user message;
+      // later file events belong to the next message.
+      const attachments = this.pendingAttachmentDownloads.length > 0
+        ? this.pendingAttachmentDownloads.splice(0)
+        : undefined;
       if (this.pendingMessageCallback) {
-        this.pendingMessageCallback(userResult.data);
+        if (attachments) {
+          this.pendingMessageCallback(userResult.data, attachments);
+        } else {
+          this.pendingMessageCallback(userResult.data);
+        }
       } else {
-        this.pendingMessages.push(userResult.data);
+        this.pendingMessages.push({ message: userResult.data, attachments });
       }
       return;
     }
 
+    const fileEvent = parseInboundFileEvent(message);
+    if (fileEvent) {
+      this.pendingAttachmentDownloads.push(this.startAttachmentDownload(fileEvent));
+      return;
+    }
+
     this.emit('message', message);
+  }
+
+  private getBlobKey(): Uint8Array {
+    if (!this.blobKey) {
+      this.blobKey = deriveBlobKey(this.encryptionKey, this.encryptionVariant);
+    }
+    return this.blobKey;
+  }
+
+  private isSameOriginAsServer(urlText: string): boolean {
+    try {
+      return new URL(urlText).origin === new URL(this.serverUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+
+  private async downloadAndDecryptAttachment(ref: string): Promise<Uint8Array | null> {
+    const requestRes = await axios.post<{ downloadUrl?: unknown }>(
+      `${this.serverUrl}/v1/sessions/${encodeURIComponent(this.sessionId)}/attachments/request-download`,
+      { ref },
+      {
+        headers: this.authHeaders(),
+        timeout: 30_000,
+      },
+    );
+    const downloadUrl = requestRes.data?.downloadUrl;
+    if (typeof downloadUrl !== 'string' || downloadUrl.length === 0) {
+      throw new Error('request-download returned no downloadUrl');
+    }
+
+    // Self-hosted / local mode points back at our server (Bearer required); S3
+    // mode returns a presigned URL that rejects extra Authorization headers.
+    const headers: Record<string, string> = this.isSameOriginAsServer(downloadUrl)
+      ? { Authorization: `Bearer ${this.credentials.token}` }
+      : {};
+    const response = await axios.get<ArrayBuffer>(downloadUrl, {
+      headers,
+      responseType: 'arraybuffer',
+      timeout: 60_000,
+      maxRedirects: 5,
+      maxContentLength: MAX_ENCRYPTED_ATTACHMENT_BYTES,
+    });
+    return decryptBlob(new Uint8Array(response.data), this.getBlobKey());
+  }
+
+  private startAttachmentDownload(ev: InboundFileEvent): Promise<InboundAttachmentOutcome> {
+    return (async () => {
+      try {
+        const decrypted = await this.downloadAndDecryptAttachment(ev.ref);
+        if (!decrypted) {
+          logger.debug('[HappySessionClient] failed to decrypt attachment');
+          return { ok: false, name: ev.name };
+        }
+        return { ok: true, name: ev.name, data: decrypted, mimeType: ev.mimeType };
+      } catch (error) {
+        logger.debug('[HappySessionClient] failed to download attachment', describeError(error));
+        return { ok: false, name: ev.name };
+      }
+    })();
   }
 
   private async fetchMessages(): Promise<void> {

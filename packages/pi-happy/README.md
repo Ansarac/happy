@@ -84,6 +84,7 @@ Do not install the package globally **and** load it with `-e` or `piExtensionPat
 | **pi → phone** | Models and thinking level | The selectable models (`--models` when set), the current model, and the thinking levels it supports sync to session metadata and follow `/model` and thinking-level changes |
 | **pi → phone** | Token usage | Each assistant message's usage rides on one of its envelopes, so the app can show the context window meter |
 | **phone → pi** | User messages | Follow-up messages when pi is idle; steering messages during streaming |
+| **phone → pi** | Photos and files | Images go inline as `ImageContent` when the active model supports `image` input; other files (and images on text-only models) are saved under `.happy/attachments/` in the session's `cwd` and referenced in the prompt |
 | **phone → pi** | Model and thinking level | The model (`meta.model`, a `provider/id` code) and level (`meta.effort`) chosen in the app are applied before the message is delivered, also while pi is streaming (pi uses them from its next request). An unavailable model is reported once in the terminal and the message still goes through |
 
 ## What the phone can do
