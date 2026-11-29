@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   spawnInTmux: vi.fn(),
   spawn: vi.fn(),
   isPiHappyInstalled: vi.fn(),
+  piRunsInConsole: vi.fn(),
+  startPiConsole: vi.fn(),
   logger: { debug: vi.fn(), debugLargeJson: vi.fn(), warn: vi.fn() },
 }));
 
@@ -37,6 +39,11 @@ vi.mock('@/resume/localHappyAgentAuth', () => ({ detectResumeSupport: () => ({})
 vi.mock('./piInstalled', () => ({
   isPiHappyInstalled: mocks.isPiHappyInstalled,
   PI_HAPPY_INSTALL_COMMAND: 'pi install git:github.com/Ansarac/pi-happy',
+}));
+vi.mock('./piConsole', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./piConsole')>()),
+  piRunsInConsole: mocks.piRunsInConsole,
+  startPiConsole: mocks.startPiConsole,
 }));
 vi.mock('./happyTerminalBoot', () => ({ startHappyTerminalDaemon: vi.fn() }));
 vi.mock('@/persistence', () => ({
@@ -74,6 +81,8 @@ describe('daemon pi spawn', () => {
     mocks.access.mockResolvedValue(undefined);
     mocks.mkdir.mockResolvedValue(undefined);
     mocks.isTmuxAvailable.mockResolvedValue(true);
+    mocks.piRunsInConsole.mockReturnValue(false);
+    mocks.startPiConsole.mockResolvedValue({ success: true });
     mocks.isPiHappyInstalled.mockResolvedValue(true);
     mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath: EXTENSION });
     mocks.spawnInTmux.mockResolvedValue({ success: true, sessionId: 'work:happy-1-pi', pid: 777 });
@@ -322,5 +331,56 @@ describe('daemon pi spawn', () => {
     const pending = spawnPi();
     await vi.advanceTimersByTimeAsync(15_001);
     expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('timeout') });
+  });
+
+  describe('on Windows (no tmux: a console window)', () => {
+    const winMetadata = { path: 'c:/Work/Project', machineId: 'machine-1', flavor: 'pi', startedBy: 'daemon', hostPid: 4242 };
+    const spawnWin = (extra: Record<string, unknown> = {}) =>
+      mocks.handlers.spawnSession({ directory: String.raw`C:\work\project`, agent: 'pi', ...extra });
+
+    beforeEach(() => {
+      mocks.piRunsInConsole.mockReturnValue(true);
+      mocks.isTmuxAvailable.mockResolvedValue(false);
+    });
+
+    it('opens pi in a console window with the daemon env, and adopts the pid of the first matching webhook', async () => {
+      const pending = spawnWin({ modelMode: 'openai/gpt-5', effortLevel: 'high', environmentVariables: { FOO: 'bar' } });
+      await vi.waitFor(() => expect(mocks.startPiConsole).toHaveBeenCalledTimes(1));
+
+      const [directory, piArgs, env] = mocks.startPiConsole.mock.calls[0];
+      expect(directory).toBe(String.raw`C:\work\project`);
+      expect(piArgs).toEqual(['--happy', '-e', EXTENSION, '--model', 'openai/gpt-5', '--thinking', 'high']);
+      expect(env).toMatchObject({ HAPPY_STARTED_BY: 'daemon', HAPPY_HOME_DIR: '/test-home', HAPPY_SERVER_URL: 'http://test.invalid', FOO: 'bar' });
+      expect(mocks.spawnInTmux).not.toHaveBeenCalled();
+      expect(mocks.children()).toHaveLength(0);
+
+      // Another pi in the same folder started from a terminal is not the spawn.
+      mocks.webhook('terminal-pi', { ...winMetadata, startedBy: 'terminal', hostPid: 1111 });
+      // A daemon-started pi elsewhere is not either.
+      mocks.webhook('other-dir', { ...winMetadata, path: String.raw`C:\elsewhere`, hostPid: 2222 });
+
+      mocks.webhook('pi-session-1', winMetadata);
+      expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+      const tracked = mocks.children().find((child: any) => child.pid === 4242);
+      expect(tracked).toMatchObject({ startedBy: 'daemon', spawnedAgent: 'pi', happySessionId: 'pi-session-1' });
+
+      // /new keeps the pid and replaces the tracked session.
+      mocks.webhook('pi-session-2', winMetadata);
+      expect(mocks.children().find((child: any) => child.pid === 4242)).toMatchObject({ happySessionId: 'pi-session-2' });
+    });
+
+    it('returns the start error', async () => {
+      mocks.startPiConsole.mockResolvedValue({ success: false, error: 'start exited with code 1' });
+      expect(await spawnWin()).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('start exited with code 1') });
+      mocks.webhook('late', winMetadata);
+      expect(mocks.children().find((child: any) => child.pid === 4242)?.startedBy).not.toBe('daemon');
+    });
+
+    it('times out when pi never reports in', async () => {
+      vi.useFakeTimers();
+      const pending = spawnWin();
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('never reported') });
+    });
   });
 });

@@ -26,7 +26,7 @@ pi-happy is **opt-in**: installed globally it loads in every pi session but stay
 
    The daemon tracks active sessions and enables the mobile app's session list to show your pi sessions alongside Claude and Codex sessions. Without the daemon, sessions still appear in the app once they send their first message, but session lifecycle tracking (e.g. detecting when a session ends) is less reliable.
 
-   The daemon also starts pi sessions from the app: it runs `pi --happy` in a tmux session named `happy` (tmux is required), with the model and thinking level picked in the app. It checks with `pi list` that pi-happy is installed and otherwise tells you to run the install command below.
+   The daemon also starts pi sessions from the app: it runs `pi --happy` in a tmux session named `happy` (tmux is required; on Windows it opens a console window titled `pi (Happy)` instead), with the model and thinking level picked in the app. It checks with `pi list` that pi-happy is installed and otherwise tells you to run the install command below.
 
 ## Installation
 

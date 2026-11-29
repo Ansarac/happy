@@ -38,6 +38,7 @@ import {
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
 import { isPiHappyInstalled, PI_HAPPY_INSTALL_COMMAND } from './piInstalled';
+import { isSamePiDirectory, piRunsInConsole, PI_CONSOLE_TITLE, startPiConsole } from './piConsole';
 import { hasPersistedProcessConflict, isPidAlive, machineBootTimeMs } from './sessionLiveness';
 
 const PI_DEFAULT_TMUX_SESSION = 'happy';
@@ -48,19 +49,22 @@ const PI_MODEL_PATTERN = /^[A-Za-z0-9._:/@+-]{1,200}$/;
  * pi flags for the model and thinking level chosen in the app. Invalid values
  * are dropped (pi then uses its own defaults). permissionMode does not apply to pi.
  */
-export function buildPiDefaultArgs(options: Pick<SpawnSessionOptions, 'modelMode' | 'effortLevel'>): string[] {
+export function buildPiDefaultArgs(
+  options: Pick<SpawnSessionOptions, 'modelMode' | 'effortLevel'>,
+  quote: (value: string) => string = shellescape,
+): string[] {
   const args: string[] = [];
   const { modelMode, effortLevel } = options;
   if (modelMode !== undefined && modelMode !== '') {
     if (typeof modelMode === 'string' && PI_MODEL_PATTERN.test(modelMode)) {
-      args.push('--model', shellescape(modelMode));
+      args.push('--model', quote(modelMode));
     } else {
       logger.debug('[DAEMON RUN] Ignoring invalid modelMode for pi');
     }
   }
   if (effortLevel !== undefined && effortLevel !== '') {
     if (typeof effortLevel === 'string' && PI_THINKING_LEVELS.has(effortLevel)) {
-      args.push('--thinking', shellescape(effortLevel));
+      args.push('--thinking', quote(effortLevel));
     } else {
       logger.debug('[DAEMON RUN] Ignoring invalid effortLevel for pi');
     }
@@ -239,8 +243,29 @@ export async function startDaemon(): Promise<void> {
     // Helper functions
     const getCurrentChildren = () => Array.from(pidToTrackedSession.values());
 
+    // pi spawns on Windows waiting for their first webhook (see piConsole.ts).
+    // Such a spawn has no pid, so the report that names a pending directory,
+    // comes from a pi the daemon started (HAPPY_STARTED_BY) and has an untracked
+    // pid is the spawn's pi, oldest spawn first.
+    const pendingConsolePiSpawns: Array<{ directory: string; adopt: (pid: number) => void }> = [];
+    const adoptConsolePiSpawn = (metadata: Metadata) => {
+      const pid = metadata.hostPid;
+      if (pendingConsolePiSpawns.length === 0 || metadata.flavor !== 'pi' || metadata.startedBy !== 'daemon'
+        || !pid || pidToTrackedSession.has(pid) || typeof metadata.path !== 'string') {
+        return;
+      }
+      const reportedPath = metadata.path;
+      const index = pendingConsolePiSpawns.findIndex((spawn) => isSamePiDirectory(reportedPath, spawn.directory));
+      if (index === -1) {
+        return;
+      }
+      const [spawn] = pendingConsolePiSpawns.splice(index, 1);
+      spawn.adopt(pid);
+    };
+
     // Handle webhook from happy session reporting itself
     const onHappySessionWebhook = (sessionId: string, sessionMetadata: Metadata, encryption?: SessionEncryptionData) => {
+      adoptConsolePiSpawn(sessionMetadata);
       trackHappySessionWebhook(pidToTrackedSession, pidToAwaiter, sessionId, sessionMetadata, encryption, {
         registeringPids,
         sessionIdToFinishedSession,
@@ -315,7 +340,7 @@ export async function startDaemon(): Promise<void> {
     // override that adds `-e <path>`. Without it, `pi list` must show pi-happy
     // (or be unable to tell, see isPiHappyInstalled).
     const checkPiLaunch = async (): Promise<{ extensionPath?: string } | { error: SpawnSessionResult }> => {
-      if (!(await isTmuxAvailable())) {
+      if (!piRunsInConsole() && !(await isTmuxAvailable())) {
         return { error: {
           type: 'error',
           errorMessage: 'pi sessions run in tmux, and tmux was not found on this machine. Install tmux and try again.'
@@ -363,6 +388,10 @@ export async function startDaemon(): Promise<void> {
       const tmuxSessionName = extraEnv.TMUX_SESSION_NAME?.trim() || PI_DEFAULT_TMUX_SESSION;
       logger.debug(`[DAEMON RUN] Spawning pi in tmux session: ${tmuxSessionName}`);
 
+      if (piRunsInConsole()) {
+        return spawnPiInConsole(options, extraEnv, directoryCreated, extensionPath);
+      }
+
       const piArgs = buildPiDefaultArgs(options);
       const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(
         `exec pi --happy${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`,
@@ -393,6 +422,73 @@ export async function startDaemon(): Promise<void> {
       }
       logger.debug(`[DAEMON RUN] Spawned pi in tmux: ${tmuxResult.sessionId}, PID: ${tmuxResult.pid}`);
       return trackTmuxSpawn(tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi');
+    };
+
+    // Windows: open pi in a console window and wait for the webhook that
+    // names this directory; that webhook supplies the pid to track.
+    const spawnPiInConsole = async (
+      options: SpawnSessionOptions,
+      extraEnv: Record<string, string>,
+      directoryCreated: boolean,
+      extensionPath: string | undefined,
+    ): Promise<SpawnSessionResult> => {
+      const piArgs = [
+        '--happy',
+        ...(extensionPath ? ['-e', extensionPath] : []),
+        ...buildPiDefaultArgs(options, (value) => value),
+      ];
+      const env: NodeJS.ProcessEnv = {
+        ...buildSessionChildEnvironment(ambientEnvironment, extraEnv),
+        HAPPY_HOME_DIR: configuration.happyHomeDir,
+        HAPPY_SERVER_URL: configuration.serverUrl,
+        HAPPY_STARTED_BY: 'daemon',
+      };
+
+      return new Promise((resolve) => {
+        const pending = {
+          directory: options.directory,
+          adopt: (pid: number) => {
+            clearTimeout(timeout);
+            pidToTrackedSession.set(pid, {
+              startedBy: 'daemon',
+              pid,
+              spawnedAgent: 'pi',
+              directoryCreated,
+              message: directoryCreated
+                ? `The path '${options.directory}' did not exist. We created a new folder and opened pi there in a console window titled '${PI_CONSOLE_TITLE}'.`
+                : `Opened pi in a console window titled '${PI_CONSOLE_TITLE}'.`,
+            });
+            // Resolved by trackHappySessionWebhook, which runs right after the adoption.
+            pidToAwaiter.set(pid, (completedSession) => {
+              logger.debug(`[DAEMON RUN] Session ${completedSession.happySessionId} fully spawned with webhook (console, PID ${pid})`);
+              resolve({ type: 'success', sessionId: completedSession.happySessionId! });
+            });
+          },
+        };
+        const forget = () => {
+          const index = pendingConsolePiSpawns.indexOf(pending);
+          if (index !== -1) pendingConsolePiSpawns.splice(index, 1);
+        };
+        const timeout = setTimeout(() => {
+          forget();
+          logger.debug(`[DAEMON RUN] Session webhook timeout for pi in a console window (${options.directory})`);
+          resolve({
+            type: 'error',
+            errorMessage: `pi opened in a console window but never reported to Happy. Check that window; if pi-happy is not installed, run \`${PI_HAPPY_INSTALL_COMMAND}\``,
+          });
+        }, 30_000);
+        pendingConsolePiSpawns.push(pending);
+
+        logger.debug(`[DAEMON RUN] Opening pi in a console window: ${options.directory}`);
+        startPiConsole(options.directory, piArgs, env).then((started) => {
+          if (!started.success) {
+            clearTimeout(timeout);
+            forget();
+            logger.debug(`[DAEMON RUN] Failed to open pi in a console window: ${started.error}`);
+            resolve({ type: 'error', errorMessage: `Failed to start pi in a console window: ${started.error}` });
+          }
+        });
+      });
     };
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
