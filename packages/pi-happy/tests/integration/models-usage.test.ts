@@ -110,6 +110,7 @@ describe.sequential('pi-happy integration: daemon start, models, thinking, usage
     // A new pi process: the runtime (and the startup environment read) starts over.
     delete (globalThis as Record<symbol, unknown>)[Symbol.for('pi-happy.process-runtime')];
     process.env.HAPPY_STARTED_BY = 'daemon';
+    process.env.PI_HAPPY = '1';
     const harness = createPiHarness();
     piHappyExtension(harness.pi);
     await harness.dispatch('session_start', { reason: 'startup' });

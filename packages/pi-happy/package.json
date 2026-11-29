@@ -1,6 +1,6 @@
 {
   "name": "pi-happy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Pi extension package for syncing pi sessions with Happy",
   "type": "module",
@@ -15,13 +15,17 @@
   "files": [
     "extensions",
     "vendor",
+    "scripts",
     "README.md",
     "AGENTS.md",
+    "CHANGELOG.md",
     "package.json"
   ],
   "scripts": {
     "typecheck": "pnpm --filter happy-agent run build && pnpm --filter @slopus/happy-wire run build && tsc --noEmit",
-    "test": "pnpm --filter happy-agent run build && pnpm --filter @slopus/happy-wire run build && vitest run"
+    "test": "pnpm --filter happy-agent run build && pnpm --filter @slopus/happy-wire run build && vitest run",
+    "bundle": "pnpm --filter happy-agent run build && pnpm --filter @slopus/happy-wire run build && node scripts/bundle.mjs",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "@paralleldrive/cuid2": "^2.2.2",

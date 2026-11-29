@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   isTmuxAvailable: vi.fn(),
   spawnInTmux: vi.fn(),
   spawn: vi.fn(),
+  isPiHappyInstalled: vi.fn(),
   logger: { debug: vi.fn(), debugLargeJson: vi.fn(), warn: vi.fn() },
 }));
 
@@ -33,6 +34,10 @@ vi.mock('@/utils/tmux', () => ({
   formatTmuxSessionIdentifier: vi.fn(),
 }));
 vi.mock('@/resume/localHappyAgentAuth', () => ({ detectResumeSupport: () => ({}), hasLocalHappyAgentAuth: () => false }));
+vi.mock('./piInstalled', () => ({
+  isPiHappyInstalled: mocks.isPiHappyInstalled,
+  PI_HAPPY_INSTALL_COMMAND: 'pi install git:github.com/Ansarac/pi-happy',
+}));
 vi.mock('./happyTerminalBoot', () => ({ startHappyTerminalDaemon: vi.fn() }));
 vi.mock('@/persistence', () => ({
   readPersistedSessions: () => ({}),
@@ -69,6 +74,7 @@ describe('daemon pi spawn', () => {
     mocks.access.mockResolvedValue(undefined);
     mocks.mkdir.mockResolvedValue(undefined);
     mocks.isTmuxAvailable.mockResolvedValue(true);
+    mocks.isPiHappyInstalled.mockResolvedValue(true);
     mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath: EXTENSION });
     mocks.spawnInTmux.mockResolvedValue({ success: true, sessionId: 'work:happy-1-pi', pid: 777 });
     // Never register real process handlers or exit.
@@ -95,13 +101,50 @@ describe('daemon pi spawn', () => {
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, '', '   '])('errors when piExtensionPath is %j', async (piExtensionPath) => {
-    mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath });
-    expect(await spawnPi()).toMatchObject({
-      type: 'error',
-      errorMessage: expect.stringContaining('/test-home/settings.json'),
+  describe('without piExtensionPath, pi-happy must come from `pi install`', () => {
+    const INSTALL = 'pi install git:github.com/Ansarac/pi-happy';
+    const withoutOverride = (piExtensionPath?: string) =>
+      mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath });
+
+    it.each([undefined, '', '   '])('errors with the install command when `pi list` lacks pi-happy (piExtensionPath %j)', async (piExtensionPath) => {
+      withoutOverride(piExtensionPath);
+      mocks.isPiHappyInstalled.mockResolvedValue(false);
+      expect(await spawnPi()).toMatchObject({
+        type: 'error',
+        errorMessage: expect.stringContaining(INSTALL),
+      });
+      expect(mocks.spawnInTmux).not.toHaveBeenCalled();
     });
-    expect(mocks.spawnInTmux).not.toHaveBeenCalled();
+
+    it.each([true, undefined])('starts `pi --happy` with no -e when pi-happy is installed or cannot be told (%s)', async (installed) => {
+      withoutOverride();
+      mocks.isPiHappyInstalled.mockResolvedValue(installed);
+      const pending = spawnPi({ modelMode: 'gpt-5', effortLevel: 'low' });
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      const command: string = mocks.spawnInTmux.mock.calls[0][0][0];
+      expect(command).toMatch(/exec pi --happy --model 'gpt-5' --thinking 'low'$/);
+      expect(command).not.toContain(' -e ');
+      expect(mocks.access).not.toHaveBeenCalledWith(expect.stringContaining('index.ts'));
+      mocks.webhook('pi-session-1', piMetadata);
+      expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+    });
+
+    it('does not run `pi list` when piExtensionPath is set', async () => {
+      mocks.isPiHappyInstalled.mockResolvedValue(false);
+      const pending = spawnPi();
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      expect(mocks.isPiHappyInstalled).not.toHaveBeenCalled();
+      mocks.webhook('pi-session-1', piMetadata);
+      await pending;
+    });
+
+    it('names the install command when pi never reports in', async () => {
+      withoutOverride();
+      vi.useFakeTimers();
+      const pending = spawnPi();
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining(INSTALL) });
+    });
   });
 
   it.each(['index.ts', './extensions/index.ts', '../pi-happy/index.ts', '~user/index.ts'])('errors when piExtensionPath %j is not absolute', async (piExtensionPath) => {
@@ -125,8 +168,17 @@ describe('daemon pi spawn', () => {
       expect(mocks.mkdir).not.toHaveBeenCalled();
     });
 
-    it.each([undefined, 'relative/index.ts'])('leaves no directory when piExtensionPath is %j', async (piExtensionPath) => {
+    it('leaves no directory when pi-happy is not installed', async () => {
       missingDirectory();
+      mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true });
+      mocks.isPiHappyInstalled.mockResolvedValue(false);
+      expect(await spawnInNewDirectory()).toMatchObject({ type: 'error' });
+      expect(mocks.mkdir).not.toHaveBeenCalled();
+    });
+
+    it('leaves no directory when piExtensionPath is relative', async () => {
+      missingDirectory();
+      const piExtensionPath = 'relative/index.ts';
       mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath });
       expect(await spawnInNewDirectory()).toMatchObject({ type: 'error' });
       expect(mocks.mkdir).not.toHaveBeenCalled();
@@ -166,7 +218,7 @@ describe('daemon pi spawn', () => {
 
     const [commands, tmuxOptions, env] = mocks.spawnInTmux.mock.calls[0];
     expect(commands).toHaveLength(1);
-    expect(commands[0]).toMatch(/exec pi -e '\/opt\/pi-happy\/extensions\/index\.ts'$/);
+    expect(commands[0]).toMatch(/exec pi --happy -e '\/opt\/pi-happy\/extensions\/index\.ts'$/);
     expect(tmuxOptions).toMatchObject({ sessionName: 'work', cwd: '/project', windowName: expect.stringMatching(/-pi$/) });
     expect(env).toMatchObject({
       HAPPY_STARTED_BY: 'daemon',
@@ -196,7 +248,7 @@ describe('daemon pi spawn', () => {
 
     expect(mocks.access).toHaveBeenCalledWith("/home/person/it's/index.ts");
     const [commands, tmuxOptions] = mocks.spawnInTmux.mock.calls[0];
-    expect(commands[0]).toContain(`exec pi -e '/home/person/it'\\''s/index.ts'`);
+    expect(commands[0]).toContain(`exec pi --happy -e '/home/person/it'\\''s/index.ts'`);
     expect(tmuxOptions.sessionName).toBe('happy');
     mocks.webhook('pi-session-1', piMetadata);
     expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
@@ -227,14 +279,14 @@ describe('daemon pi spawn', () => {
 
     it('passes --model and --thinking', async () => {
       const command = await launch({ modelMode: 'anthropic/claude-sonnet-4-5', effortLevel: 'high', permissionMode: 'yolo' });
-      expect(command).toContain(`exec pi -e '${EXTENSION}' --model 'anthropic/claude-sonnet-4-5' --thinking 'high'`);
+      expect(command).toContain(`exec pi --happy -e '${EXTENSION}' --model 'anthropic/claude-sonnet-4-5' --thinking 'high'`);
       expect(command).not.toContain('yolo');
     });
 
     it('passes only the one that is given', async () => {
-      expect(await launch({ effortLevel: 'xhigh' })).toMatch(/exec pi -e '[^']+' --thinking 'xhigh'/);
+      expect(await launch({ effortLevel: 'xhigh' })).toMatch(/exec pi --happy -e '[^']+' --thinking 'xhigh'/);
       vi.clearAllMocks();
-      expect(await launch({ modelMode: 'gpt-5:high' })).toMatch(/exec pi -e '[^']+' --model 'gpt-5:high'/);
+      expect(await launch({ modelMode: 'gpt-5:high' })).toMatch(/exec pi --happy -e '[^']+' --model 'gpt-5:high'/);
     });
 
     it('omits both when absent', async () => {

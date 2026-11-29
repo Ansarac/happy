@@ -37,6 +37,7 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
+import { isPiHappyInstalled, PI_HAPPY_INSTALL_COMMAND } from './piInstalled';
 import { hasPersistedProcessConflict, isPidAlive, machineBootTimeMs } from './sessionLiveness';
 
 const PI_DEFAULT_TMUX_SESSION = 'happy';
@@ -288,7 +289,9 @@ export async function startDaemon(): Promise<void> {
           logger.debug(`[DAEMON RUN] Session webhook timeout for PID ${pid} (tmux)`);
           resolve({
             type: 'error',
-            errorMessage: `Session webhook timeout for PID ${pid} (tmux)`
+            errorMessage: `Session webhook timeout for PID ${pid} (tmux)` + (spawnedAgent === 'pi'
+              ? `. If pi started but never reported to Happy, pi-happy is probably not installed: run \`${PI_HAPPY_INSTALL_COMMAND}\``
+              : '')
           });
         }, 15_000); // Same timeout as regular sessions
 
@@ -307,7 +310,11 @@ export async function startDaemon(): Promise<void> {
     // Everything that can make a pi spawn fail before anything is started.
     // Runs before the session directory is created, so a failure leaves no
     // stray directory behind.
-    const checkPiLaunch = async (): Promise<{ extensionPath: string } | { error: SpawnSessionResult }> => {
+    //
+    // pi-happy normally comes from `pi install`; settings.piExtensionPath is a dev
+    // override that adds `-e <path>`. Without it, `pi list` must show pi-happy
+    // (or be unable to tell, see isPiHappyInstalled).
+    const checkPiLaunch = async (): Promise<{ extensionPath?: string } | { error: SpawnSessionResult }> => {
       if (!(await isTmuxAvailable())) {
         return { error: {
           type: 'error',
@@ -315,10 +322,16 @@ export async function startDaemon(): Promise<void> {
         } };
       }
 
-      const settingsHint = `Set piExtensionPath in ${join(configuration.happyHomeDir, 'settings.json')} to the absolute path of packages/pi-happy/extensions/index.ts.`;
+      const settingsHint = `piExtensionPath is a development override (the absolute path of packages/pi-happy/extensions/index.ts): fix it in ${join(configuration.happyHomeDir, 'settings.json')}, or remove it and run \`${PI_HAPPY_INSTALL_COMMAND}\`.`;
       const configuredPath = (await readSettings()).piExtensionPath;
       if (typeof configuredPath !== 'string' || !configuredPath.trim()) {
-        return { error: { type: 'error', errorMessage: `pi extension path is not configured. ${settingsHint}` } };
+        if ((await isPiHappyInstalled()) === false) {
+          return { error: {
+            type: 'error',
+            errorMessage: `pi-happy is not installed in pi, so pi sessions cannot report to Happy. Run \`${PI_HAPPY_INSTALL_COMMAND}\` and try again.`
+          } };
+        }
+        return {};
       }
       const extensionPath = configuredPath.trim().replace(/^~(?=$|[\\/])/, os.homedir());
       if (!isAbsolute(extensionPath)) {
@@ -335,14 +348,15 @@ export async function startDaemon(): Promise<void> {
     };
 
     // Start pi in a tmux window. pi is not a Happy CLI subcommand: the
-    // pi-happy extension, loaded with `-e`, registers the Happy session and
+    // pi-happy extension (installed with `pi install`, or loaded with `-e` for
+    // development), switched on by `--happy`, registers the Happy session and
     // reports it to the daemon webhook. tmux is required (no regular-spawn
     // fallback) because pi needs a terminal. Pre-checks are in checkPiLaunch.
     const spawnPiSession = async (
       options: SpawnSessionOptions,
       extraEnv: Record<string, string>,
       directoryCreated: boolean,
-      extensionPath: string,
+      extensionPath: string | undefined,
     ): Promise<SpawnSessionResult> => {
       // pi gets its own tmux session ('happy', created detached when missing)
       // instead of the first existing one, unless the app names a session.
@@ -351,7 +365,7 @@ export async function startDaemon(): Promise<void> {
 
       const piArgs = buildPiDefaultArgs(options);
       const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(
-        `exec pi -e ${shellescape(extensionPath)}${piArgs.map((arg) => ` ${arg}`).join('')}`,
+        `exec pi --happy${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`,
         extraEnv,
       );
       const tmuxEnv: Record<string, string> = {};
@@ -526,7 +540,7 @@ export async function startDaemon(): Promise<void> {
         }
 
         if (options.agent === 'pi') {
-          return await spawnPiSession(options, extraEnv, directoryCreated, piExtensionPath!);
+          return await spawnPiSession(options, extraEnv, directoryCreated, piExtensionPath);
         }
 
         // Check if tmux is available and should be used

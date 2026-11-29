@@ -1,8 +1,10 @@
 # pi-happy
 
-A [pi](https://pi.dev) coding agent extension that bidirectionally syncs any pi coding session with the [Happy](https://github.com/slopus/happy) mobile and web app. When installed, assistant text, tool calls, thinking blocks, and turn boundaries stream in real time to the Happy app. Users can send messages from their phone into the running pi session, browse files, run terminal commands, and search code — all from their mobile device.
+A [pi](https://pi.dev) coding agent extension that bidirectionally syncs any pi coding session with the [Happy](https://github.com/slopus/happy) mobile and web app. Once switched on, assistant text, tool calls, thinking blocks, and turn boundaries stream in real time to the Happy app. Users can send messages from their phone into the running pi session, browse files, run terminal commands, and search code — all from their mobile device.
 
 All communication is **end-to-end encrypted** using the same encryption pipeline as the Happy CLI.
+
+pi-happy is **opt-in**: installed globally it loads in every pi session but stays dormant (no connection, no Happy session, no network, no footer status or widget, no notifications) until you switch it on with `--happy`, `PI_HAPPY=1` or `/happy-connect`. See [Installation](#installation).
 
 ## Prerequisites
 
@@ -24,14 +26,50 @@ All communication is **end-to-end encrypted** using the same encryption pipeline
 
    The daemon tracks active sessions and enables the mobile app's session list to show your pi sessions alongside Claude and Codex sessions. Without the daemon, sessions still appear in the app once they send their first message, but session lifecycle tracking (e.g. detecting when a session ends) is less reliable.
 
+   The daemon also starts pi sessions from the app: it runs `pi --happy` in a tmux session named `happy` (tmux is required), with the model and thinking level picked in the app. It checks with `pi list` that pi-happy is installed and otherwise tells you to run the install command below.
+
 ## Installation
 
-From the repository root:
+```bash
+pi install git:github.com/Ansarac/pi-happy
+```
+
+The package is a single bundled file with no dependencies, published from the monorepo's `packages/pi-happy` to [Ansarac/pi-happy](https://github.com/Ansarac/pi-happy) by CI on every change to `main`. It is a global install (`~/.pi/agent/settings.json`); add `-l` for a project-only install.
+
+Update it with:
+
+```bash
+pi update --extensions
+```
+
+### Starting it
+
+Installed, pi-happy does nothing until you opt in, per session:
+
+| How | Effect |
+|-----|--------|
+| `pi --happy` | Connect this pi process, including its `/new`, `/resume`, `/fork` sessions |
+| `PI_HAPPY=1 pi` | Same. Read once at startup, then removed from the environment so a pi started from a tool does not inherit it |
+| `/happy-connect` in a running pi | Connect the current session; stays connected across `/new`, `/resume`, `/fork` and reload |
+| `/happy-disconnect` | Dormant again until the next `/happy-connect` |
+| `pi --no-happy` | Forced off, wins over `--happy` and `PI_HAPPY=1` |
+
+To have every pi session connect, make an alias (`alias pi='pi --happy'`) or export `PI_HAPPY=1` in your shell profile.
+
+Sessions started from the Happy app by the daemon (`happy daemon start`) run `pi --happy` for you.
+
+### Development
+
+In the monorepo, load the source instead of the installed package:
 
 ```bash
 pnpm install
-pi -e ./packages/pi-happy/extensions/index.ts
+pi -e ./packages/pi-happy/extensions/index.ts --happy
 ```
+
+For daemon-started sessions, set `piExtensionPath` in `~/.happy/settings.json` to the absolute path of `packages/pi-happy/extensions/index.ts`; the daemon then starts `pi --happy -e <path>`.
+
+Do not install the package globally **and** load it with `-e` or `piExtensionPath`: pi loads both copies, so every event is handled twice. Remove one (`pi remove git:github.com/Ansarac/pi-happy`) while developing.
 
 ## What syncs
 
@@ -67,6 +105,7 @@ Once a pi session is active and connected to Happy, the mobile app provides:
 |----------|---------|-------------|
 | `HAPPY_SERVER_URL` | `https://api.cluster-fluster.com` | Happy API server URL |
 | `HAPPY_HOME_DIR` | `~/.happy` | Happy configuration directory (credentials, settings, daemon state) |
+| `PI_HAPPY` | unset | `1` or `true` switches pi-happy on for this pi process (see [Starting it](#starting-it)). Read once, then deleted from the environment |
 | `PI_HAPPY_DEBUG` | unset | Set to append debug logs to `$HAPPY_HOME_DIR/logs/pi-happy-<YYYY-MM-DD>.log`; silent otherwise. Nothing is ever written to the console, which pi's TUI owns |
 
 Server URL precedence: `HAPPY_SERVER_URL`, then `serverUrl` in `$HAPPY_HOME_DIR/settings.json`, then the default.
@@ -75,16 +114,17 @@ Server URL precedence: `HAPPY_SERVER_URL`, then `serverUrl` in `$HAPPY_HOME_DIR/
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--no-happy` | `false` | Disable the Happy sync extension entirely. Pi runs normally without any Happy integration. |
+| `--happy` | `false` | Switch pi-happy on for this pi process. Without it (or `PI_HAPPY=1`, or `/happy-connect`) pi-happy is dormant. |
+| `--no-happy` | `false` | Force pi-happy off, even with `--happy` or `PI_HAPPY=1`; `/happy-connect` then refuses. Pi runs normally without any Happy integration. |
 
 ### Example
 
 ```bash
-# Use a custom server
-HAPPY_SERVER_URL=https://my-server.example.com pi -e ./packages/pi-happy/extensions/index.ts
+# Sync this session with a custom server
+HAPPY_SERVER_URL=https://my-server.example.com pi --happy
 
-# Disable Happy sync for this session
-pi -e ./packages/pi-happy/extensions/index.ts --no-happy
+# Make sure this session never syncs (e.g. when PI_HAPPY=1 is exported in your profile)
+pi --no-happy
 ```
 
 In print mode, put the prompt before the flags or write `--no-happy=true`: pi's argument parser treats an unknown flag before the prompt as taking a value, so `pi -p --no-happy "prompt"` swallows the prompt.
@@ -96,17 +136,17 @@ pi -p --no-happy=true "prompt"
 
 ## Commands
 
-The extension registers three slash commands inside pi:
+The extension registers three slash commands inside pi, dormant or not:
 
 | Command | Description |
 |---------|-------------|
-| `/happy-status` | Show auth state, server URL, session ID, connection state, message counts, and machine ID |
-| `/happy-disconnect` | Gracefully close the Happy session without clearing credentials |
-| `/happy-connect` | Re-establish the Happy connection after a disconnect |
+| `/happy-status` | Show auth state, server URL, session ID, connection state, message counts, and machine ID. When dormant: `Happy is dormant: start with --happy or run /happy-connect` |
+| `/happy-disconnect` | Gracefully close the Happy session without clearing credentials, and go dormant again: `/new`, `/resume`, `/fork` and reload do not reconnect |
+| `/happy-connect` | Switch pi-happy on and connect the current session (from dormant, or after a disconnect) |
 
 ## Status indicator
 
-The extension shows a status line in pi's footer:
+While dormant, nothing is shown. Once switched on, the extension shows a status line in pi's footer:
 
 | Status | Meaning |
 |--------|---------|
@@ -167,6 +207,10 @@ The extension populates all metadata fields that the Happy mobile app expects fo
 `operatingModes` and `reasoning` are not published. Token usage uses pi-ai's accounting, where `input` already excludes cached tokens for every provider, so `input_tokens` + cache read + cache write is the context size.
 
 ## Troubleshooting
+
+### Nothing happens
+
+pi-happy is dormant unless started with `--happy`, `PI_HAPPY=1` or `/happy-connect`. Run `/happy-status`: it says `dormant` when it was never switched on. Check that `pi list` shows `pi-happy`, and that you did not pass `--no-happy`.
 
 ### "Not logged in (run 'happy login')"
 
@@ -259,7 +303,15 @@ pnpm --filter pi-happy run test
 
 # Type checking
 pnpm --filter pi-happy run typecheck
+
+# Build the installable package into packages/pi-happy/dist/package/
+pnpm --filter pi-happy run bundle
+
+# Smoke test the built package (in-process fake pi API, then real pi in RPC mode)
+pnpm --filter pi-happy run smoke
 ```
+
+The bundle inlines every dependency; the build fails if `index.js` imports anything but `node:` builtins and pi's host-provided packages. `smoke` needs `pi` on `PATH` for its second half (`--require-pi` makes that mandatory). CI (`.github/workflows/pi-happy-package.yml`) runs these and pushes `dist/package/` to Ansarac/pi-happy.
 
 ### Test structure
 
@@ -275,11 +327,10 @@ Some utilities are vendored from `happy-cli` because they aren't yet available a
 ## Out of scope (for MVP)
 
 - **Authentication flow** — No QR code login or `/happy-login` command. Authenticate with `happy login` before starting pi.
-- **Remote session spawning** — Starting pi sessions from the mobile app (requires app changes).
 - **Remote session resume** — Resuming pi sessions from the app.
 - **Push notifications** — `happy_notify` tool (requires server changes).
 - **Permission bridge** — Pi has no permission system yet.
-- **External npm distribution** — Monorepo-internal for now.
+- **npm distribution** — Installed from git (`pi install git:github.com/Ansarac/pi-happy`), not published to npm.
 
 ## License
 

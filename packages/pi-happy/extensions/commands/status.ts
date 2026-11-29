@@ -14,6 +14,8 @@ export interface HappyStatusInfo {
   connectedSince: number | null;
   /** The extension is switched off by --no-happy; nothing else here is meaningful. */
   disabled?: boolean;
+  /** Opt-in is off: nothing is connected and nothing will be until --happy, PI_HAPPY=1 or /happy-connect. */
+  dormant?: boolean;
 }
 
 /**
@@ -50,6 +52,10 @@ export function formatStatusLines(info: HappyStatusInfo): string[] {
     return ['Happy is disabled by --no-happy; the extension is not running.'];
   }
 
+  if (info.dormant) {
+    return ['Happy is dormant: start with --happy or run /happy-connect'];
+  }
+
   const lines: string[] = [];
 
   lines.push(`Auth:       ${info.authenticated ? 'Logged in' : 'Not logged in'}`);
@@ -77,8 +83,9 @@ export function handleStatusCommand(
   authenticated: boolean,
   ctx: Pick<PiHappyExtensionContext, 'hasUI' | 'ui'>,
   disabled = false,
+  dormant = false,
 ): void {
-  const info: HappyStatusInfo = { ...gatherStatusInfo(uiManager, config, settings, authenticated), disabled };
+  const info: HappyStatusInfo = { ...gatherStatusInfo(uiManager, config, settings, authenticated), disabled, dormant };
   const lines = formatStatusLines(info);
   const text = lines.join('\n');
 

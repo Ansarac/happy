@@ -71,7 +71,20 @@ type BridgeRuntime = PiHappyRuntimeSession & {
   failureWarningShown: boolean;
   notifiedSessionIds: Set<string>;
   disabled: boolean;
-  /** Set by /happy-disconnect so a reload, /new, /resume or /fork does not silently reconnect. */
+  /**
+   * Opt-in. pi-happy is dormant (no connection, no UI, no network) until this is
+   * true: set by PI_HAPPY=1 (read once, see acquireProcessRuntime), the --happy flag
+   * (applied once, at the first session_start) or /happy-connect; cleared by
+   * /happy-disconnect. Process-wide, so it survives /new, /resume, /fork and reload.
+   * undefined until the environment has been read.
+   */
+  enabled: boolean | undefined;
+  /** The --happy flag has been applied; later session starts must not undo /happy-disconnect. */
+  flagApplied: boolean;
+  /**
+   * Set by /happy-disconnect so the footer keeps saying "Disconnected" across
+   * reload, /new, /resume and /fork (a never-enabled pi shows nothing at all).
+   */
   userDisconnected: boolean;
   /**
    * Phone messages that arrived while no pi was live (between session_shutdown for
@@ -126,12 +139,25 @@ function acquireProcessRuntime(): BridgeRuntime {
     target[key] ??= defaults[key];
   }
 
+  if (runtime.enabled === undefined) {
+    // A runtime from an older version of this module that already holds a session
+    // predates opt-in: keep it running instead of going dormant on /reload.
+    runtime.enabled = runtime.client ? true : isTruthyEnv(process.env.PI_HAPPY);
+    delete process.env.PI_HAPPY;
+  }
+
   if (runtime.startedByDaemon === undefined) {
     runtime.startedByDaemon = process.env.HAPPY_STARTED_BY === 'daemon';
     delete process.env.HAPPY_STARTED_BY;
   }
 
   return runtime;
+}
+
+/** PI_HAPPY=1 (or true) opts in; anything else leaves pi-happy dormant. */
+function isTruthyEnv(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
 }
 
 function createRuntime(): BridgeRuntime {
@@ -149,6 +175,8 @@ function createRuntime(): BridgeRuntime {
     failureWarningShown: false,
     notifiedSessionIds: new Set<string>(),
     disabled: false,
+    enabled: undefined,
+    flagApplied: false,
     userDisconnected: false,
     pendingInbound: [],
     inboundWarnings: new Set<string>(),
@@ -495,10 +523,13 @@ async function handleSessionStart(
   runtime.lastCtx = ctx;
 
   try {
-    if (runtime.userDisconnected) {
-      // /happy-disconnect holds across reload, /new, /resume and /fork. The new UI
-      // still needs to be bound and show the state.
-      bindUiManager(runtime, ctx).setStatusDirect(STATUS_DISCONNECTED);
+    if (!runtime.enabled) {
+      // Dormant: nothing is created, bound or shown. After /happy-disconnect the
+      // new UI still needs to be bound and show the state; /happy-disconnect holds
+      // across reload, /new, /resume and /fork.
+      if (runtime.userDisconnected) {
+        bindUiManager(runtime, ctx).setStatusDirect(STATUS_DISCONNECTED);
+      }
       return;
     }
 
@@ -523,10 +554,15 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
   const live = createLiveRefs(runtime);
 
   // ---------------------------------------------------------------------------
-  // Flag: --no-happy
+  // Flags: --happy (opt in), --no-happy (force off, wins over --happy)
   // ---------------------------------------------------------------------------
+  pi.registerFlag('happy', {
+    description: 'Sync this pi session with Happy (default: dormant; same as PI_HAPPY=1 or /happy-connect)',
+    type: 'boolean',
+    default: false,
+  });
   pi.registerFlag('no-happy', {
-    description: 'Disable Happy sync',
+    description: 'Disable Happy sync, even with --happy or PI_HAPPY=1',
     type: 'boolean',
     default: false,
   });
@@ -576,6 +612,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
         runtime.authenticated,
         ctx,
         runtime.disabled,
+        !runtime.enabled,
       );
     },
   });
@@ -587,8 +624,12 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
         runtime.uiManager = new ConnectionUIManager(ctx.hasUI, ctx.ui);
       }
 
+      const wasEnabled = runtime.enabled === true;
       await handleDisconnectCommand(buildConnectDeps(ctx), ctx);
-      runtime.userDisconnected = true;
+      // Dormant again: nothing reconnects until /happy-connect. A pi that was never
+      // opted in has nothing to show "Disconnected" about.
+      runtime.enabled = false;
+      runtime.userDisconnected ||= wasEnabled;
     },
   });
 
@@ -602,10 +643,11 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
         return;
       }
 
-      if (!runtime.uiManager) {
-        runtime.uiManager = new ConnectionUIManager(ctx.hasUI, ctx.ui);
-      }
+      bindUiManager(runtime, ctx);
 
+      // From here on this process is opted in: /new, /resume, /fork and reload
+      // connect their sessions too, until /happy-disconnect.
+      runtime.enabled = true;
       runtime.userDisconnected = false;
       await handleConnectCommand(buildConnectDeps(ctx), ctx);
       // Only a live client needs a mapper, and an existing mapper may be in the
@@ -644,6 +686,15 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       return;
     }
     runtime.disabled = false;
+
+    // --happy opts in once. Applying it on every session start would undo a
+    // /happy-disconnect at the next /new.
+    if (!runtime.flagApplied) {
+      runtime.flagApplied = true;
+      if (pi.getFlag('happy') === true) {
+        runtime.enabled = true;
+      }
+    }
 
     await handleSessionStart(pi, runtime, event, ctx);
   });
