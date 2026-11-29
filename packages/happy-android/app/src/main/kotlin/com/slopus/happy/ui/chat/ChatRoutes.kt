@@ -30,6 +30,7 @@ import androidx.navigation.toRoute
 import com.slopus.happy.AppGraph
 import com.slopus.happy.analytics.AnalyticsReasons
 import com.slopus.happy.R
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.ComposeKind
 import com.slopus.happy.chat.ChatActions
 import com.slopus.happy.chat.ChatFeed
@@ -371,28 +372,30 @@ private fun ChatRoute(
         } else {
             slots.chat
         }
-        ChatScreen(
-            state = state,
-            link = link,
-            draft = draft.text,
-            bubbleColor = settings.userMessageBubbleColor,
-            actions = screenActions,
-            compactToolCalls = settings.compactToolCalls,
-            groupToolCalls = settings.groupToolCalls,
-            foreground = foreground,
-            showLineNumbersInToolViews = settings.showLineNumbersInToolViews,
-            modes = modes,
-            gitStatus = gitStatus,
-            showCliWarning = showCliWarning,
-            slots = chatSlots,
-            goalBar = slots.goalBar,
-            activityBar = slots.activityBar,
-            inactiveHint = state.session?.let { session ->
-                // happy-app: a disconnected Happy CLI session; a Happy Agent session has its own lifecycle.
-                if (state.sessionState != SessionState.Disconnected || session.isRig) return@let null
-                InactiveHint(resumeAvailability(session.session, machine).canResume, resuming, session.metadata.resumeCommandBlock())
-            },
-        )
+        ProvideComposerDictation(graph, sessionId, enabled = state.session != null && state.session.metadata.isPi()) {
+            ChatScreen(
+                state = state,
+                link = link,
+                draft = draft.text,
+                bubbleColor = settings.userMessageBubbleColor,
+                actions = screenActions,
+                compactToolCalls = settings.compactToolCalls,
+                groupToolCalls = settings.groupToolCalls,
+                foreground = foreground,
+                showLineNumbersInToolViews = settings.showLineNumbersInToolViews,
+                modes = modes,
+                gitStatus = gitStatus,
+                showCliWarning = showCliWarning,
+                slots = chatSlots,
+                goalBar = slots.goalBar,
+                activityBar = slots.activityBar,
+                inactiveHint = state.session?.let { session ->
+                    // happy-app: a disconnected Happy CLI session; a Happy Agent session has its own lifecycle.
+                    if (state.sessionState != SessionState.Disconnected || session.isRig) return@let null
+                    InactiveHint(resumeAvailability(session.session, machine).canResume, resuming, session.metadata.resumeCommandBlock())
+                },
+            )
+        }
     }
     compose?.Dialogs()
     notices.firstOrNull()?.let { HappyAlert(it, onDismiss = { notices.removeAt(0) }) }

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,9 @@ import com.slopus.happy.chat.ChatSessionInfo
 import com.slopus.happy.chat.ChatState
 import com.slopus.happy.chat.ComposerModes
 import com.slopus.happy.model.SessionState
+import com.slopus.happy.model.isPi
+import com.slopus.happy.dictation.DictationState
+import com.slopus.happy.R
 import com.slopus.happy.sync.rigCanAbort
 import com.slopus.happy.attachments.AttachAccepts
 import com.slopus.happy.ui.attachments.ComposerAddImageButton
@@ -150,8 +155,15 @@ private fun ChatComposerFor(
     LaunchedEffect(showAbort) { if (!showAbort) stopRequested = false }
     val canAbort = sessionState != SessionState.Disconnected && metadata.rigCanAbort() && !stopRequested
     val blocked = session.isRig && state.thinking && metadata?.capabilities?.steering != true
+    // Dictation: a pi session of this chat (not one being started) that is online. Going offline drops a recording.
+    val dictation = LocalComposerDictation.current
+    val showDictation = state.session != null && metadata.isPi() && state.online
+    LaunchedEffect(dictation, showDictation) { if (!showDictation) dictation?.cancel() }
+    val dictationState = dictation?.state?.collectAsState()?.value ?: DictationState.Idle
+    // While recording or transcribing, Send stops the clip and sends the words once they are in.
+    val dictating = showDictation && dictationState != DictationState.Idle
     val primary = resolvePrimaryAction(
-        hasContent = draft.isNotBlank() || hasComposerImages(),
+        hasContent = draft.isNotBlank() || hasComposerImages() || dictating,
         showAbort = showAbort,
         canAbort = canAbort,
         blocked = blocked,
@@ -193,7 +205,13 @@ private fun ChatComposerFor(
         // A chat with no session yet (being started) has no status to tell.
         status = if (state.session != null) rememberComposerStatus(sessionState, state.activeAt, now) else null,
         autoFocus = autoFocus,
-        placeholder = placeholder,
+        // Dictating into an empty input, the placeholder says what Send does now (and that words are on the way).
+        placeholder = when {
+            !showDictation -> placeholder
+            dictationState is DictationState.Recording -> stringResource(R.string.dictation_hint_recording)
+            dictationState == DictationState.Transcribing -> stringResource(R.string.dictation_transcribing) + "…"
+            else -> placeholder
+        },
         focusAsks = focusAsks,
         primary = primary,
         aborting = aborting,
@@ -207,7 +225,7 @@ private fun ChatComposerFor(
                 PrimaryAction.Send -> {
                     haptics.light()
                     stopRequested = false
-                    actions.onSend(draft)
+                    if (dictating) dictation?.stopAndSend() else actions.onSend(draft)
                 }
                 PrimaryAction.Idle -> Unit
             }
@@ -239,6 +257,8 @@ private fun ChatComposerFor(
         // A message sent alone flies to its row; pictures come in with theirs (iOS 3c24acf5c).
         flight = flight?.takeIf { !pictures && !reduceMotion },
         bottom = { ComposerUsageRow(state.snapshot.usage, session.agentState?.usageLimits) },
+        dictation = dictation,
+        showDictation = showDictation,
     )
 }
 

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in b+zh+Hans. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">语音输入</string>
+    <string name="dictation_stop">停止并转写</string>
+    <string name="dictation_cancel">取消录音</string>
+    <string name="dictation_transcribing">正在转写</string>
+    <string name="dictation_hint_recording">正在听… 点发送直接发出</string>
+    <string name="dictation_microphone_denied">请允许访问麦克风以使用语音输入。</string>
+    <string name="dictation_microphone_blocked">麦克风访问已关闭。请在设置中打开以使用语音输入。</string>
+    <string name="dictation_recorder_failed">无法完成录音，请重试。</string>
+    <string name="dictation_too_large">录音太长，无法发送。请录制较短的内容。</string>
+    <string name="dictation_needs_update">语音输入需要更新版本的 pi-happy。请在电脑上更新 pi-happy。</string>
+    <string name="dictation_no_speech">没有检测到语音。</string>
+    <string name="dictation_failed">语音输入失败。</string>
+</resources>

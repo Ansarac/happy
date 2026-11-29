@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in pt. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">Ditar</string>
+    <string name="dictation_stop">Parar e transcrever</string>
+    <string name="dictation_cancel">Cancelar gravação</string>
+    <string name="dictation_transcribing">Transcrevendo</string>
+    <string name="dictation_hint_recording">Ouvindo… Enviar envia na hora</string>
+    <string name="dictation_microphone_denied">Permita o acesso ao microfone para ditar.</string>
+    <string name="dictation_microphone_blocked">O acesso ao microfone está desativado. Ative-o em Ajustes para ditar.</string>
+    <string name="dictation_recorder_failed">Não foi possível fazer a gravação. Tente novamente.</string>
+    <string name="dictation_too_large">A gravação é longa demais para enviar. Tente uma mais curta.</string>
+    <string name="dictation_needs_update">O ditado precisa de uma versão mais recente do pi-happy. Atualize o pi-happy no computador.</string>
+    <string name="dictation_no_speech">Nenhuma fala foi detectada.</string>
+    <string name="dictation_failed">O ditado falhou.</string>
+</resources>

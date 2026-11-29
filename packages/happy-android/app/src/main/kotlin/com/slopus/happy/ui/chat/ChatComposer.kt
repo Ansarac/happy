@@ -29,9 +29,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +55,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
+import com.slopus.happy.dictation.DictationController
+import com.slopus.happy.dictation.DictationState
+import com.slopus.happy.dictation.insertTranscript
 import com.slopus.happy.model.SessionState
 import com.slopus.happy.ui.autocomplete.ComposerCursor
 import com.slopus.happy.ui.components.Icon
@@ -152,7 +157,10 @@ fun resolvePrimaryAction(
  * button.primary.background (dark #F5F5F5) with Octicons stop 16 white
  * (dark black); locked surfaceHigh with a 1 divider border and
  * lock-closed 14 textSecondary. A spinner replaces the glyph while
- * stopping.
+ * stopping. In a pi session that is online the dictation controls
+ * ([DictationControls], 42 high) sit between the middle and the button.
+ * While it records or transcribes the button is Send, and Send stops the
+ * clip and sends the words once they are in the input.
  * A locked button still takes taps (to refuse them); an idle one
  * doesn't. [panelShake] shakes the card and [primaryShake] the button
  * (Shaker.tsx). With [showDetails] false (reading older messages under
@@ -195,6 +203,9 @@ fun ChatComposer(
     placeholder: String? = null,
     /** Raised to take focus and the keyboard into the input (picks put here from the attach sheet). */
     focusAsks: Int = 0,
+    /** The pi chat's dictation: its transcripts go into the input at the cursor; [showDictation] puts its controls in the action row. */
+    dictation: DictationController? = null,
+    showDictation: Boolean = true,
 ) {
     val focus = remember { FocusRequester() }
     if (autoFocus) LaunchedEffect(focus) { runCatching { focus.requestFocus() } }
@@ -215,13 +226,25 @@ fun ChatComposer(
         placed = { words -> cursor?.placement?.takeIf { it.text == words }?.selection },
     )
     LaunchedEffect(field, cursor) { snapshotFlow { field.selection }.collect { cursor?.selection = it } }
+    // Edited in the field itself: the hoisted state tells the owner, and the caret stays after the words.
+    // One to send waits until the owner's text has caught up with the field, then goes as Send does;
+    // sent at once, the field's own echo of the insert could bring the words back after the send cleared them.
+    var sendWhen by remember { mutableStateOf<String?>(null) }
+    if (dictation != null) LaunchedEffect(field, dictation) {
+        dictation.transcripts.collect {
+            field.insertTranscript(it.text)
+            if (it.send) sendWhen = field.text.toString()
+        }
+    }
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
     val shell = RoundedCornerShape(ComposerSpec.shellRadius)
     // The field's words as last laid out, and where they are: what a sent message flies from.
     val fieldLayout = remember { arrayOfNulls<() -> TextLayoutResult?>(1) }
     val fieldAt = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val press = if (flight == null || primary != PrimaryAction.Send) onPrimary else {
+    // Send while dictating stops the clip (ChatDock): nothing is in the field yet to fly.
+    val dictating = showDictation && dictation != null && dictation.state.collectAsState().value != DictationState.Idle
+    val press = if (flight == null || primary != PrimaryAction.Send || dictating) onPrimary else {
         {
             // Taken before the send clears the field; launched once its row is on the way.
             val sent = field.text.toString()
@@ -314,9 +337,17 @@ fun ChatComposer(
                 Box(modifier = Modifier.weight(1f).heightIn(min = ComposerSpec.actionRowHeight), contentAlignment = Alignment.CenterStart) {
                     middle()
                 }
+                if (dictation != null && showDictation) DictationControls(dictation)
                 // With the row gap on each side: 2 + 8 between the middle and the button, as in RN.
                 Spacer(Modifier.width(ComposerSpec.primaryMarginLeft - ComposerSpec.actionRowGap))
                 PrimaryButton(primary, aborting, press, primaryShake)
+                val latestPress by rememberUpdatedState(press)
+                LaunchedEffect(sendWhen, text, primary) {
+                    val waiting = sendWhen ?: return@LaunchedEffect
+                    if (text != waiting) return@LaunchedEffect
+                    sendWhen = null
+                    if (primary == PrimaryAction.Send) latestPress()
+                }
             }
         }
         AnimatedFade(showDetails) { bottom() }
