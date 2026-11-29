@@ -117,8 +117,11 @@ pi's git sources take a whole repository, not a subdirectory, hence the split.
 ### Started from the app
 
 The daemon runs `exec pi --happy [--model …] [--thinking …]` in the tmux
-session `happy` (pi is a TUI; no tmux, no pi from the app) and refuses when
-`pi list` lacks pi-happy. A daemon-spawned pi may replace its tracked session on
+session `happy` (pi is a TUI; without tmux it refuses) and refuses when
+`pi list` lacks pi-happy. On Windows, which has no tmux, it opens pi in a
+console window titled `pi (Happy)` instead (`happy-cli/src/daemon/piConsole.ts`):
+`start` yields no pid, so the daemon adopts the pid of the first webhook from a
+daemon-started pi (`startedBy: 'daemon'`) whose path is the requested folder. A daemon-spawned pi may replace its tracked session on
 `/new` only when the daemon spawned it as pi (`spawnedAgent`) and the machineId
 matches. pi needs its provider keys in the daemon's environment: the systemd
 unit reads them through a drop-in `EnvironmentFile`, whose file must hold plain
@@ -223,8 +226,12 @@ the Expo project belongs to upstream.
       terminal prompts once, phone prompts and steer, abort, `/new`, models,
       thinking level, context usage, delete, a second session in one folder,
       start from the app.
-- [ ] Windows: `pi --happy` against this fork's server (no start from the app:
-      no tmux).
+- [x] Windows 11 (hil3819w, Node 22, Git Bash) with the Android client:
+      connect, sessions, streaming, tools and tool errors, phone prompts and
+      steer, models, thinking level, abort, kill, `/new`, two sessions in one
+      folder, reading files and `@` completion (ripgrep), path security, daemon
+      tracking, start from the app (console window). Not reachable from the
+      Android client: writing files, a terminal, file search outside `@`.
 
 ### Phase 5: Later
 - Extension UI prompts on the phone: pi 1.7 emits `ui_prompt_start/end`
