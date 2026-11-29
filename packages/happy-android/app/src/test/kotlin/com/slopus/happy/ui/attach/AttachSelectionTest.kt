@@ -5,6 +5,7 @@ import com.slopus.happy.attachments.AttachTabKind
 import com.slopus.happy.attachments.PickedKind
 import com.slopus.happy.attachments.PickedMedia
 import com.slopus.happy.model.AgentType
+import com.slopus.happy.model.SessionMetadata
 import com.slopus.happy.ui.attachments.canUseAttachments
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,6 +51,15 @@ class AttachSelectionTest {
         assertEquals(AttachAccepts.RelayPictures, AttachAccepts.relay(null, canUseAttachments = true))
         assertEquals(AttachAccepts.None, AttachAccepts.relay(null, canUseAttachments = false))
         assertTrue(AttachAccepts.None.tabs.isEmpty())
+
+        // Pi sessions >= 0.4.0 take photos and non-video files up to 10 MB; older ones take nothing.
+        val piNew = SessionMetadata.parse("""{"path":"/p","host":"h","flavor":"pi","version":"0.4.0"}""")
+        val piOld = SessionMetadata.parse("""{"path":"/p","host":"h","flavor":"pi","version":"0.3.0"}""")
+        assertTrue(canUseAttachments(piNew))
+        assertFalse(canUseAttachments(piOld))
+        assertEquals(AttachAccepts.PiRelay, AttachAccepts.relay(piNew, canUseAttachments = canUseAttachments(piNew)))
+        assertTrue(AttachAccepts.PiRelay.photos && AttachAccepts.PiRelay.files && !AttachAccepts.PiRelay.videos)
+        assertEquals(AttachAccepts.None, AttachAccepts.relay(piOld, canUseAttachments = canUseAttachments(piOld)))
     }
 
     @Test fun `the empty chat takes pictures by the harness its first send starts`() {

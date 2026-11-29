@@ -1,5 +1,6 @@
 package com.slopus.happy.attachments
 
+import com.slopus.happy.model.SessionMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -10,7 +11,18 @@ class AttachmentSupportTest {
     @Test
     fun flavorsThatTakeImages() {
         listOf(null, "", "claude", "codex").forEach { assertTrue("$it", supportsImageAttachmentsForFlavor(it)) }
-        listOf("gemini", "openclaw", "custom-agent").forEach { assertFalse(it, supportsImageAttachmentsForFlavor(it)) }
+        listOf("gemini", "openclaw", "pi", "custom-agent").forEach { assertFalse(it, supportsImageAttachmentsForFlavor(it)) }
+    }
+
+    @Test
+    fun piSessionsGateAttachmentsOnExtensionVersion() {
+        fun piMeta(version: String?) = SessionMetadata.parse(
+            """{"path":"/p","host":"h","flavor":"pi"${if (version != null) ""","version":"$version"""" else ""}}""",
+        )
+        assertFalse(imageAttachmentSendPlan(piMeta(null), "hi", 1).shouldUseAttachments)
+        assertFalse(imageAttachmentSendPlan(piMeta("0.3.0"), "hi", 1).shouldUseAttachments)
+        assertTrue(imageAttachmentSendPlan(piMeta("0.4.0"), "", 1).shouldUseAttachments)
+        assertTrue(imageAttachmentSendPlan(piMeta("0.5.1"), "", 1).shouldUseAttachments)
     }
 
     @Test

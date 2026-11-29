@@ -162,6 +162,7 @@ object ChatNormalizer {
                     put("ref", ev.ref)
                     put("name", ev.name)
                     put("size", ev.size)
+                    if (ev.mimeType != null) put("mimeType", ev.mimeType)
                     if (ev.image != null) put("image", ev.image)
                 }
                 val description = if (ev.image != null) {

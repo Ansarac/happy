@@ -39,7 +39,9 @@ import com.slopus.happy.attachments.readAttachmentBytes
 import com.slopus.happy.attachments.supportsImageAttachmentsForFlavor
 import com.slopus.happy.model.AgentType
 import com.slopus.happy.model.SessionMetadata
+import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRigV1
+import com.slopus.happy.model.piCanUseAttachments
 import com.slopus.happy.sync.rigCanUseAttachments
 import com.slopus.happy.text.plural
 import com.slopus.happy.ui.components.Alert
@@ -53,9 +55,12 @@ import android.content.res.Resources
 /** The open chat's image picker; null where the session takes no images (no strip, no add button). */
 val LocalComposerImages = compositionLocalOf<ImagePicker?> { null }
 
-/** SessionView.tsx `canUseAttachments`: the rig's capability for rig v1 sessions, else the flavor. */
-fun canUseAttachments(metadata: SessionMetadata?): Boolean =
-    if (metadata.isRigV1()) metadata.rigCanUseAttachments() else supportsImageAttachmentsForFlavor(metadata?.flavor)
+/** SessionView.tsx `canUseAttachments`: the rig's capability for rig v1 sessions, pi-happy >= 0.4.0 for pi, else the flavor. */
+fun canUseAttachments(metadata: SessionMetadata?): Boolean = when {
+    metadata.isRigV1() -> metadata.rigCanUseAttachments()
+    metadata.isPi() -> metadata.piCanUseAttachments()
+    else -> supportsImageAttachmentsForFlavor(metadata?.flavor)
+}
 
 /**
  * happy-ios `canUseAttachments(starting:)`: before the session exists, the

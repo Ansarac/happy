@@ -1,9 +1,11 @@
 package com.slopus.happy.ui.attachments
 
+import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +34,7 @@ import com.slopus.happy.AppGraph
 import com.slopus.happy.attachments.AttachmentServices
 import com.slopus.happy.media.DownloadPhase
 import com.slopus.happy.media.NotKept
+import com.slopus.happy.ui.attach.AttachedFileTile
 import com.slopus.happy.ui.components.Icon
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.components.RemoteImage
@@ -80,7 +84,16 @@ fun rememberSessionAttachments(graph: AppGraph, sessionId: String): SessionAttac
 }
 
 /** FileView.tsx's `fileInputSchema`: the `file` tool's input. Null where the schema rejects it. */
-data class FileToolInput(val ref: String, val name: String, val size: Double?, val image: Image?) {
+data class FileToolInput(
+    val ref: String,
+    val name: String,
+    val size: Double?,
+    val image: Image?,
+    val mimeType: String? = null,
+) {
+    /** Non-image only when the event carries no `image` dimensions and an explicit non-`image/` MIME type. */
+    val isNonImageFile: Boolean get() = image == null && mimeType != null && !mimeType.startsWith("image/")
+
     data class Image(val width: Double, val height: Double, val thumbhash: String?)
 
     companion object {
@@ -91,6 +104,10 @@ data class FileToolInput(val ref: String, val name: String, val size: Double?, v
             val size = when (val value = o["size"]) {
                 null -> null
                 else -> (value as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
+            }
+            val mimeType = when (val value = o["mimeType"]) {
+                null -> null
+                else -> (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
             }
             val image = when (val value = o["image"]) {
                 null -> null
@@ -104,7 +121,7 @@ data class FileToolInput(val ref: String, val name: String, val size: Double?, v
                 )
                 else -> return null
             }
-            return FileToolInput(ref, name, size, image)
+            return FileToolInput(ref, name, size, image, mimeType)
         }
 
         private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -144,11 +161,19 @@ object FileMessageSpec {
     val errorSize = 24.dp
     val errorIcon = 20.dp
     val filename = happyTextStyle(fontSize = 13, weight = FontWeight.Medium)
+    val fileCardRadius = 12.dp
+    val fileCardPadding = 10.dp
+    val fileCardGap = 10.dp
+    val fileCardTile = 40.dp
+    val fileCardTileRadius = 6.dp
+    val fileCardTitle = happyTextStyle(fontSize = 14, weight = FontWeight.SemiBold)
+    val fileCardDetail = happyTextStyle(fontSize = 12)
 }
 
 object FileMessageTags {
     const val ROW = "file-message"
     const val IMAGE = "file-message-image"
+    const val DOCUMENT = "file-message-document"
     const val ERROR = "file-message-error"
     const val NAME = "file-message-name"
 }
@@ -168,6 +193,10 @@ object FileMessageTags {
 @Composable
 fun FileMessageView(input: JsonElement?, modifier: Modifier = Modifier) {
     val file = remember(input) { FileToolInput.parse(input) } ?: return
+    if (file.isNonImageFile) {
+        DocumentFileMessageView(file, modifier)
+        return
+    }
     val attachments = LocalSessionAttachments.current
     val colors = HappyTheme.colors
     val (width, height) = fileImageDisplaySize(file.image)
@@ -249,5 +278,58 @@ fun FileMessageView(input: JsonElement?, modifier: Modifier = Modifier) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.testTag(FileMessageTags.NAME),
         )
+    }
+}
+
+/** A non-image `file` attachment sent from the File tab: extension tile, filename and byte size. */
+@Composable
+private fun DocumentFileMessageView(file: FileToolInput, modifier: Modifier = Modifier) {
+    val colors = HappyTheme.colors
+    val context = LocalContext.current
+    val sizeText = remember(file.size) {
+        val bytes = file.size?.toLong() ?: 0L
+        if (bytes > 0L) Formatter.formatShortFileSize(context, bytes) else null
+    }
+    Box(
+        modifier = modifier
+            .testTag(FileMessageTags.ROW)
+            .fillMaxWidth()
+            .padding(horizontal = FileMessageSpec.rowMarginHorizontal, vertical = FileMessageSpec.rowMarginVertical)
+            .padding(horizontal = FileMessageSpec.paddingHorizontal, vertical = FileMessageSpec.paddingVertical),
+    ) {
+        Row(
+            modifier = Modifier
+                .testTag(FileMessageTags.DOCUMENT)
+                .clip(RoundedCornerShape(FileMessageSpec.fileCardRadius))
+                .background(colors.surfaceHigh)
+                .padding(FileMessageSpec.fileCardPadding),
+            horizontalArrangement = Arrangement.spacedBy(FileMessageSpec.fileCardGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AttachedFileTile(
+                name = file.name,
+                modifier = Modifier
+                    .size(FileMessageSpec.fileCardTile)
+                    .clip(RoundedCornerShape(FileMessageSpec.fileCardTileRadius)),
+            )
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = file.name,
+                    style = FileMessageSpec.fileCardTitle,
+                    color = colors.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag(FileMessageTags.NAME),
+                )
+                if (sizeText != null) {
+                    Text(
+                        text = sizeText,
+                        style = FileMessageSpec.fileCardDetail,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
