@@ -2,7 +2,9 @@ package com.slopus.happy.ui.home
 
 import com.slopus.happy.R
 import com.slopus.happy.text.Words
+import com.slopus.happy.model.GitRepo
 import com.slopus.happy.model.GitWorktree
+import com.slopus.happy.model.WorktreeReading
 import com.slopus.happy.model.Session
 import com.slopus.happy.model.WorktreePaths
 import com.slopus.happy.sync.BashResult
@@ -54,12 +56,27 @@ suspend fun createWorktree(basePath: String, random: Random = Random, bash: susp
 /**
  * utils/worktree.ts listWorktrees: `git worktree list --porcelain` in
  * [basePath], the main checkout left out. A worktree without a branch is
- * named by its path; any failure is no worktrees.
+ * named by its path; any failure is no worktrees. The failure also says
+ * whether the directory is a repository: git's fatal exit (128, "not a git
+ * repository", which also covers a repository git refuses to read) is
+ * [GitRepo.No]; a failed shell call or any other exit says nothing
+ * ([GitRepo.Unknown]), as does not having asked.
  */
-suspend fun listWorktrees(bash: suspend (command: String) -> BashResult): List<GitWorktree> {
+suspend fun listWorktrees(bash: suspend (command: String) -> BashResult): WorktreeReading {
     val result = bash("git worktree list --porcelain")
-    if (!result.success) return emptyList()
-    return result.stdout.split("\n\n").drop(1).mapNotNull { block ->
+    if (!result.success) {
+        val notRepository = result.exitCode != -1 &&
+            (result.exitCode == GIT_FATAL || result.stderr.contains("not a git repository", ignoreCase = true))
+        return WorktreeReading(emptyList(), if (notRepository) GitRepo.No else GitRepo.Unknown)
+    }
+    return WorktreeReading(parseWorktrees(result.stdout), GitRepo.Yes)
+}
+
+/** git's exit status for a fatal error, such as running outside a repository. */
+private const val GIT_FATAL = 128
+
+internal fun parseWorktrees(porcelain: String): List<GitWorktree> {
+    return porcelain.split("\n\n").drop(1).mapNotNull { block ->
         var path = ""
         var branch = ""
         for (line in block.split("\n")) {

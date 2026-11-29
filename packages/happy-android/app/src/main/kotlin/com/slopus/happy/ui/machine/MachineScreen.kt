@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.model.Machine
+import com.slopus.happy.model.PI_DISPLAY_NAME
 import com.slopus.happy.model.Session
 import com.slopus.happy.model.displayName
 import com.slopus.happy.model.displaySubtitle
@@ -67,6 +68,8 @@ object MachineTags {
     const val SESSION = "machine.session"
     const val DELETE = "machine.delete"
     const val NOT_FOUND = "machine.notFound"
+    /** One row of CLI Availability, by its name ("Pi"). */
+    fun cli(name: String) = "machine.cli.$name"
 }
 
 /** machine/[id].tsx's colours: iOS green, orange and red. */
@@ -351,6 +354,8 @@ fun MachineScreen(
                         CliRow("Codex", cli.codex)
                         CliRow("Gemini", cli.gemini)
                         CliRow("OpenClaw", cli.openclaw)
+                        // Only a daemon with the pi extension in its build reports it: otherwise it is not known, not absent.
+                        CliRow(PI_DISPLAY_NAME, cli.pi)
                         cli.rig?.let { CliRow("Rig", it) }
                         Item(stringResource(R.string.machine_last_detected), subtitle = formatLocaleDateTime(cli.detectedAt, zone), showChevron = false)
                     }
@@ -413,16 +418,23 @@ fun MachineScreen(
 }
 
 @Composable
-private fun CliRow(name: String, installed: Boolean) {
+private fun CliRow(name: String, installed: Boolean?) {
     val colors = HappyTheme.colors
     Item(
         title = name,
         showChevron = false,
+        modifier = Modifier.testTag(MachineTags.cli(name)),
         rightElement = {
             Text(
-                text = stringResource(if (installed) R.string.machine_cli_installed else R.string.machine_cli_not_found),
+                text = stringResource(
+                    when (installed) {
+                        true -> R.string.machine_cli_installed
+                        false -> R.string.machine_cli_not_found
+                        null -> R.string.machine_cli_unknown
+                    },
+                ),
                 style = MachineSpec.cliStatus,
-                color = if (installed) MachineSpec.online else colors.textSecondary,
+                color = if (installed == true) MachineSpec.online else colors.textSecondary,
             )
         },
     )

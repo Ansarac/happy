@@ -16,6 +16,7 @@
     <string name="machine_stop_daemon_confirm_message">Вы не сможете запускать новые сессии на этой машине, пока снова не запустите демон на компьютере. Текущие сессии продолжат работать.</string>
     <string name="machine_daemon_stopped">Демон остановлен</string>
     <string name="machine_stop_daemon_failed">Не удалось остановить демон. Возможно, он не запущен.</string>
+    <string name="machine_cli_unknown">Не сообщается</string>
     <string name="machine_rename_title">Переименовать машину</string>
     <string name="machine_rename_message">Дайте этой машине своё имя. Оставьте поле пустым, чтобы использовать имя хоста по умолчанию.</string>
     <string name="machine_rename_placeholder">Введите имя машины</string>

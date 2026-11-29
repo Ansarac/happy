@@ -9,7 +9,8 @@ import com.slopus.happy.attachments.AttachmentNotice
 import com.slopus.happy.attachments.AttachmentPreview
 import com.slopus.happy.model.AgentType
 import com.slopus.happy.model.BotRequest
-import com.slopus.happy.model.GitWorktree
+import com.slopus.happy.model.GitRepo
+import com.slopus.happy.model.WorktreeReading
 import com.slopus.happy.sync.AgentModeField
 import com.slopus.happy.sync.HappyAgentSpawnTarget
 import com.slopus.happy.sync.SendException
@@ -19,7 +20,13 @@ import com.slopus.happy.sync.SpawnSessionResult
 import com.slopus.happy.model.HomeModelFixtures.cliAvailability
 import com.slopus.happy.model.HomeModelFixtures.machine
 import com.slopus.happy.model.HomeModelFixtures.machineMetadata
+import com.slopus.happy.model.HomeModelFixtures.metadata
+import com.slopus.happy.model.HomeModelFixtures.session
 import com.slopus.happy.model.Machine
+import com.slopus.happy.model.Session
+import com.slopus.happy.model.settings.AgentDefaultOverride
+import com.slopus.happy.model.settings.AgentDefaultOverrides
+import com.slopus.happy.model.settings.AgentKey
 import com.slopus.happy.model.NewSessionDraft
 import com.slopus.happy.model.SessionType
 import com.slopus.happy.model.Settings
@@ -125,7 +132,7 @@ class SessionStarterTest {
             return worktree
         }
 
-        override suspend fun listWorktrees(machineId: String, basePath: String): List<GitWorktree> = emptyList()
+        override suspend fun listWorktrees(machineId: String, basePath: String): WorktreeReading = WorktreeReading(emptyList(), GitRepo.Unknown)
 
         override suspend fun stopSession(machineId: String, sessionId: String): OpResult {
             stopped += machineId to sessionId
@@ -171,6 +178,8 @@ class SessionStarterTest {
     private fun TestScope.harness(
         machines: List<Machine> = listOf(cli),
         draft: NewSessionDraft,
+        known: List<Session> = emptyList(),
+        settings: Settings = Settings(),
         send: suspend (NewSessionDraftStore) -> Boolean = { true },
     ): Harness {
         val prefs = context.getSharedPreferences(NewSessionDraftStore.PREFS_NAME, Context.MODE_PRIVATE)
@@ -182,8 +191,8 @@ class SessionStarterTest {
         val sender = FakeSender { send(drafts) }
         val starter = SessionStarter(
             machines = { machines },
-            sessions = { emptyList() },
-            settings = { Settings() },
+            sessions = { known },
+            settings = { settings },
             drafts = drafts,
             machineActions = fakeMachines,
             sessionActions = fakeSessions,
@@ -521,5 +530,82 @@ class SessionStarterTest {
         assertEquals(listOf("m1" to "/Users/dev/code"), h.machines.worktrees)
         assertEquals("/Users/dev/code/.dev/worktree/calm-river", h.machines.spawns.single().directory)
         assertEquals("pi", h.machines.spawns.single().agent)
+    }
+
+    private val piDraft = NewSessionDraft(input = "hi", selectedMachineId = "m1", selectedPath = "~/code", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi)
+
+    private fun piDefaults(model: String? = null, effort: String? = null) =
+        Settings(agentDefaultOverrides = AgentDefaultOverrides(mapOf(AgentKey.Pi to AgentDefaultOverride(modelMode = model, effortLevel = effort))))
+
+    /** A pi session that published its catalog: `fast` takes no levels, `deep` takes low and high. */
+    private val piSession = session(
+        "pi1",
+        metadata("/Users/dev/code") {
+            put("flavor", "pi")
+            putJsonArray("models") {
+                addJsonObject { put("code", "fast"); put("value", "Fast"); putJsonArray("thinkingLevels") {} }
+                addJsonObject { put("code", "deep"); put("value", "Deep"); putJsonArray("thinkingLevels") { add("low"); add("high") } }
+            }
+        },
+    )
+
+    @Test fun aNewPiSessionStartsOnTheUsersDefaultModelAndThinkingLevel() = runTest {
+        val h = harness(listOf(piCli), piDraft, known = listOf(piSession), settings = piDefaults("deep", "high"))
+        assertEquals(StartResult.Started("s1"), h.starter.start(confirmDirectory = yes))
+        val request = h.machines.spawns.single()
+        assertEquals("pi", request.agent)
+        assertEquals("deep", request.modelMode)
+        assertEquals("high", request.effortLevel)
+        assertNull(request.permissionMode)
+        assertTrue(h.sender.pinned.isEmpty())
+        // Both ride the wire request as the CLI daemon reads them.
+        val wire = com.slopus.happy.sync.MachineOps.spawnRequest(request).toString()
+        assertTrue(wire, "\"modelMode\":\"deep\"" in wire && "\"effortLevel\":\"high\"" in wire)
+    }
+
+    @Test fun aPiDefaultIsSentOnlyWhenSetAndAThinkingLevelOnlyWhereTheModelTakesIt() = runTest {
+        // Nothing set: nothing sent, whatever Claude's picks the draft still holds.
+        val unset = harness(listOf(piCli), piDraft.copy(modelMode = "claude-opus-5-5", effortLevel = "high"), known = listOf(piSession))
+        unset.starter.start(confirmDirectory = yes)
+        assertNull(unset.machines.spawns.single().modelMode)
+        assertNull(unset.machines.spawns.single().effortLevel)
+        // A model with no levels takes none; a level it doesn't list is dropped, the model stays.
+        for ((model, effort) in listOf("fast" to "high", "deep" to "xhigh")) {
+            val h = harness(listOf(piCli), piDraft, known = listOf(piSession), settings = piDefaults(model, effort))
+            h.starter.start(confirmDirectory = yes)
+            assertEquals(model, h.machines.spawns.single().modelMode)
+            assertNull("$model $effort", h.machines.spawns.single().effortLevel)
+        }
+        // Only a level: sent as set, since no model is chosen to check it against; likewise with no catalog yet.
+        val level = harness(listOf(piCli), piDraft, settings = piDefaults(null, "medium"))
+        level.starter.start(confirmDirectory = yes)
+        assertNull(level.machines.spawns.single().modelMode)
+        assertEquals("medium", level.machines.spawns.single().effortLevel)
+        // Claude's own session never gets pi's defaults, nor pi's Claude's.
+        val claude = harness(listOf(piCli), piDraft.copy(agentType = AgentType.Claude, pickedAgentType = AgentType.Claude), settings = piDefaults("deep", "high"))
+        claude.starter.start(confirmDirectory = yes)
+        assertEquals("claude-opus-5", claude.machines.spawns.single().modelMode)
+    }
+
+    @Test fun aPiDefaultModelTheCatalogDoesNotListIsNotSent() = runTest {
+        // Gone from the catalog: the model goes, and a level is kept only if some model takes it.
+        for ((effort, sent) in listOf("high" to "high", "medium" to null)) {
+            val h = harness(listOf(piCli), piDraft, known = listOf(piSession), settings = piDefaults("retired", effort))
+            h.starter.start(confirmDirectory = yes)
+            assertNull(h.machines.spawns.single().modelMode)
+            assertEquals("retired $effort", sent, h.machines.spawns.single().effortLevel)
+        }
+        // With no catalog yet, nothing can be checked: both ride as set.
+        val none = harness(listOf(piCli), piDraft, settings = piDefaults("retired", "medium"))
+        none.starter.start(confirmDirectory = yes)
+        assertEquals("retired", none.machines.spawns.single().modelMode)
+        assertEquals("medium", none.machines.spawns.single().effortLevel)
+        // Only a level the catalog knows is sent with no model.
+        val unknown = harness(listOf(piCli), piDraft, known = listOf(piSession), settings = piDefaults(null, "medium"))
+        unknown.starter.start(confirmDirectory = yes)
+        assertNull(unknown.machines.spawns.single().effortLevel)
+        val known = harness(listOf(piCli), piDraft, known = listOf(piSession), settings = piDefaults(null, "low"))
+        known.starter.start(confirmDirectory = yes)
+        assertEquals("low", known.machines.spawns.single().effortLevel)
     }
 }
