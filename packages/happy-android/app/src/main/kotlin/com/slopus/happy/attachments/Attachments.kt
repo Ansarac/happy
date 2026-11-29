@@ -42,6 +42,7 @@ data class UploadedAttachment(
     val height: Int,
     /** Never set on Android, as on happy-app's native builds (no thumbhash encoder). */
     val thumbhash: String? = null,
+    val mimeType: String? = null,
 )
 
 data class AttachmentUploadResult(val uploaded: List<UploadedAttachment>, val failed: Int)
@@ -75,6 +76,7 @@ fun fileEventRecord(
                 put("ref", attachment.ref)
                 put("name", attachment.name)
                 put("size", attachment.size)
+                attachment.mimeType?.takeIf { it.isNotEmpty() }?.let { put("mimeType", it) }
                 if (attachment.width > 0 && attachment.height > 0) {
                     putJsonObject("image") {
                         put("width", attachment.width)
@@ -157,7 +159,7 @@ class AttachmentTransfers(
                 api.uploadBlob(upload, encrypted, auth)
                 // The sender never downloads their own picture.
                 library?.let { kept -> withContext(Dispatchers.IO) { runCatching { kept.store.keep(upload.ref, plain) } } }
-                uploaded += UploadedAttachment(upload.ref, attachment.name, attachment.size, attachment.width, attachment.height)
+                uploaded += UploadedAttachment(upload.ref, attachment.name, attachment.size, attachment.width, attachment.height, mimeType = attachment.mimeType)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

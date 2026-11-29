@@ -73,7 +73,7 @@ internal sealed interface SessionEvent {
         val args: JsonObject,
     ) : SessionEvent
     data class ToolCallEnd(val call: String, val result: String?, val isError: Boolean) : SessionEvent
-    data class File(val ref: String, val name: String, val size: JsonElement, val image: JsonObject?) : SessionEvent
+    data class File(val ref: String, val name: String, val size: JsonElement, val image: JsonObject?, val mimeType: String? = null) : SessionEvent
     data object TurnStart : SessionEvent
     data object Start : SessionEvent
     /** A turn's end; [failed] when it ended in an error. */
@@ -115,7 +115,9 @@ internal sealed interface SessionEvent {
                 } else {
                     image.obj?.takeIf { it["width"].num != null && it["height"].num != null } ?: return null
                 }
-                File(ev["ref"].str ?: return null, ev["name"].str ?: return null, ev["size"]?.takeIf { it.num != null } ?: return null, imageObject)
+                val mime = ev["mimeType"]
+                if (!mime.isNullOrAbsent && mime.str == null) return null
+                File(ev["ref"].str ?: return null, ev["name"].str ?: return null, ev["size"]?.takeIf { it.num != null } ?: return null, imageObject, mime.str)
             }
             "turn-start" -> TurnStart
             "start" -> Start
