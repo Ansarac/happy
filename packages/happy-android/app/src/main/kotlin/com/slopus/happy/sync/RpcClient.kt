@@ -42,10 +42,10 @@ class RpcClient(
         return call(cipher, "$sessionId:$method", params, ackTimeoutMs ?: timeoutMs)
     }
 
-    suspend fun machineRpc(machineId: String, method: String, params: JsonElement): JsonElement? {
+    suspend fun machineRpc(machineId: String, method: String, params: JsonElement, ackTimeoutMs: Long? = null): JsonElement? {
         val cipher = withContext(io) { store.machine(machineId)?.let { decoder.cipher(it.wrappedDataKey) } }
             ?: throw RpcException("Machine encryption not found for $machineId")
-        return call(cipher, "$machineId:$method", params, timeoutMs)
+        return call(cipher, "$machineId:$method", params, ackTimeoutMs ?: timeoutMs)
     }
 
     /** A plain acknowledged event (`update-metadata`, `machine-update-metadata`): the server's first ack argument. */

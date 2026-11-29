@@ -30,6 +30,7 @@ import androidx.navigation.toRoute
 import com.slopus.happy.AppGraph
 import com.slopus.happy.analytics.AnalyticsReasons
 import com.slopus.happy.R
+import com.slopus.happy.model.AgentType
 import com.slopus.happy.model.isPi
 import com.slopus.happy.model.ComposeKind
 import com.slopus.happy.chat.ChatActions
@@ -358,6 +359,11 @@ private fun ChatRoute(
         val link = rememberShownLinkState(accountLinkState(socket == ConnectionStatus.CONNECTED, catchingUp, network))
         // A compose chat that has started is its session's chat: the checkout's tabs are that session's.
         val slots = rememberSessionScreenSlots(graph, if (compose != null) sessionId else routeId, route.pending, anchor, state, onSwitch = { onOpenSession(sessionId, it) }, onBack = onBack)
+        val composeDictationMachine = if (drafting && draftOptions?.startAgent == AgentType.Pi) {
+            draftOptions?.choice?.happyMachine
+        } else {
+            null
+        }
         val chatSlots = if (compose != null && composing) {
             val kind by compose.newSession.kind.collectAsStateWithLifecycle()
             ChatScreenSlots(
@@ -367,12 +373,18 @@ private fun ChatRoute(
                     focusComposer = true,
                     composerPlaceholder = if (kind == ComposeKind.Task) stringResource(R.string.compose_task_placeholder) else null,
                     headerShown = !compose.composing || compose.starting,
+                    allowsDictation = composeDictationMachine?.isOnline == true && !compose.starting,
                 ) { ComposeTarget(compose) },
             )
         } else {
             slots.chat
         }
-        ProvideComposerDictation(graph, sessionId, enabled = state.session != null && state.session.metadata.isPi()) {
+        val dictationTarget = when {
+            state.session != null && state.session.metadata.isPi() -> DictationTarget.Session(sessionId)
+            composeDictationMachine != null -> DictationTarget.Machine(composeDictationMachine.id)
+            else -> null
+        }
+        ProvideComposerDictation(graph, dictationTarget) {
             ChatScreen(
                 state = state,
                 link = link,

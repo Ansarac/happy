@@ -13,6 +13,7 @@
     <string name="dictation_recorder_failed">No se pudo hacer la grabación. Inténtalo de nuevo.</string>
     <string name="dictation_too_large">La grabación es demasiado larga para enviarla. Prueba con una más corta.</string>
     <string name="dictation_needs_update">El dictado necesita una versión más reciente de pi-happy. Actualiza pi-happy en el ordenador.</string>
+    <string name="dictation_needs_cli_update">El dictado necesita una versión más reciente de Happy CLI. Actualiza happy en el ordenador.</string>
     <string name="dictation_no_speech">No se oyó ninguna voz.</string>
     <string name="dictation_failed">El dictado falló.</string>
 </resources>

@@ -13,6 +13,7 @@
     <string name="dictation_recorder_failed">Non è stato possibile registrare. Riprova.</string>
     <string name="dictation_too_large">La registrazione è troppo lunga per essere inviata. Provane una più breve.</string>
     <string name="dictation_needs_update">La dettatura richiede una versione più recente di pi-happy. Aggiorna pi-happy sul computer.</string>
+    <string name="dictation_needs_cli_update">La dettatura richiede una versione più recente di Happy CLI. Aggiorna happy sul computer.</string>
     <string name="dictation_no_speech">Nessun parlato rilevato.</string>
     <string name="dictation_failed">Dettatura non riuscita.</string>
 </resources>

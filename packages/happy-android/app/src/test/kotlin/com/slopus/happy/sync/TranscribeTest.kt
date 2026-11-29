@@ -23,11 +23,13 @@ class TranscribeTest {
     private lateinit var h: AccountHarness
     private val server get() = h.server
     private val ops get() = h.account.sessionOps
+    private val machineOps get() = h.account.machineOps
 
     @Before
     fun setUp() {
         h = AccountHarness()
         server.addSession("pi", updatedAt = 100, metadata = buildJsonObject { put("path", "/repo"); put("host", "mac"); put("flavor", "pi") })
+        server.addMachine("m1")
     }
 
     @After
@@ -126,5 +128,29 @@ class TranscribeTest {
         h.startAndSync()
         val result = ops.transcribe("nope", ByteArray(10), "audio/mp4")
         assertEquals(TranscribeResult.Failed("Session encryption not found for nope"), result)
+    }
+
+    @Test
+    fun machineTranscribeSendsTheRequestSealedAndReadsTheAnswer() = runBlocking {
+        h.startAndSync()
+        val calls = CopyOnWriteArrayList<JsonElement>()
+        server.rpc["m1:transcribe"] = { params ->
+            calls += server.openRpc("m1", params)
+            server.sealRpc("m1", buildJsonObject { put("success", true); put("text", "new dir prompt"); put("model", "m") })
+        }
+        val bytes = ByteArray(1_000) { it.toByte() }
+        assertEquals(TranscribeResult.Text("new dir prompt", "m", null), machineOps.transcribe("m1", bytes, "audio/mp4"))
+        assertEquals(Transcribe.request(bytes, "audio/mp4"), calls.single())
+    }
+
+    @Test
+    fun machineTranscribeEnforcesTheLimitAndHandlesOldDaemonAndMissingKey() = runBlocking {
+        h.startAndSync()
+        assertEquals(TranscribeResult.TooLarge, machineOps.transcribe("m1", ByteArray(Transcribe.MAX_AUDIO_BYTES + 1), "audio/mp4"))
+        assertEquals(0, rpcCalls())
+        // No handler registered on an older daemon.
+        assertEquals(TranscribeResult.NotSupported, machineOps.transcribe("m1", ByteArray(10), "audio/mp4"))
+        // Missing machine encryption key.
+        assertEquals(TranscribeResult.Failed("Machine encryption not found for nope"), machineOps.transcribe("nope", ByteArray(10), "audio/mp4"))
     }
 }

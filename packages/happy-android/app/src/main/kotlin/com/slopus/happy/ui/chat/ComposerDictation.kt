@@ -104,7 +104,13 @@ fun LevelMeter(levels: List<Float>, color: Color, modifier: Modifier = Modifier)
     }
 }
 
-/** The open pi chat's dictation, or null where there is none (every other chat, and a chat being started). */
+/** Where a dictation clip goes: a running pi session (`<sessionId>:transcribe`) or a computer's daemon (`<machineId>:transcribe`). */
+sealed interface DictationTarget {
+    data class Session(val sessionId: String) : DictationTarget
+    data class Machine(val machineId: String) : DictationTarget
+}
+
+/** The composer's dictation (a pi session, or a new pi compose chat), or null where there is none. */
 val LocalComposerDictation = staticCompositionLocalOf<DictationController?> { null }
 
 private val NoProblem = MutableStateFlow<DictationProblem?>(null)
@@ -113,25 +119,29 @@ private val NoProblem = MutableStateFlow<DictationProblem?>(null)
 fun elapsedLabel(seconds: Int): String = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
 
 /**
- * [content] with [LocalComposerDictation] provided for [sessionId] when [enabled] (a pi session): its
- * controller on the account's `transcribe`, the microphone permission through the activity, and its
- * problems told once as an alert. Recording stops when the app leaves the screen.
+ * [content] with [LocalComposerDictation] provided for [target] (an existing pi session or a
+ * compose chat's computer): its controller on the account's `transcribe`, the microphone
+ * permission through the activity, and its problems told once as an alert. Recording stops when
+ * the app leaves the screen.
  */
 @Composable
-fun ProvideComposerDictation(graph: AppGraph, sessionId: String, enabled: Boolean, content: @Composable () -> Unit) {
+fun ProvideComposerDictation(graph: AppGraph, target: DictationTarget?, content: @Composable () -> Unit) {
     // The same composition either way, so a chat that turns out to be pi's keeps its state.
     val microphone = rememberMicrophonePermission()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
     val account by graph.account.collectAsStateWithLifecycle()
     val latestAccount by rememberUpdatedState(account)
-    val controller = remember(sessionId, scope, enabled) {
-        if (!enabled) null else DictationController(
+    val controller = remember(target, scope) {
+        if (target == null) null else DictationController(
             scope = scope,
             newRecorder = { MediaClipRecorder(context) },
             microphone = { microphone.request() },
             transcribe = { bytes, mimeType ->
-                latestAccount?.sessionOps?.transcribe(sessionId, bytes, mimeType) ?: TranscribeResult.Failed("")
+                when (target) {
+                    is DictationTarget.Session -> latestAccount?.sessionOps?.transcribe(target.sessionId, bytes, mimeType)
+                    is DictationTarget.Machine -> latestAccount?.machineOps?.transcribe(target.machineId, bytes, mimeType)
+                } ?: TranscribeResult.Failed("")
             },
         )
     }
@@ -149,19 +159,19 @@ fun ProvideComposerDictation(graph: AppGraph, sessionId: String, enabled: Boolea
             listOf(ok)
         }
         HappyAlert(
-            Alert(stringResource(R.string.common_error), wordsResource(dictationWords(shown)), buttons),
+            Alert(stringResource(R.string.common_error), wordsResource(dictationWords(shown, machine = target is DictationTarget.Machine)), buttons),
             onDismiss = { controller?.problemShown() },
         )
     }
 }
 
 /** What each problem says: ours as a string resource, the computer's as it said it. */
-fun dictationWords(problem: DictationProblem): Words = when (problem) {
+fun dictationWords(problem: DictationProblem, machine: Boolean = false): Words = when (problem) {
     is DictationProblem.MicrophoneDenied ->
         Words.ours(if (problem.canAskAgain) R.string.dictation_microphone_denied else R.string.dictation_microphone_blocked)
     DictationProblem.RecorderFailed -> Words.ours(R.string.dictation_recorder_failed)
     DictationProblem.TooLarge -> Words.ours(R.string.dictation_too_large)
-    DictationProblem.NeedsUpdate -> Words.ours(R.string.dictation_needs_update)
+    DictationProblem.NeedsUpdate -> Words.ours(if (machine) R.string.dictation_needs_cli_update else R.string.dictation_needs_update)
     DictationProblem.NoSpeech -> Words.ours(R.string.dictation_no_speech)
     is DictationProblem.Failed -> Words.said(problem.message, R.string.dictation_failed)
 }

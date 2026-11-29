@@ -26,6 +26,7 @@ import com.slopus.happy.model.ComposeKind
 import com.slopus.happy.ui.bounds
 import com.slopus.happy.ui.chat.ChatScreenTags
 import com.slopus.happy.ui.chat.ComposeChatTags
+import com.slopus.happy.ui.chat.DictationTags
 import com.slopus.happy.ui.chat.MessageTags
 import com.slopus.happy.ui.chat.NewWorkTags
 import com.slopus.happy.ui.home.HomeDockTags
@@ -424,6 +425,53 @@ class ComposeJourneyTest {
         assertEquals("happy-agent-spawn", spawn["type"]!!.jsonPrimitive.content)
         assertEquals(buildJsonObject { put("kind", "task") }, spawn["target"])
         rule.waitUntil(10_000) { server.sentRecords(NEW).any { "Own the releases" in it.second.toString() } }
+    }
+
+    @Test
+    fun newPiComposeChatInAnUnopenedFolderShowsDictationOnlyForPiOnAnOnlineDaemon() {
+        server.addMachine(
+            Journey.MACHINE,
+            buildJsonObject {
+                put("host", "devbox")
+                put("platform", "linux")
+                put("happyCliVersion", "1.2.5")
+                put("happyHomeDir", "/h/.happy")
+                put("homeDir", "/h")
+                putJsonObject("cliAvailability") {
+                    put("claude", true)
+                    put("codex", false)
+                    put("gemini", false)
+                    put("openclaw", false)
+                    put("pi", true)
+                    put("detectedAt", 1)
+                }
+            },
+            updatedAt = 1,
+        )
+        journey.session("s0", updatedAt = 100, title = "Existing chat")
+        val graph = journey.graph()
+        journey.signIn(graph)
+        val newSession = HomeServices.of(graph).newSession(ApplicationProvider.getApplicationContext())
+        rule.setContent { HappyApp(graph) }
+        rule.waitFor(FlatRowTags.ROW)
+
+        rule.node(HomeTags.COMPOSE).performClick()
+        rule.waitFor(NewWorkTags.HARNESS)
+        // Brand-new directory that has never been opened before.
+        newSession.selectPath("/h/dev/never-opened")
+        rule.waitForIdle()
+        // Default harness is Claude: no dictation button.
+        rule.onAllNodes(hasTestTag(DictationTags.BUTTON), useUnmergedTree = true).assertCountEquals(0)
+        // Switch to Pi on the online daemon: dictation button appears.
+        rule.node(NewWorkTags.HARNESS).performClick()
+        rule.waitFor(ComposeChatTags.HARNESS_MENU)
+        rule.node(ComposeChatTags.option(NewSessionPage.Agent, "pi")).performClick()
+        rule.waitFor(DictationTags.BUTTON)
+        // Switch back to Claude: dictation button disappears.
+        rule.node(NewWorkTags.HARNESS).performClick()
+        rule.waitFor(ComposeChatTags.HARNESS_MENU)
+        rule.node(ComposeChatTags.option(NewSessionPage.Agent, "claude")).performClick()
+        rule.waitUntilDoesNotExist(hasTestTag(DictationTags.BUTTON), 5_000)
     }
 
     private fun happyAgentMetadata(sibling: String) = buildJsonObject {

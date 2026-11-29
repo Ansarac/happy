@@ -102,6 +102,7 @@ internal fun ChatDock(
     composerModifier: Modifier,
     autoFocus: Boolean = false,
     placeholder: String? = null,
+    pendingAllowsDictation: Boolean = false,
 ) {
     Column(modifier.testTag(ChatScreenTags.DOCK).fillMaxWidth()) {
         if (inactiveHint != null) {
@@ -117,7 +118,7 @@ internal fun ChatDock(
         }
         // On the column with no inset of its own: the bar keeps its 16, on the messages' keyline.
         if (activityBar != null) AnimatedFade(showDetails) { CenteredInputWidth(horizontalPadding = 0.dp) { activityBar() } }
-        ChatComposerFor(state, session, draft, actions, now, modes, showDetails, onPanelPositioned, composerModifier, autoFocus, placeholder)
+        ChatComposerFor(state, session, draft, actions, now, modes, showDetails, onPanelPositioned, composerModifier, autoFocus, placeholder, pendingAllowsDictation)
     }
 }
 
@@ -142,6 +143,7 @@ private fun ChatComposerFor(
     modifier: Modifier,
     autoFocus: Boolean,
     placeholder: String?,
+    pendingAllowsDictation: Boolean = false,
 ) {
     val sessionState = state.sessionState
     val metadata = session.metadata
@@ -155,9 +157,11 @@ private fun ChatComposerFor(
     LaunchedEffect(showAbort) { if (!showAbort) stopRequested = false }
     val canAbort = sessionState != SessionState.Disconnected && metadata.rigCanAbort() && !stopRequested
     val blocked = session.isRig && state.thinking && metadata?.capabilities?.steering != true
-    // Dictation: a pi session of this chat (not one being started) that is online. Going offline drops a recording.
+    // Dictation: an online pi session, or a pending compose chat starting Pi on an online daemon.
+    // Going offline, switching away from Pi, or starting drops a recording.
     val dictation = LocalComposerDictation.current
-    val showDictation = state.session != null && metadata.isPi() && state.online
+    val showDictation = (state.session != null && metadata.isPi() && state.online) ||
+        (state.session == null && pendingAllowsDictation)
     LaunchedEffect(dictation, showDictation) { if (!showDictation) dictation?.cancel() }
     val dictationState = dictation?.state?.collectAsState()?.value ?: DictationState.Idle
     // While recording or transcribing, Send stops the clip and sends the words once they are in.

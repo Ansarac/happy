@@ -123,6 +123,22 @@ class MachineOps internal constructor(
         BashResult(success = false, stdout = "", stderr = e.message ?: "Unknown error", exitCode = -1)
     }
 
+    /**
+     * Phone dictation before a session exists: [bytes] of a [mimeType] clip, transcribed by the
+     * computer's Happy CLI daemon (`<machineId>:transcribe`, docs/plans/pi-happy-dictation.md).
+     * Waits up to [Transcribe.ACK_TIMEOUT_MS]. Never throws.
+     */
+    suspend fun transcribe(machineId: String, bytes: ByteArray, mimeType: String): TranscribeResult {
+        if (bytes.size > Transcribe.MAX_AUDIO_BYTES) return TranscribeResult.TooLarge
+        return try {
+            Transcribe.parse(rpc.machineRpc(machineId, Transcribe.METHOD, Transcribe.request(bytes, mimeType), Transcribe.ACK_TIMEOUT_MS))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Transcribe.parseFailure(e.message)
+        }
+    }
+
     /** ops.ts `machineDelete`: the machine row goes; its sessions stay. */
     suspend fun delete(machineId: String): OpResult = try {
         api.deleteMachine(machineId)
