@@ -14,5 +14,6 @@ nothing, and githubstatus.com shows no incident.
 
 So the workflows carry no `concurrency` (see the comment where it was). To
 check whether this still holds, push the commit to a throwaway branch with
-the block restored and dispatch the workflow there (a non-main ref skips the
-publish jobs); delete the branch afterwards.
+the block restored and dispatch CLI Package or pi-happy Package there (on a
+non-main ref they skip their publish jobs; Android Release has no such guard
+and would publish); delete the branch afterwards.
