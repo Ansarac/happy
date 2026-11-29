@@ -18,14 +18,19 @@ import androidx.compose.ui.unit.width
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.slopus.happy.R
 import com.slopus.happy.chat.ChatSessionInfo
 import com.slopus.happy.chat.ChatSnapshot
 import com.slopus.happy.chat.ChatState
 import com.slopus.happy.data.SessionRecord
 import com.slopus.happy.dictation.ClipRecorder
 import com.slopus.happy.dictation.DictationController
+import com.slopus.happy.dictation.DictationProblem
 import com.slopus.happy.dictation.DictationState
+import com.slopus.happy.model.AgentAttention
+import com.slopus.happy.model.Session
 import com.slopus.happy.sync.TranscribeResult
+import com.slopus.happy.text.Words
 import com.slopus.happy.ui.PHONE
 import com.slopus.happy.ui.assertDp
 import com.slopus.happy.ui.bounds
@@ -317,5 +322,57 @@ class ComposerDictationLayoutTest {
         rule.node(DictationTags.BUTTON).performClick()
         rule.waitForIdle()
         rule.onAllNodes(androidx.compose.ui.test.hasText("Listening… Send sends it right away"), useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun aPendingComposeChatShowsTheMicOnlyWhenAllowedAndDropsRecordingWhenTurnedOff() {
+        val anchor = ChatSessionInfo(
+            Session(
+                id = "compose-chat:1", seq = 0, createdAt = 0, updatedAt = 0, active = false, activeAt = 0, projectId = null,
+                metadata = null, metadataVersion = 0, attention = AgentAttention.None, agentStateVersion = 0,
+            ),
+            null,
+        )
+        var allowed by mutableStateOf(false)
+        var draft by mutableStateOf("")
+        val sent = mutableListOf<String>()
+        val dictation = controller(transcribe = { _, _ -> TranscribeResult.Text("open brand new dir", "m", null) })
+        rule.setHappyContent {
+            CompositionLocalProvider(LocalComposerDictation provides dictation) {
+                ChatScreen(
+                    ChatState(sessionLoaded = true),
+                    draft = draft,
+                    bubbleColor = "gray",
+                    actions = ChatScreenActions(onDraftChange = { draft = it }, onSend = { sent += it; draft = "" }),
+                    slots = ChatScreenSlots(pending = ChatPendingSlot(anchor, allowsDictation = allowed) {}),
+                )
+            }
+        }
+        assertTrue("hidden while disallowed", !hasMic())
+        allowed = true
+        rule.waitForIdle()
+        assertTrue("shown when allowed", hasMic())
+        // Recording is dropped if dictation is turned off (e.g. switching away from Pi, going offline, or starting).
+        rule.node(DictationTags.BUTTON).performClick()
+        rule.waitForIdle()
+        assertTrue(dictation.state.value is DictationState.Recording)
+        allowed = false
+        rule.waitForIdle()
+        assertEquals(DictationState.Idle, dictation.state.value)
+        assertTrue(!hasMic())
+        // Re-enabled: Send while recording stops, inserts and sends the first prompt.
+        allowed = true
+        rule.waitForIdle()
+        rule.node(DictationTags.BUTTON).performClick()
+        rule.waitForIdle()
+        rule.node(ComposerTags.PRIMARY).assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("open brand new dir"), sent)
+    }
+
+    @Test
+    fun needsUpdateNamesHappyCliForMachineDictationAndPiHappyForSessionDictation() {
+        assertEquals(Words.ours(R.string.dictation_needs_update), dictationWords(DictationProblem.NeedsUpdate, machine = false))
+        assertEquals(Words.ours(R.string.dictation_needs_cli_update), dictationWords(DictationProblem.NeedsUpdate, machine = true))
     }
 }

@@ -104,9 +104,16 @@ class RpcClientTest {
             Thread.sleep(800)
             server.sealRpc("s1", buildJsonObject { put("done", true) })
         }
+        server.rpc["m1:slow"] = { _ ->
+            Thread.sleep(800)
+            server.sealRpc("m1", buildJsonObject { put("done", true) })
+        }
         expectFailure("The computer did not respond") { rpc.sessionRpc("s1", "slow", JsonObject(emptyMap())) }
         assertEquals(buildJsonObject { put("done", true) }, rpc.sessionRpc("s1", "slow", JsonObject(emptyMap()), ackTimeoutMs = 5_000))
         expectFailure("The computer did not respond") { rpc.sessionRpc("s1", "slow", JsonObject(emptyMap())) }
+        expectFailure("The computer did not respond") { rpc.machineRpc("m1", "slow", JsonObject(emptyMap())) }
+        assertEquals(buildJsonObject { put("done", true) }, rpc.machineRpc("m1", "slow", JsonObject(emptyMap()), ackTimeoutMs = 5_000))
+        expectFailure("The computer did not respond") { rpc.machineRpc("m1", "slow", JsonObject(emptyMap())) }
     }
 
     @Test

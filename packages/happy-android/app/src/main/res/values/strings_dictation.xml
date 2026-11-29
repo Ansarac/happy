@@ -14,6 +14,7 @@
     <string name="dictation_recorder_failed">The recording could not be made. Try again.</string>
     <string name="dictation_too_large">The recording is too long to send. Try a shorter one.</string>
     <string name="dictation_needs_update">Dictation needs a newer pi-happy. Update pi-happy on the computer.</string>
+    <string name="dictation_needs_cli_update">Dictation needs a newer Happy CLI. Update happy on the computer.</string>
     <string name="dictation_no_speech">No speech was heard.</string>
     <string name="dictation_failed">Dictation failed.</string>
 </resources>

@@ -13,6 +13,7 @@
     <string name="dictation_recorder_failed">无法完成录音，请重试。</string>
     <string name="dictation_too_large">录音太长，无法发送。请录制较短的内容。</string>
     <string name="dictation_needs_update">语音输入需要更新版本的 pi-happy。请在电脑上更新 pi-happy。</string>
+    <string name="dictation_needs_cli_update">语音输入需要更新版本的 Happy CLI。请在电脑上更新 happy。</string>
     <string name="dictation_no_speech">没有检测到语音。</string>
     <string name="dictation_failed">语音输入失败。</string>
 </resources>

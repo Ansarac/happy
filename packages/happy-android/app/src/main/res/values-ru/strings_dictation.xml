@@ -13,6 +13,7 @@
     <string name="dictation_recorder_failed">Не удалось сделать запись. Попробуйте ещё раз.</string>
     <string name="dictation_too_large">Запись слишком длинная для отправки. Запишите короче.</string>
     <string name="dictation_needs_update">Для диктовки нужна более новая версия pi-happy. Обновите pi-happy на компьютере.</string>
+    <string name="dictation_needs_cli_update">Для диктовки нужна более новая версия Happy CLI. Обновите happy на компьютере.</string>
     <string name="dictation_no_speech">Речь не распознана.</string>
     <string name="dictation_failed">Не удалось продиктовать.</string>
 </resources>

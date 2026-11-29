@@ -13,6 +13,7 @@
     <string name="dictation_recorder_failed">No s\'ha pogut fer l\'enregistrament. Torna-ho a provar.</string>
     <string name="dictation_too_large">L\'enregistrament és massa llarg per enviar-lo. Prova\'n un de més curt.</string>
     <string name="dictation_needs_update">El dictat necessita una versió més recent de pi-happy. Actualitza pi-happy a l\'ordinador.</string>
+    <string name="dictation_needs_cli_update">El dictat necessita una versió més recent de Happy CLI. Actualitza happy a l\'ordinador.</string>
     <string name="dictation_no_speech">No s\'ha detectat cap veu.</string>
     <string name="dictation_failed">El dictat ha fallat.</string>
 </resources>

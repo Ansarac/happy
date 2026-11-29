@@ -180,6 +180,8 @@ class ChatPendingSlot(
     val composerPlaceholder: String? = null,
     /** False until the first send: the header is Back alone (compose's empty chat). */
     val headerShown: Boolean = true,
+    /** Dictation is available before the session exists (a compose chat starting Pi on an online daemon). */
+    val allowsDictation: Boolean = false,
     val placeholder: @Composable () -> Unit,
 )
 
@@ -348,6 +350,7 @@ fun ChatScreen(
                                 state, composerSession, draft, actions, now, modes, inactiveHint.takeIf { session != null }, goalBar, activityBar, inputPadding, showDetails,
                                 autoFocus = session == null && pending?.focusComposer == true,
                                 placeholder = pending?.composerPlaceholder.takeIf { session == null },
+                                pendingAllowsDictation = session == null && pending?.allowsDictation == true,
                                 onPanelPositioned = if (docked) { coordinates ->
                                     cardInset = list[0]?.takeIf { it.isAttached }?.let { it.size.height - it.localPositionOf(coordinates, Offset.Zero).y }
                                 } else null,
