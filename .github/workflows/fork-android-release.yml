@@ -22,6 +22,10 @@ on:
       ref:
         description: Branch, tag or commit of Ansarac/happy
         default: android/main
+      draft:
+        description: Create the GitHub Release as a draft instead of publishing it as Latest
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -94,9 +98,14 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
         working-directory: .
         run: |
+          flags=(--latest)
+          if [ "$DRAFT" = "true" ]; then
+            flags=(--draft)
+          fi
           gh release create "android-v${HAPPY_VERSION_NAME}" "${{ steps.apk.outputs.path }}" \
-            --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" --latest \
+            --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" "${flags[@]}" \
             --title "Happy Android v${HAPPY_VERSION_NAME}" \
             --notes "Native Android client (com.slopus.happy.preview, versionCode ${HAPPY_VERSION_CODE}) from \`${{ inputs.ref }}\` at ${{ steps.apk.outputs.sha }}, on upstream ${{ steps.apk.outputs.upstream }}. Signed with the fork's preview key: installs over the previous build and keeps the login."
