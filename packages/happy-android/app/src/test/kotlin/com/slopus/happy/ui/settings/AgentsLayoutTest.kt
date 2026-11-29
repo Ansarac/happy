@@ -18,7 +18,11 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.slopus.happy.model.HomeModelFixtures.machine
 import com.slopus.happy.model.HomeModelFixtures.machineMetadata
+import com.slopus.happy.model.HomeModelFixtures.cliAvailability
+import com.slopus.happy.model.HomeModelFixtures.metadata
+import com.slopus.happy.model.HomeModelFixtures.session
 import com.slopus.happy.model.MachineChoice
+import com.slopus.happy.model.PiCatalog
 import com.slopus.happy.model.collectMachineChoices
 import com.slopus.happy.model.settings.AgentDefaultOverride
 import com.slopus.happy.model.settings.AgentDefaultOverrides
@@ -36,7 +40,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 /**
  * happy-app settings/agents.tsx. Machines: one row per computer, online
@@ -158,5 +165,67 @@ class AgentsLayoutTest {
         rule.onAllNodesWithText("Default (Medium)")[1].performScrollTo().performClick()
         rule.onAllNodesWithText("xHigh").assertCountEquals(1)
         rule.onAllNodesWithText("Ultra").assertCountEquals(0)
+    }
+
+    private val piMachine = machine("pi1", machineMetadata("pi.local") { put("displayName", "Studio"); cliAvailability(claude = true, pi = true) })
+
+    private val piCatalog = PiCatalog.of(
+        listOf(
+            session(
+                "p1",
+                metadata("/code") {
+                    put("flavor", "pi")
+                    putJsonArray("models") {
+                        addJsonObject { put("code", "fast"); put("value", "Fast"); putJsonArray("thinkingLevels") {} }
+                        addJsonObject { put("code", "deep"); put("value", "Deep"); putJsonArray("thinkingLevels") { add("off"); add("low"); add("high"); add("xhigh") } }
+                    }
+                },
+            ),
+        ),
+    )
+
+    @Test
+    fun piIsListedOnlyWhereOneComputerReportsItOrItHasAnyDefault() {
+        // Never for a computer that doesn't report it, and no Claude list stands in for it.
+        rule.setHappyContent { AgentsScreen(choices(machine("m", machineMetadata("m.local") { cliAvailability(claude = true, pi = false) })), AgentDefaultOverrides(), {}, {}, {}) }
+        rule.onAllNodesWithText("PI").assertCountEquals(0)
+        assertTrue(showsPiDefaults(choices(piMachine), AgentDefaultOverrides(), null))
+        assertTrue(!showsPiDefaults(choices(machine("m", machineMetadata("m.local") { cliAvailability(claude = true) })), AgentDefaultOverrides(), null))
+        // A default already stored, or a catalog some pi session published, keeps it reachable.
+        assertTrue(showsPiDefaults(emptyList(), AgentDefaultOverrides(mapOf(AgentKey.Pi to AgentDefaultOverride(modelMode = "x"))), null))
+        assertTrue(showsPiDefaults(emptyList(), AgentDefaultOverrides(), piCatalog))
+    }
+
+    @Test
+    fun beforeAPiSessionHasRunTheGroupSaysSoAndOffersNothingOfClaudes() {
+        rule.setHappyContent { AgentsScreen(choices(piMachine), AgentDefaultOverrides(), {}, {}, {}) }
+        rule.onNodeWithText("PI").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag(AgentsTags.PI_HINT).performScrollTo().assertIsDisplayed()
+        // Only Claude's and Codex's and Antigravity's groups have Permission rows; pi has none.
+        rule.onAllNodesWithText("Permission").assertCountEquals(3)
+    }
+
+    @Test
+    fun piDefaultsComeFromItsCatalogAndAreStoredLikeTheOthers() {
+        var overrides by mutableStateOf(AgentDefaultOverrides(mapOf(AgentKey.Claude to AgentDefaultOverride(modelMode = "claude-haiku-5-5"))))
+        rule.setHappyContent { AgentsScreen(choices(piMachine), overrides, { overrides = it }, {}, {}, piCatalog) }
+        rule.onAllNodesWithTag(AgentsTags.PI_HINT).assertCountEquals(0)
+        rule.onAllNodesWithText("Pi's own choice").assertCountEquals(2)
+        // Model: its published models; Effort: every level any model takes while none is chosen.
+        rule.onAllNodesWithText("Model").let { it[it.fetchSemanticsNodes().size - 1] }.performScrollTo().performClick()
+        rule.onNodeWithText("Fast").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Deep").performScrollTo().performClick()
+        assertEquals("deep", overrides.agents[AgentKey.Pi]?.modelMode)
+        assertEquals("claude-haiku-5-5", overrides.agents[AgentKey.Claude]?.modelMode)
+        assertEquals(null, overrides.agents[AgentKey.Claude]?.effortLevel)
+        // Effort is the chosen model's levels now, in pi's own names.
+        rule.onAllNodesWithText("Effort").let { it[it.fetchSemanticsNodes().size - 1] }.performScrollTo().performClick()
+        rule.onNodeWithText("xHigh").performScrollTo().assertIsDisplayed()
+        rule.onAllNodesWithText("Max").assertCountEquals(0)
+        rule.onNodeWithText("High").performScrollTo().performClick()
+        assertEquals(AgentDefaultOverride(modelMode = "deep", effortLevel = "high"), overrides.agents[AgentKey.Pi])
+        // Back to pi's own choice clears it.
+        rule.onAllNodesWithText("Pi's own choice").let { it[it.fetchSemanticsNodes().size - 1] }.performScrollTo().performClick()
+        assertEquals(null, overrides.agents[AgentKey.Pi]?.effortLevel)
     }
 }

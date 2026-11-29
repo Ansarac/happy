@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import com.slopus.happy.model.BotRequest
 import com.slopus.happy.model.ComposeKind
 import com.slopus.happy.model.ComposeOffline
+import com.slopus.happy.model.GitRepo
+import com.slopus.happy.model.WorktreeSelection
 import com.slopus.happy.model.describeBotNameProblem
 import com.slopus.happy.model.sanitizeBotName
 import com.slopus.happy.ui.components.MenuSpec
@@ -143,6 +145,7 @@ object ComposeChatTags {
     const val MACHINE_MENU = "composeChat.machineMenu"
     const val FOLDER_MENU = "composeChat.folderMenu"
     const val HARNESS_MENU = "composeChat.harnessMenu"
+    const val WORKTREE_MENU = "composeChat.worktreeMenu"
     fun option(page: NewSessionPage, key: String) = "composeChat.option.${page.name}.$key"
     fun kind(kind: ComposeKind) = "composeChat.kind.${kind.name}"
     const val CUSTOM_PATH = "composeChat.customPath"
@@ -311,6 +314,8 @@ fun rememberComposeChat(graph: AppGraph, routeId: String): ComposeChat? {
         newSession.forgetPickedMachine()
         ComposeChat(routeId, newSession, scope, resources, started)
     }
+    // The folder may have become (or stopped being) a git repository since it was last listed.
+    LaunchedEffect(compose) { newSession.refreshWorktrees() }
     DisposableEffect(compose) { onDispose { compose.leave() } }
     return compose
 }
@@ -401,14 +406,17 @@ fun ComposeChat.Dialogs() {
  *   keeps the room of the tallest kind, so the choice holds still as it
  *   changes.
  * - Each row is two columns lined up across the rows: what it picks
- *   ("Machine", "Project", "Harness", secondary) and what is picked, a
+ *   ("Machine", "Project", "Worktree", "Harness", secondary) and what is picked, a
  *   project's path cut from its start so its folder shows.
  * - The computer, always, with whether it answers in a chip on its corner
  *   ("Online", "Offline · 3d", "Happy Agent offline", "…" while arriving);
  *   its menu lists, for a bot or a task, only computers whose Happy Agent
  *   makes it, those that answer first, and leads with why the chosen one
  *   can't take the send while it can't.
- * - A session's folder and harness; a bot's name ("Name your bot", its
+ * - A session's folder, its worktree where there is one to choose (a new
+ *   one, or one that exists; "No worktree" until picked; a Happy Agent
+ *   project's workspaces; not for a folder git says is no repository) and
+ *   harness; a bot's name ("Name your bot", its
  *   refusal said inside the field); a task asks nothing more.
  *
  * Fixed while the start runs; it fades once the session has started. Its
@@ -453,10 +461,14 @@ fun ComposeTarget(compose: ComposeChat, onReturn: () -> Unit = {}) {
     val machineLabel = stringResource(R.string.home_dock_picker_machine)
     val projectLabel = stringResource(R.string.home_dock_picker_project)
     val harnessLabel = stringResource(R.string.home_dock_picker_harness)
+    // A worktree (a Happy Agent project's workspace) is chosen only where there is something to choose.
+    val worktreeLabel = pageTitle(NewSessionPage.Worktree, current?.picksWorkspaces == true)
+    // Held back until git has answered for this folder, so a folder with no repository never shows it for a moment.
+    val showsWorktree = current != null && showsWorktreeRow(current.offersWorktree, current.repo, current.worktreeSelection != WorktreeSelection.NONE)
     // The labels' column is as wide as the widest of them, the rows' picks lined up after it.
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val widest = listOf(machineLabel, projectLabel, harnessLabel).maxOf { measurer.measure(it, NewWorkSpec.field, maxLines = 1).size.width }
+    val widest = listOfNotNull(machineLabel, projectLabel, harnessLabel, worktreeLabel).maxOf { measurer.measure(it, NewWorkSpec.field, maxLines = 1).size.width }
     val labelWidth = with(density) { widest.toDp() } + NewWorkSpec.rowIcon + NewWorkSpec.rowIconGap
     val machineTitle = if (awaits) stringResource(R.string.compose_loading_computers) else current.machine?.name ?: stringResource(R.string.home_dock_select_machine)
     val machineStatus = composeMachineStatus(current, awaits)
@@ -496,6 +508,9 @@ fun ComposeTarget(compose: ComposeChat, onReturn: () -> Unit = {}) {
                         }
                     }
                 }
+                if (current != null && showsWorktree) {
+                    add { WorktreeRow(compose, current, enabled, open == NewSessionPage.Worktree, labelWidth, worktreeLabel, onOpen = { open = NewSessionPage.Worktree }, onClose = { open = null }) }
+                }
                 add { HarnessRow(compose, current, awaits, enabled, open == NewSessionPage.Agent, labelWidth, onOpen = { open = NewSessionPage.Agent }, onClose = { open = null }) }
             }
             ComposeKind.Bot -> add { BotNameRow(compose, bot.name, enabled, onReturn) }
@@ -528,9 +543,28 @@ fun ComposeTarget(compose: ComposeChat, onReturn: () -> Unit = {}) {
         },
         // While the kind is a choice the block keeps its tallest kind's room, so the choice holds still.
         reserveArt = choosesKind,
-        reserveRows = if (choosesKind) 3 else 0,
+        reserveRows = composeReservedRows(choosesKind, current?.supportsWorktree == true),
     )
 }
+
+/**
+ * Whether the Worktree row is drawn: there is something to choose, and git
+ * has said the folder is a repository. A pick other than "none" left on the
+ * draft (a sticky one, or a checkout's path the start would spawn in) shows
+ * whatever git has said, so the person always sees what the send will do; a
+ * folder git says is no repository has already had that pick dropped, and
+ * a listing still to come hides only what the starter would degrade anyway.
+ */
+internal fun showsWorktreeRow(offers: Boolean, repo: GitRepo, picked: Boolean): Boolean =
+    offers && (repo == GitRepo.Yes || (picked && repo != GitRepo.No))
+
+/**
+ * The rows the block keeps room for while the kind is a choice: machine,
+ * folder, worktree and harness wherever a worktree could apply, whether or
+ * not the folder turns out to be a repository, so nothing moves when git answers.
+ */
+internal fun composeReservedRows(choosesKind: Boolean, supportsWorktree: Boolean): Int =
+    if (!choosesKind) 0 else if (supportsWorktree) 4 else 3
 
 /**
  * What the first send makes, in a line or two (13/18 secondary, centred): a
@@ -691,6 +725,48 @@ private fun FolderMenu(compose: ComposeChat, options: NewSessionOptions, close: 
         },
         modifier = Modifier.testTag(ComposeChatTags.CUSTOM_PATH),
     )
+}
+
+/**
+ * The worktree, a row under the folder as the old app's: what the session
+ * starts in, "No worktree" (a Happy Agent project's "Main") until another is
+ * picked, a new one or one that exists. Opening it lists git's worktrees of
+ * the folder again. Not drawn where there is nothing to choose
+ * ([NewSessionOptions.offersWorktree]): a harness without worktrees, or a
+ * folder that is no git repository.
+ */
+@Composable
+private fun WorktreeRow(
+    compose: ComposeChat,
+    options: NewSessionOptions,
+    enabled: Boolean,
+    expanded: Boolean,
+    labelWidth: Dp,
+    label: String,
+    onOpen: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val title = options.worktree?.name ?: stringResource(if (options.picksWorkspaces) R.string.home_dock_main else R.string.home_dock_no_worktree)
+    NewWorkMenuRow(
+        Ionicon.GitBranchOutline, title, enabled,
+        onClick = {
+            compose.newSession.onOpenPicker(NewSessionPage.Worktree)
+            onOpen()
+        },
+        labelWidth = labelWidth,
+        label = label,
+        modifier = Modifier.testTag(NewWorkTags.WORKTREE).semantics { contentDescription = "$label: $title" },
+    ) {
+        HappyDropdownMenu(expanded = expanded, onDismissRequest = onClose, modifier = Modifier.testTag(ComposeChatTags.WORKTREE_MENU), keepsKeyboard = true) {
+            HappyMenuSection(label)
+            for (option in options.worktrees) {
+                MenuOption(NewSessionPage.Worktree, option, option.key == options.worktreeSelection) { page, key ->
+                    onClose()
+                    compose.newSession.select(page, key)
+                }
+            }
+        }
+    }
 }
 
 /**

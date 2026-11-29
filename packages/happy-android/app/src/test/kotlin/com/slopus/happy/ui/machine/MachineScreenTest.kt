@@ -2,6 +2,8 @@ package com.slopus.happy.ui.machine
 
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -92,6 +94,24 @@ class MachineScreenTest {
     private fun show(machine: Machine?, sessions: List<Session> = emptyList(), controls: MachineControls = FakeControls()) {
         rule.setHappyContent { MachineScreen(machine, sessions, controls, actions, zone = ZoneOffset.UTC) }
     }
+
+    private fun showWithPi(pi: Boolean?) = show(
+        machine("m1", machineMetadata { put("displayName", "Studio"); cliAvailability(claude = true, codex = false, pi = pi) }),
+    )
+
+    private fun assertPiRow(word: String) {
+        rule.onNode(hasTestTag(MachineTags.cli("Pi")), useUnmergedTree = true).performScrollTo()
+        rule.onNode(hasTestTag(MachineTags.cli("Pi")) and hasAnyDescendant(hasText(word)), useUnmergedTree = true).assertExists()
+        // In the same group as Claude's, which is a row of the same kind.
+        rule.onNode(hasTestTag(MachineTags.cli("Claude")) and hasAnyDescendant(hasText("Installed")), useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun piInstalledIsARowOfCliAvailability() { showWithPi(true); assertPiRow("Installed") }
+
+    @Test fun piNotFoundIsARowOfCliAvailability() { showWithPi(false); assertPiRow("Not found") }
+
+    /** An older daemon says nothing of pi: not known, which is not "not found". */
+    @Test fun piNotReportedIsNotClaimedAbsent() { showWithPi(null); assertPiRow("Not reported") }
 
     @Test
     fun headerAndDaemonGroup() {

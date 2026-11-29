@@ -20,6 +20,7 @@
     <string name="machine_stop_daemon_confirm_message">You will not be able to spawn new sessions on this machine until you restart the daemon on your computer again. Your current sessions will stay alive.</string>
     <string name="machine_daemon_stopped">Daemon Stopped</string>
     <string name="machine_stop_daemon_failed">Failed to stop daemon. It may not be running.</string>
+    <string name="machine_cli_unknown">Not reported</string>
     <string name="machine_rename_title">Rename Machine</string>
     <string name="machine_rename_message">Give this machine a custom name. Leave empty to use the default hostname.</string>
     <string name="machine_rename_placeholder">Enter machine name</string>

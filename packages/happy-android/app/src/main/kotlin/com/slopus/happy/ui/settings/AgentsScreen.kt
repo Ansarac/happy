@@ -16,6 +16,7 @@ import com.slopus.happy.R
 import com.slopus.happy.model.AgentType
 import com.slopus.happy.model.Machine
 import com.slopus.happy.model.MachineChoice
+import com.slopus.happy.model.PiCatalog
 import com.slopus.happy.model.settings.AgentDefaultField
 import com.slopus.happy.model.settings.AgentDefaultOverrides
 import com.slopus.happy.model.settings.AgentDefaults
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 
 object AgentsTags {
     const val CHECK = "agents.check"
+    const val PI_HINT = "agents.piHint"
 }
 
 /** settings/agents.tsx: field icons are #5856D6, Clear Overrides #FF9500, checkmarks 20. */
@@ -45,8 +47,33 @@ object AgentsSpec {
     val check = 20.dp
 }
 
-/** A retired harness keeps its stored defaults, but there is nothing to configure for it. */
-private val configurableAgents = AgentKey.entries.filter { AgentType.fromWire(it.wire)?.retired != true }
+/**
+ * A retired harness keeps its stored defaults, but there is nothing to configure for it. Pi is its
+ * own group, with a model and a thinking level from what it published, not from the code's lists.
+ */
+private val configurableAgents = AgentKey.entries.filter { it != AgentKey.Pi && AgentType.fromWire(it.wire)?.retired != true }
+
+/**
+ * Pi is listed where a computer reports it (`cliAvailability.pi`, as the harness picker offers it),
+ * where a pi session has published a catalog, or where a default is already stored (so it can be
+ * changed back). Everywhere else it would be a group for a harness the person doesn't have.
+ */
+fun showsPiDefaults(machines: List<MachineChoice>, overrides: AgentDefaultOverrides, catalog: PiCatalog?): Boolean =
+    catalog != null ||
+        overrides.agents.containsKey(AgentKey.Pi) ||
+        machines.any { choice -> choice.happyMachine?.metadata?.cliAvailability?.pi == true }
+
+/** What pi's two defaults offer: its published models and the thinking levels of the one chosen, plus a saved value that left the catalog. */
+private fun piOptions(catalog: PiCatalog?, field: AgentDefaultField, model: String?, saved: String?): List<ModeOption> {
+    val published = when (field) {
+        AgentDefaultField.ModelMode -> catalog?.models.orEmpty()
+        else -> catalog?.thinkingLevels(model).orEmpty()
+    }
+    return if (saved.isNullOrEmpty() || published.any { it.key == saved }) published else published + ModeOption(saved, optionLabel(field, saved))
+}
+
+private fun optionLabel(field: AgentDefaultField, key: String): String =
+    if (field == AgentDefaultField.EffortLevel) ModeOptions.effortDisplayName(key) else key
 
 /** optionName: the option's name, the raw key when unlisted, "none" without one. */
 private fun optionName(options: List<ModeOption>, key: String?): String =
@@ -83,6 +110,12 @@ private data class FieldConfig(
  * time, into "Use code default" and every option, the chosen one with a 20
  * checkmark in the header tint. Codex models end with "Custom model…", which
  * asks for an exact model ID. Strings are happy-app's, untranslated.
+ *
+ * Pi (the fork's harness, [showsPiDefaults]) comes last with a Model and an
+ * Effort, the thinking level: both from [piCatalog], the models and levels the
+ * most recent pi session on any computer published (the levels are the chosen
+ * model's, else every level any model takes). Before a pi session has run
+ * there is a hint saying so. Unset is "Pi's own choice": nothing is sent.
  */
 @Composable
 fun AgentsScreen(
@@ -91,6 +124,7 @@ fun AgentsScreen(
     onOverridesChange: (AgentDefaultOverrides) -> Unit,
     onMachine: (Machine) -> Unit,
     onBack: () -> Unit,
+    piCatalog: PiCatalog? = null,
 ) {
     val colors = HappyTheme.colors
     val resources = LocalResources.current
@@ -127,7 +161,13 @@ fun AgentsScreen(
         val overrideValue = AgentDefaults.overrideValue(overrides, agent.wire, config.field)
         val hasOverride = AgentDefaults.hasOverride(overrides, agent.wire, config.field)
         val isExpanded = expanded == agent to config.field
-        val detail = if (hasOverride) optionName(config.options, overrideValue) else stringResource(R.string.settings_agents_default, optionName(config.options, effectiveValue))
+        val pi = agent == AgentKey.Pi
+        val piUnset = stringResource(R.string.settings_agents_pi_unset)
+        val detail = when {
+            hasOverride -> optionName(config.options, overrideValue)
+            pi -> piUnset
+            else -> stringResource(R.string.settings_agents_default, optionName(config.options, effectiveValue))
+        }
         val isCustomCodexModel = agent == AgentKey.Codex && config.field == AgentDefaultField.ModelMode &&
             !overrideValue.isNullOrEmpty() && config.options.none { it.key == overrideValue }
 
@@ -138,7 +178,11 @@ fun AgentsScreen(
             onClick = { expanded = if (isExpanded) null else agent to config.field },
         )
         if (isExpanded) {
-            Option(stringResource(R.string.settings_agents_use_code_default), optionName(config.options, config.codeDefaultKey), !hasOverride) { update(agent, config.field, null) }
+            if (pi) {
+                Option(piUnset, null, !hasOverride) { update(agent, config.field, null) }
+            } else {
+                Option(stringResource(R.string.settings_agents_use_code_default), optionName(config.options, config.codeDefaultKey), !hasOverride) { update(agent, config.field, null) }
+            }
             for (option in config.options) {
                 Option(option.name, option.description, hasOverride && overrideValue == option.key) { update(agent, config.field, option.key) }
             }
@@ -202,6 +246,27 @@ fun AgentsScreen(
                 ItemGroup(title = AgentType.harnessName(agent.wire)) {
                     Column {
                         for (field in fields) Field(agent, field)
+                    }
+                }
+            }
+
+            if (showsPiDefaults(machines, overrides, piCatalog)) {
+                val saved = AgentDefaults.override(overrides, AgentKey.Pi.wire)
+                val models = piOptions(piCatalog, AgentDefaultField.ModelMode, null, saved.modelMode)
+                val efforts = piOptions(piCatalog, AgentDefaultField.EffortLevel, saved.modelMode, saved.effortLevel)
+                ItemGroup(title = AgentType.harnessName(AgentKey.Pi.wire)) {
+                    Column {
+                        if (piCatalog == null) {
+                            Item(
+                                title = stringResource(R.string.settings_agents_pi_hint),
+                                icon = { ItemIcon(Ionicon.InformationCircleOutline, colors.textSecondary) },
+                                enabled = false,
+                                showChevron = false,
+                                modifier = Modifier.testTag(AgentsTags.PI_HINT),
+                            )
+                        }
+                        if (models.isNotEmpty()) Field(AgentKey.Pi, FieldConfig(AgentDefaultField.ModelMode, stringResource(R.string.settings_agents_model), Ionicon.HardwareChipOutline, models, null))
+                        if (efforts.isNotEmpty()) Field(AgentKey.Pi, FieldConfig(AgentDefaultField.EffortLevel, stringResource(R.string.settings_agents_effort), Ionicon.SpeedometerOutline, efforts, null))
                     }
                 }
             }

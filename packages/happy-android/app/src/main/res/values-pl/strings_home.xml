@@ -16,6 +16,7 @@
     <string name="machine_stop_daemon_confirm_message">Nie będziesz mógł uruchamiać nowych sesji na tej maszynie, dopóki ponownie nie uruchomisz demona na komputerze. Bieżące sesje będą działać dalej.</string>
     <string name="machine_daemon_stopped">Demon zatrzymany</string>
     <string name="machine_stop_daemon_failed">Nie udało się zatrzymać demona. Może nie być uruchomiony.</string>
+    <string name="machine_cli_unknown">Nie zgłoszono</string>
     <string name="machine_rename_title">Zmień nazwę maszyny</string>
     <string name="machine_rename_message">Nadaj tej maszynie własną nazwę. Zostaw puste, aby użyć domyślnej nazwy hosta.</string>
     <string name="machine_rename_placeholder">Wpisz nazwę maszyny</string>

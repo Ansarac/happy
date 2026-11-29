@@ -85,6 +85,7 @@ object NewWorkTags {
     const val MACHINE_STATUS = "newWork.machineStatus"
     const val FOLDER = "newWork.folder"
     const val HARNESS = "newWork.harness"
+    const val WORKTREE = "newWork.worktree"
     /** The kind's picture over the block. */
     fun art(art: StateArt) = "newWork.art.${art.name}"
 }

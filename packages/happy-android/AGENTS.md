@@ -344,15 +344,18 @@ win:
   no choice shows; Task is dimmed while no computer makes it; no Bot for
   now, Kirill), the computer
   (always, with an Online / Offline · 3d / Happy Agent offline chip on its
-  corner, "Loading computers…" until they are in), then a session's folder
-  and harness, or a bot's name (a refusal said inside the field), each a
+  corner, "Loading computers…" until they are in), then a session's folder,
+  its worktree and harness, or a bot's name (a refusal said inside the field), each a
   menu that leaves the keyboard up, the folders following the computer.
+  The worktree row shows once git says the folder is a repository (or to
+  keep a stale pick visible); a folder that is not one drops the pick.
   Between the choice and the rows a line says what the kind is (a bot's
   and a task's are Happy Agent new work's words). Each row is two columns
   lined up across the rows: what it picks ("Machine", "Project",
-  "Harness") and the pick, a project's path cut from its start so its
+  "Worktree", "Harness") and the pick, a project's path cut from its start so its
   folder shows. While the kind is a choice the block keeps its tallest
-  kind's room (picture, longest line, three rows), so the choice holds
+  kind's room (picture, longest line, three rows, four where the harness
+  takes worktrees), so the choice holds
   still as it changes (Kirill). The block lays out where the
   tallest keyboard seen would leave it (`reservingKeyboard`), so the
   keyboard coming or going moves nothing. Bot and Task

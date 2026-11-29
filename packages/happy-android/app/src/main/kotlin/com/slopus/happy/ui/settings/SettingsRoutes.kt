@@ -61,6 +61,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import com.slopus.happy.accounts.accountId
 import com.slopus.happy.ui.connection.rememberAccountsCardActions
+import com.slopus.happy.model.PiCatalog
+import com.slopus.happy.ui.home.HomeServices
 import com.slopus.happy.ui.home.rememberAccountMenu
 import com.slopus.happy.ui.changelog.Changelog
 import com.slopus.happy.ui.changelog.ChangelogScreen
@@ -140,12 +142,16 @@ private fun Appearance(graph: AppGraph, nav: NavHostController) {
 private fun Agents(graph: AppGraph, nav: NavHostController) {
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val machines by rememberMachineChoices(graph)
+    // Pi's models and thinking levels, as its newest session on any computer published them.
+    val snapshot by remember(graph) { HomeServices.of(graph).snapshots }.collectAsStateWithLifecycle()
+    val piCatalog = remember(snapshot?.sessions) { snapshot?.sessions?.let(PiCatalog::of) }
     AgentsScreen(
         machines = machines,
         overrides = settings.agentDefaultOverrides,
         onOverridesChange = { overrides -> graph.settings.change { it.copy(agentDefaultOverrides = overrides) } },
         onMachine = { nav.navigate(MachineRoute(it.id)) },
         onBack = { nav.popBackStack() },
+        piCatalog = piCatalog,
     )
 }
 

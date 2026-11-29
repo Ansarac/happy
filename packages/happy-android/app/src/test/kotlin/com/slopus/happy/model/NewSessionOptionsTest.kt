@@ -109,6 +109,57 @@ class NewSessionOptionsTest {
         assertEquals("/Users/dev/code/.dev/worktree/calm", stale.worktree?.name)
     }
 
+    private val newWorktree = NewSessionDraft(selectedMachineId = "m1", selectedPath = "~/code", sessionType = SessionType.Worktree)
+    private val codeTarget = WorktreeTarget("m1", "/Users/dev/code")
+
+    @Test fun aDirectoryThatIsNotARepositoryOffersNoNewWorktreeAndDropsTheStalePick() {
+        val notGit = resolve(newWorktree, worktrees = WorktreeListing(codeTarget, emptyList(), GitRepo.No))
+        assertEquals(GitRepo.No, notGit.repo)
+        assertEquals(listOf(WorktreeSelection.NONE), notGit.worktrees.map { it.key })
+        assertEquals("No worktree", notGit.worktree?.name)
+        assertEquals(false, notGit.offersWorktree)
+        val reconciled = notGit.reconcile(newWorktree, listOf(laptop, studio), overrides)
+        assertEquals(SessionType.Simple, reconciled.sessionType)
+        assertNull(reconciled.worktreeKey)
+        // An existing checkout picked before is no better where git says there is no repository.
+        val existing = newWorktree.copy(worktreeKey = "/Users/dev/code/.dev/worktree/calm")
+        val gone = resolve(existing, worktrees = WorktreeListing(codeTarget, emptyList(), GitRepo.No))
+        assertEquals(listOf(WorktreeSelection.NONE), gone.worktrees.map { it.key })
+        assertEquals(NewSessionDraft(selectedMachineId = "m1", selectedPath = "~/code"), gone.reconcile(existing, listOf(laptop, studio), overrides))
+    }
+
+    @Test fun anUnknownDirectoryKeepsTheNewWorktreeChoiceAndThePick() {
+        // Not listed yet, a listing for another directory, the computer offline: nothing is known, so nothing changes.
+        val notListed = resolve(newWorktree)
+        val elsewhere = resolve(newWorktree, worktrees = WorktreeListing(WorktreeTarget("m1", "/elsewhere"), emptyList(), GitRepo.No))
+        val unknown = resolve(newWorktree, worktrees = WorktreeListing(codeTarget, emptyList(), GitRepo.Unknown))
+        val offline = resolve(newWorktree, machines = listOf(machine("m1", machineMetadata { put("displayName", "Studio"); cliAvailability(claude = true) }, active = false)))
+        for (options in listOf(notListed, elsewhere, unknown)) {
+            assertEquals(GitRepo.Unknown, options.repo)
+            assertEquals(listOf(WorktreeSelection.NEW, WorktreeSelection.NONE), options.worktrees.map { it.key })
+            assertTrue(options.offersWorktree)
+            assertEquals(newWorktree, options.reconcile(newWorktree, listOf(laptop, studio), overrides))
+        }
+        // Offline nothing can be listed or created (as before), and the pick is kept for when it is back.
+        assertEquals(GitRepo.Unknown, offline.repo)
+        assertNull(offline.worktreeTarget)
+        assertEquals(newWorktree, offline.reconcile(newWorktree, listOf(laptop, studio), overrides))
+    }
+
+    @Test fun aRepositoryOffersANewWorktreeAndKeepsThePick() {
+        val git = resolve(newWorktree, worktrees = WorktreeListing(codeTarget, emptyList(), GitRepo.Yes))
+        assertEquals(listOf(WorktreeSelection.NEW, WorktreeSelection.NONE), git.worktrees.map { it.key })
+        assertTrue(git.offersWorktree)
+        assertEquals(newWorktree, git.reconcile(newWorktree, listOf(laptop, studio), overrides))
+    }
+
+    @Test fun aHarnessWithoutWorktreesHasNothingToChoose() {
+        val openClaw = machine("m3", machineMetadata { put("displayName", "Claw"); cliAvailability(claude = false, codex = false, openclaw = true) })
+        val options = resolve(NewSessionDraft(selectedMachineId = "m3", agentType = AgentType.OpenClaw), machines = listOf(openClaw))
+        assertEquals(listOf(WorktreeSelection.NONE), options.worktrees.map { it.key })
+        assertEquals(false, options.offersWorktree)
+    }
+
     @Test fun aHappyAgentProjectPicksWorkspaces() {
         val sessions = listOf(
             session("b", rigMetadata(path = "/Users/dev/app", machineId = "r1", projectId = "p1", projectName = "App")),
@@ -177,6 +228,20 @@ class NewSessionOptionsTest {
         assertEquals(SessionType.Worktree to null, draft.selectingWorktree(WorktreeSelection.NEW).let { it.sessionType to it.worktreeKey })
         assertEquals(SessionType.Simple to null, draft.selectingWorktree(WorktreeSelection.NONE).let { it.sessionType to it.worktreeKey })
         assertEquals(SessionType.Worktree to "/wt", draft.selectingWorktree("/wt").let { it.sessionType to it.worktreeKey })
+    }
+
+    @Test fun aThinkingLevelIsNotCarriedToOrFromPi() {
+        val machines = listOf(studio)
+        val onPi = NewSessionDraft(selectedMachineId = "m1", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi, effortLevel = "xhigh")
+        // Gemini and OpenClaw have no default level: pi's does not stay behind as theirs.
+        for (agent in listOf(AgentType.Gemini, AgentType.OpenClaw)) {
+            assertNull("$agent", onPi.selectingAgent(agent, picked = true, machines, overrides).effortLevel)
+        }
+        // And Claude's does not become pi's.
+        val onClaude = NewSessionDraft(selectedMachineId = "m1", agentType = AgentType.Claude, effortLevel = "high")
+        assertNull(onClaude.selectingAgent(AgentType.Pi, picked = true, machines, overrides).effortLevel)
+        // Between two harnesses that are not pi, a level with no default of its own still stays.
+        assertEquals("high", onClaude.selectingAgent(AgentType.Gemini, picked = true, machines, overrides).effortLevel)
     }
 
     @Test fun modesTaggedWithACliVersion() {

@@ -144,17 +144,40 @@ class AgentDefaultsTest {
         }
         assertEquals("claude-opus-5[1m]", AgentDefaults.retireModelMode("pi", "claude-opus-5[1m]"))
         assertFalse(AgentDefaults.isClaude("pi"))
-        // Nothing set for pi lands in Claude's overrides.
-        assertEquals(claudeOverrides, AgentDefaults.set(claudeOverrides, "pi", AgentDefaultField.ModelMode, "x"))
+        // Nothing set for pi lands in Claude's overrides; it has no permission modes to default.
+        assertEquals(claudeOverrides.agents.getValue(AgentKey.Claude), AgentDefaults.set(claudeOverrides, "pi", AgentDefaultField.ModelMode, "x").agents.getValue(AgentKey.Claude))
+        assertEquals(claudeOverrides, AgentDefaults.set(claudeOverrides, "pi", AgentDefaultField.PermissionMode, "auto"))
         assertEquals(AgentDefaultOverrides(), AgentDefaults.set(null, "pi", AgentDefaultField.PermissionMode, "auto"))
         // Claude is untouched.
         assertEquals("auto", AgentDefaults.resolve(claudeOverrides, "claude", "1.3.0").permissionMode)
         assertEquals("claude-haiku-5-5", AgentDefaults.resolve(claudeOverrides, "claude", "1.3.0").modelMode)
     }
 
+    /** Pi's two defaults: its own key, a model and a thinking level, neutral without them. */
+    @Test
+    fun piHasItsOwnModelAndThinkingLevelDefaults() {
+        val claude = AgentKey.Claude to AgentDefaultOverride(modelMode = "claude-haiku-5-5", effortLevel = "max")
+        var o = AgentDefaults.set(overrides(claude), "pi", AgentDefaultField.ModelMode, "deep")
+        o = AgentDefaults.set(o, "pi", AgentDefaultField.EffortLevel, "high")
+        assertEquals(AgentDefaultOverride(modelMode = "deep", effortLevel = "high"), o.agents.getValue(AgentKey.Pi))
+        assertEquals(AgentDefaultOverride(modelMode = "claude-haiku-5-5", effortLevel = "max"), o.agents.getValue(AgentKey.Claude))
+        assertEquals("deep", AgentDefaults.overrideValue(o, "pi", AgentDefaultField.ModelMode))
+        assertTrue(AgentDefaults.hasOverride(o, "pi", AgentDefaultField.EffortLevel))
+        assertEquals(AgentDefaultConfig("default", "deep", "high"), AgentDefaults.resolve(o, "pi", "1.2.0"))
+        // The permission mode is never pi's, even where another client stored one.
+        assertEquals(null, AgentDefaults.override(overrides(AgentKey.Pi to AgentDefaultOverride(permissionMode = "plan")), "pi").permissionMode)
+        // Claude's and Codex's reads never see pi's.
+        assertEquals("claude-haiku-5-5", AgentDefaults.resolve(o, "claude", "1.3.0").modelMode)
+        assertEquals("gpt-6.1-sol", AgentDefaults.resolve(o, "codex", "1.3.0").modelMode)
+        // Clearing both drops pi's entry; it round-trips through the settings JSON beside the others.
+        val cleared = AgentDefaults.set(AgentDefaults.set(o, "pi", AgentDefaultField.ModelMode, null), "pi", AgentDefaultField.EffortLevel, null)
+        assertFalse(cleared.agents.containsKey(AgentKey.Pi))
+        assertEquals(o, AgentDefaultOverrides.parse(o.toJson()))
+    }
+
     @Test
     fun unknownFlavorsStillMeanClaude() {
-        assertEquals(AgentKey.Claude, AgentKey.normalize("pi"))
+        assertEquals(AgentKey.Pi, AgentKey.normalize("pi"))
         assertEquals(AgentKey.Claude, AgentKey.normalize("future-harness"))
         assertEquals("claude-opus-5-5", AgentDefaults.codeDefaults("future-harness", "1.3.0").modelMode)
     }

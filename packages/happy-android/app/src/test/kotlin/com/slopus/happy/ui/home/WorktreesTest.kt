@@ -2,6 +2,9 @@ package com.slopus.happy.ui.home
 
 import com.slopus.happy.R
 import com.slopus.happy.text.Words
+import com.slopus.happy.model.GitRepo
+import com.slopus.happy.model.GitWorktree
+import com.slopus.happy.model.WorktreeReading
 import com.slopus.happy.sync.BashResult
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -41,6 +44,28 @@ class WorktreesTest {
             WorktreeOutcome.Failed(Words.ours(R.string.home_worktree_unreachable)),
             createWorktree("/tmp", bash = shell(BashResult(success = false, exitCode = -1)).second),
         )
+    }
+
+    private val porcelain = "worktree /repo\nHEAD aaa\nbranch refs/heads/main\n\nworktree /repo/.dev/worktree/calm\nHEAD bbb\nbranch refs/heads/calm\n\nworktree /repo/.dev/worktree/loose\nHEAD ccc\ndetached\n"
+
+    @Test fun aListingNamesTheWorktreesAndSaysItIsARepository() = runTest {
+        val (commands, bash) = shell(BashResult(success = true, stdout = porcelain, exitCode = 0))
+        val reading = listWorktrees(bash)
+        assertEquals(GitRepo.Yes, reading.repo)
+        assertEquals(listOf(GitWorktree("/repo/.dev/worktree/calm", "calm"), GitWorktree("/repo/.dev/worktree/loose", "/repo/.dev/worktree/loose")), reading.worktrees)
+        assertEquals(listOf("git worktree list --porcelain"), commands)
+    }
+
+    @Test fun gitsFatalExitIsNotARepositoryAndAnythingElseSaysNothing() = runTest {
+        fun reading(result: BashResult) = kotlinx.coroutines.runBlocking { listWorktrees(shell(result).second) }
+        // Outside a repository git exits 128, in any language; so does a repository it refuses to read.
+        assertEquals(WorktreeReading(emptyList(), GitRepo.No), reading(BashResult(success = false, stderr = "fatal: not a git repository (or any of the parent directories): .git", exitCode = 128)))
+        assertEquals(GitRepo.No, reading(BashResult(success = false, stderr = "fatal: kein Git-Repository", exitCode = 128)).repo)
+        assertEquals(GitRepo.No, reading(BashResult(success = false, stderr = "Fatal: Not a git repository", exitCode = 1)).repo)
+        // A shell call that failed, a missing git or a timeout is not an answer about the folder.
+        assertEquals(WorktreeReading(emptyList(), GitRepo.Unknown), reading(BashResult(success = false, stderr = "unreachable", exitCode = -1)))
+        assertEquals(GitRepo.Unknown, reading(BashResult(success = false, stderr = "git: command not found", exitCode = 127)).repo)
+        assertEquals(GitRepo.Unknown, reading(BashResult(success = false, stderr = "git: 'worktree' is not a git command", exitCode = 1)).repo)
     }
 
     private val wt = "/repo/.dev/worktree/swift-ocean"

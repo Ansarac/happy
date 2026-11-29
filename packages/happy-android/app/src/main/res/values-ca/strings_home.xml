@@ -16,6 +16,7 @@
     <string name="machine_stop_daemon_confirm_message">No podràs iniciar sessions noves en aquesta màquina fins que tornis a iniciar el dimoni a l\'ordinador. Les sessions actuals continuaran actives.</string>
     <string name="machine_daemon_stopped">Dimoni aturat</string>
     <string name="machine_stop_daemon_failed">No s\'ha pogut aturar el dimoni. Potser no s\'està executant.</string>
+    <string name="machine_cli_unknown">No informat</string>
     <string name="machine_rename_title">Canvia el nom de la màquina</string>
     <string name="machine_rename_message">Posa un nom propi a aquesta màquina. Deixa-ho buit per fer servir el nom d\'amfitrió per defecte.</string>
     <string name="machine_rename_placeholder">Escriu el nom de la màquina</string>

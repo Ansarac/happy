@@ -42,6 +42,8 @@
     <string name="settings_agents_permission">Permission</string>
     <string name="settings_agents_model">Model</string>
     <string name="settings_agents_effort">Effort</string>
+    <string name="settings_agents_pi_hint">Pi\'s models and thinking levels appear here once a Pi session has run.</string>
+    <string name="settings_agents_pi_unset">Pi\'s own choice</string>
     <string name="settings_agents_custom_codex_title">Custom Codex model</string>
     <string name="settings_agents_custom_codex_message">Enter an exact model ID. Availability depends on your Codex account or API configuration.</string>
 

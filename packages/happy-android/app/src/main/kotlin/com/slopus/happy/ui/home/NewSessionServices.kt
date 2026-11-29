@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -127,11 +128,19 @@ class NewSessionServices(
         }
     }
 
-    private suspend fun list(target: WorktreeTarget) = WorktreeListing(target, machineActions.listWorktrees(target.machineId, target.basePath))
+    private suspend fun list(target: WorktreeTarget): WorktreeListing {
+        val reading = machineActions.listWorktrees(target.machineId, target.basePath)
+        return WorktreeListing(target, reading.worktrees, reading.repo)
+    }
 
     /** A picker is opening: the worktree one lists git's worktrees again. */
     fun onOpenPicker(page: NewSessionPage) {
-        if (page == NewSessionPage.Worktree) worktreeRequests.value++
+        if (page == NewSessionPage.Worktree) refreshWorktrees()
+    }
+
+    /** Asks git again which worktrees the draft's directory has, and whether it is a repository. */
+    fun refreshWorktrees() {
+        worktreeRequests.update { it + 1 }
     }
 
     /**

@@ -36,6 +36,8 @@
     <string name="settings_agents_permission">Permisos</string>
     <string name="settings_agents_model">Model</string>
     <string name="settings_agents_effort">Esforç</string>
+    <string name="settings_agents_pi_hint">Els models i nivells de raonament de Pi apareixen aquí després d\'haver executat una sessió de Pi.</string>
+    <string name="settings_agents_pi_unset">Elecció pròpia de Pi</string>
     <string name="settings_agents_custom_codex_title">Model de Codex personalitzat</string>
     <string name="settings_agents_custom_codex_message">Escriu l\'ID exacte del model. La disponibilitat depèn del teu compte de Codex o de la configuració de l\'API.</string>
     <string name="settings_commit">Commit</string>
