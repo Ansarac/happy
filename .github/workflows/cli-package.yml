@@ -58,15 +58,9 @@ on:
   # does not publish: releases only ever come from main.
   workflow_dispatch:
 
-# PRs: a new commit supersedes the old run, so cancel it.
-# main (push and dispatch share the refs/heads/main group): never cancel a run
-# mid-publish, which could leave cli-latest's tarball and checksum from
-# different builds. Runs serialise instead. GitHub keeps at most one pending
-# run per group, so a burst of merges builds the running commit and the
-# newest one; cli-latest ends on the newest.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# No workflow-level concurrency: since 2026-11-29 ~03:00 UTC GitHub fails every
+# run of a workflow that declares one (static or expression group) with
+# "Internal server error" before any job starts. Restore it once that is fixed.
 
 permissions:
   contents: read

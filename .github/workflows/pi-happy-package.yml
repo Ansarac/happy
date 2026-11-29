@@ -41,12 +41,9 @@ on:
   # tests but does not publish: the split repository only ever gets main.
   workflow_dispatch:
 
-# PRs: a new commit supersedes the old run. main (push and dispatch share the
-# refs/heads/main group): never cancel a run mid-publish; runs serialise, so two
-# pushes to the split repository cannot race.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# No workflow-level concurrency: since 2026-11-29 ~03:00 UTC GitHub fails every
+# run of a workflow that declares one (static or expression group) with
+# "Internal server error" before any job starts. Restore it once that is fixed.
 
 permissions:
   contents: read

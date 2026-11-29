@@ -26,9 +26,9 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: android-release
-  cancel-in-progress: false
+# No workflow-level concurrency: since 2026-11-29 ~03:00 UTC GitHub fails every
+# run of a workflow that declares one (static or expression group) with
+# "Internal server error" before any job starts. Restore it once that is fixed.
 
 env:
   # SHA-256 of the fork's preview signing certificate.
