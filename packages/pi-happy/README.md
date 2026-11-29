@@ -269,29 +269,37 @@ This appears after 10 consecutive event handler failures. This usually indicates
 
 | Module | Purpose |
 |--------|---------|
-| `extensions/index.ts` | Extension entry point — registers events, commands, flags |
-| `extensions/event-mapper.ts` | Maps pi events to Happy `SessionEnvelope` format |
-| `extensions/happy-session-client.ts` | Session lifecycle, Socket.IO, encrypted messaging |
+| `extensions/index.ts` | Entry point: flags, commands, event handlers, the process-wide runtime, opt-in |
+| `extensions/event-mapper.ts` | Maps pi events to Happy `SessionEnvelope`s, usage included |
+| `extensions/happy-session-client.ts` | Session creation, Socket.IO, encrypted messaging, keepalive, RPC registration |
 | `extensions/offline-stub.ts` | Offline session stub with background reconnection |
-| `extensions/credentials.ts` | Credential loading (legacy + dataKey formats) |
-| `extensions/config.ts` | Configuration resolution from env vars |
-| `extensions/settings.ts` | Machine settings from `~/.happy/settings.json` |
+| `extensions/inbound-messages.ts` | Phone → pi: model and thinking level, then the text (idle: new turn; streaming: steer) |
+| `extensions/metadata-sync.ts` | Tools, commands, model catalog and thinking level into session metadata |
+| `extensions/model-info.ts` | Model catalog entries and supported thinking levels |
 | `extensions/session-lifecycle.ts` | Session metadata, daemon notification, keepalive |
-| `extensions/inbound-messages.ts` | Inbound message bridge (phone → pi) |
-| `extensions/metadata-sync.ts` | Tool/command/model metadata sync |
-| `extensions/ui.ts` | Status line, widget, and notification management |
-| `extensions/commands/` | `/happy-status`, `/happy-disconnect`, `/happy-connect` |
-| `vendor/` | Vendored utilities from `happy-cli` (RPC handlers, common handlers, etc.) |
+| `extensions/session-shutdown.ts` | Bounded archive / session-end / flush, and kill |
+| `extensions/credentials.ts` | Credential loading (legacy `{token, secret}` and dataKey `{token, encryption}`) |
+| `extensions/config.ts` | Server URL (`HAPPY_SERVER_URL` > `settings.json` `serverUrl` > default) and `HAPPY_HOME_DIR` |
+| `extensions/settings.ts` | `machineId` from `settings.json` |
+| `extensions/ui.ts` | Footer status, widget and notifications |
+| `extensions/commands/` | `/happy-status`, `/happy-connect`, `/happy-disconnect` |
+| `vendor/` | Utilities vendored from `happy-cli` (RPC handlers, path security, locks, proxy agent, logger) |
+
+### Patterns
+
+- `PiSessionMapper` accumulates text deltas and flushes on a switch between
+  thinking and output, and before tool calls (as `happy-cli`'s ACP mapper does).
+- `HappySessionClient` coalesces sends and receives with `InvalidateSync`.
+- Metadata updates use `AsyncLock` plus backoff with version-conflict retries,
+  as `happy-cli`'s `ApiSessionClient` does, within a time budget.
 
 ### Dependencies
 
-- **`happy-agent`** (workspace) — Encryption primitives, credential derivation
-- **`@slopus/happy-wire`** (workspace) — Session protocol types, envelope creation, message schemas
-- **`socket.io-client`** — Real-time communication with Happy server
-- **`axios`** — HTTP API calls (session creation, message batching)
-- **`tweetnacl`** — Cryptographic operations
-- **`@paralleldrive/cuid2`** — ID generation for turns, tool calls
-- **`zod`** — Runtime schema validation for credentials and settings
+Bundled into one file for installation (`pnpm --filter pi-happy run bundle`):
+`@slopus/happy-wire` and `happy-agent` (workspace: protocol and encryption),
+`socket.io-client`, `axios`, `https-proxy-agent` and `proxy-from-env` (the
+socket honours `http(s)_proxy`), `zod`, `@paralleldrive/cuid2`. pi itself
+(`@earendil-works/pi-coding-agent`) is a peer dependency.
 
 ## Development
 
