@@ -97,6 +97,22 @@ Once a pi session is active and connected to Happy, the mobile app provides:
 - **Choose model and thinking level** — Pick one of pi's available models and its thinking level; the choice applies to the next message.
 - **Kill / abort sessions** — Stop a running session (a running turn is aborted first, so pi exits at once) or abort the current turn from the app.
 
+## Dictation from the phone
+
+The mic button in the app's composer of a pi session records a clip, and pi-happy transcribes it on the computer pi runs on with Gemini on Databricks (native `generateContent` with the audio inline; the main model, then the fallback once on an error, within 27 s in all: the server drops an RPC after 30 s). The text lands at the cursor in the app to be edited and sent. The clip travels as a session RPC (`transcribe`), end-to-end sealed with the session key: the Happy server sees only ciphertext and holds no secret. From the computer it goes to Databricks over HTTPS (through `https_proxy` when set). Nothing is stored, and nothing is sent before pi-happy is switched on.
+
+The request is `{ audio: <base64>, mimeType }` with `audio/mp4`, `audio/m4a`, `audio/aac`, `audio/ogg` or `audio/wav`, at most 3 MB decoded. The answer is `{ success: true, text, model, note? }` (an empty `text` means no speech) or `{ success: false, error }`; errors are short and never contain the token or the audio. An older pi-happy without the handler makes the app say to update it.
+
+Environment variables, read when a clip arrives:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DATABRICKS_TOKEN` | unset | Required. Without it the app is told `DATABRICKS_TOKEN is not set on the computer` |
+| `DATABRICKS_GEMINI_BASE` | the Databricks AI gateway for Gemini | Base URL of the Gemini API |
+| `DATABRICKS_STT_MODEL` | `model_service.models.1adp-gemini-4-carbon` | Model tried first |
+| `DATABRICKS_STT_FALLBACK_MODEL` | `model_service.models.1adp-gemini-4-hydrogen` | Model tried once if the first fails; `""` for none |
+| `DATABRICKS_STT_THINKING` | `low` | Gemini thinking level; `""` to send none |
+
 ## Configuration
 
 ### Environment variables
@@ -271,6 +287,7 @@ This appears after 10 consecutive event handler failures. This usually indicates
 |--------|---------|
 | `extensions/index.ts` | Entry point: flags, commands, event handlers, the process-wide runtime, opt-in |
 | `extensions/event-mapper.ts` | Maps pi events to Happy `SessionEnvelope`s, usage included |
+| `extensions/transcribe.ts` | Phone dictation: validates the clip and transcribes it with Gemini on Databricks (RPC `transcribe`) |
 | `extensions/happy-session-client.ts` | Session creation, Socket.IO, encrypted messaging, keepalive, RPC registration |
 | `extensions/offline-stub.ts` | Offline session stub with background reconnection |
 | `extensions/inbound-messages.ts` | Phone → pi: model and thinking level, then the text (idle: new turn; streaming: steer) |

@@ -18,6 +18,7 @@ import { getSocketIoProxyAgent } from '../vendor/proxy-agent';
 
 import type { PiHappyCredentials } from './credentials';
 import { createOfflineSessionStub, type HappySessionClientLike, type UpdateMetadataOptions } from './offline-stub';
+import { transcribe } from './transcribe';
 import { ConnectionState } from './types';
 import { AsyncLock } from '../vendor/async-lock';
 import { describeError, logger } from '../vendor/logger';
@@ -337,6 +338,15 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
     this.rpcHandlerManager.registerHandler('abort', async () => {
       await options.onAbort?.();
       return { success: true };
+    });
+
+    // Phone dictation: the request is sealed with the session key; transcribe() never throws.
+    this.rpcHandlerManager.registerHandler('transcribe', async (request: unknown) => {
+      try {
+        return await transcribe(request);
+      } catch {
+        return { success: false, error: 'Transcription failed' };
+      }
     });
 
     this.socket = io(this.serverUrl, {

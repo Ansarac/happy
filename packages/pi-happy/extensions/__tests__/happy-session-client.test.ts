@@ -248,6 +248,16 @@ describe('HappySessionClient', () => {
     await client?.close();
   });
 
+  it('registers the transcribe RPC next to abort and killSession', () => {
+    const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', makeSession(), {
+      cwd: '/tmp/project',
+    });
+
+    for (const method of ['transcribe', 'abort', 'killSession']) {
+      expect(client.rpcHandlerManager.hasHandler(method)).toBe(true);
+    }
+  });
+
   it('encrypts outbound session protocol messages and routes fetched user messages', async () => {
     const credentials = makeLegacyCredentials();
     const session = makeSession();

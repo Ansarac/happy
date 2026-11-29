@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0]
+
+### Added
+
+- **Dictation from the phone.** A new session RPC `transcribe` takes a clip recorded in the app (`audio/mp4`, `audio/m4a`, `audio/aac`, `audio/ogg` or `audio/wav`, at most 3 MB) and answers with its transcript, made on the computer pi runs on by Gemini on Databricks (main model, then the fallback once). It needs `DATABRICKS_TOKEN` in pi's environment; `DATABRICKS_GEMINI_BASE`, `DATABRICKS_STT_MODEL`, `DATABRICKS_STT_FALLBACK_MODEL` and `DATABRICKS_STT_THINKING` tune it. The audio is end-to-end sealed on the way to the computer.
+
 ## [0.2.0]
 
 ### Added
