@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in ca. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">Dicta</string>
+    <string name="dictation_stop">Atura i transcriu</string>
+    <string name="dictation_cancel">Cancel·la l\'enregistrament</string>
+    <string name="dictation_transcribing">Transcrivint</string>
+    <string name="dictation_hint_recording">Escoltant… Envia ho envia ara</string>
+    <string name="dictation_microphone_denied">Permet l\'accés al micròfon per dictar.</string>
+    <string name="dictation_microphone_blocked">L\'accés al micròfon està desactivat. Activa\'l a Configuració per dictar.</string>
+    <string name="dictation_recorder_failed">No s\'ha pogut fer l\'enregistrament. Torna-ho a provar.</string>
+    <string name="dictation_too_large">L\'enregistrament és massa llarg per enviar-lo. Prova\'n un de més curt.</string>
+    <string name="dictation_needs_update">El dictat necessita una versió més recent de pi-happy. Actualitza pi-happy a l\'ordinador.</string>
+    <string name="dictation_no_speech">No s\'ha detectat cap veu.</string>
+    <string name="dictation_failed">El dictat ha fallat.</string>
+</resources>

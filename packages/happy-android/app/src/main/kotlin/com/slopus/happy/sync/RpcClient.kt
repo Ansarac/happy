@@ -35,16 +35,17 @@ class RpcClient(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val timeoutMs: Long = RPC_ACK_TIMEOUT_MS,
 ) {
-    suspend fun sessionRpc(sessionId: String, method: String, params: JsonElement): JsonElement? {
+    /** [ackTimeoutMs] replaces the default wait for this call alone (a slow handler, such as transcription). */
+    suspend fun sessionRpc(sessionId: String, method: String, params: JsonElement, ackTimeoutMs: Long? = null): JsonElement? {
         val cipher = withContext(io) { store.session(sessionId)?.let { decoder.cipher(it.wrappedDataKey) } }
             ?: throw RpcException("Session encryption not found for $sessionId")
-        return call(cipher, "$sessionId:$method", params)
+        return call(cipher, "$sessionId:$method", params, ackTimeoutMs ?: timeoutMs)
     }
 
     suspend fun machineRpc(machineId: String, method: String, params: JsonElement): JsonElement? {
         val cipher = withContext(io) { store.machine(machineId)?.let { decoder.cipher(it.wrappedDataKey) } }
             ?: throw RpcException("Machine encryption not found for $machineId")
-        return call(cipher, "$machineId:$method", params)
+        return call(cipher, "$machineId:$method", params, timeoutMs)
     }
 
     /** A plain acknowledged event (`update-metadata`, `machine-update-metadata`): the server's first ack argument. */
@@ -55,13 +56,13 @@ class RpcClient(
             throw RpcException("Not connected to the server")
         }
 
-    private suspend fun call(cipher: PayloadCipher, method: String, params: JsonElement): JsonElement? {
+    private suspend fun call(cipher: PayloadCipher, method: String, params: JsonElement, ackTimeoutMs: Long): JsonElement? {
         val sealed = withContext(io) { cipher.encryptToBase64(params) }
         val answer = try {
             socket.emitWithAck("rpc-call", buildJsonObject {
                 put("method", method)
                 put("params", sealed)
-            }, timeoutMs).firstOrNull() as? JsonObject
+            }, ackTimeoutMs).firstOrNull() as? JsonObject
         } catch (_: SocketIoException) {
             // Not answered within the server's own worst case: the call is gone.
             throw RpcException("The computer did not respond")

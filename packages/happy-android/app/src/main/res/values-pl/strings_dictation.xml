@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in pl. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">Dyktuj</string>
+    <string name="dictation_stop">Zatrzymaj i przepisz</string>
+    <string name="dictation_cancel">Anuluj nagrywanie</string>
+    <string name="dictation_transcribing">Przepisywanie</string>
+    <string name="dictation_hint_recording">Słucham… Wyślij wyśle od razu</string>
+    <string name="dictation_microphone_denied">Zezwól na dostęp do mikrofonu, aby dyktować.</string>
+    <string name="dictation_microphone_blocked">Dostęp do mikrofonu jest wyłączony. Włącz go w ustawieniach, aby dyktować.</string>
+    <string name="dictation_recorder_failed">Nie udało się nagrać. Spróbuj ponownie.</string>
+    <string name="dictation_too_large">Nagranie jest za długie, aby je wysłać. Nagraj krótsze.</string>
+    <string name="dictation_needs_update">Dyktowanie wymaga nowszej wersji pi-happy. Zaktualizuj pi-happy na komputerze.</string>
+    <string name="dictation_no_speech">Nie wykryto mowy.</string>
+    <string name="dictation_failed">Dyktowanie nie powiodło się.</string>
+</resources>

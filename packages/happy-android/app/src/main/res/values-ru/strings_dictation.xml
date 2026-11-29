@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in ru. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">Диктовать</string>
+    <string name="dictation_stop">Остановить и расшифровать</string>
+    <string name="dictation_cancel">Отменить запись</string>
+    <string name="dictation_transcribing">Расшифровка</string>
+    <string name="dictation_hint_recording">Слушаю… «Отправить» отправит сразу</string>
+    <string name="dictation_microphone_denied">Разрешите доступ к микрофону, чтобы диктовать.</string>
+    <string name="dictation_microphone_blocked">Доступ к микрофону выключен. Включите его в настройках, чтобы диктовать.</string>
+    <string name="dictation_recorder_failed">Не удалось сделать запись. Попробуйте ещё раз.</string>
+    <string name="dictation_too_large">Запись слишком длинная для отправки. Запишите короче.</string>
+    <string name="dictation_needs_update">Для диктовки нужна более новая версия pi-happy. Обновите pi-happy на компьютере.</string>
+    <string name="dictation_no_speech">Речь не распознана.</string>
+    <string name="dictation_failed">Не удалось продиктовать.</string>
+</resources>
