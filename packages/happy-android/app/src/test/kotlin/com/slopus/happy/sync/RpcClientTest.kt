@@ -97,6 +97,18 @@ class RpcClientTest {
         expectFailure("The computer did not respond") { rpc.sessionRpc("s1", "slow", JsonObject(emptyMap())) }
     }
 
+    /** A slow handler (transcription) gets its own wait; every other call keeps the default. */
+    @Test
+    fun aCallCanAskForALongerAckWaitWithoutChangingTheDefault() = runBlocking {
+        server.rpc["s1:slow"] = { _ ->
+            Thread.sleep(800)
+            server.sealRpc("s1", buildJsonObject { put("done", true) })
+        }
+        expectFailure("The computer did not respond") { rpc.sessionRpc("s1", "slow", JsonObject(emptyMap())) }
+        assertEquals(buildJsonObject { put("done", true) }, rpc.sessionRpc("s1", "slow", JsonObject(emptyMap()), ackTimeoutMs = 5_000))
+        expectFailure("The computer did not respond") { rpc.sessionRpc("s1", "slow", JsonObject(emptyMap())) }
+    }
+
     @Test
     fun aRecordWithoutAKeyIsRefusedBeforeSending() = runBlocking {
         expectFailure("Session encryption not found for nope") { rpc.sessionRpc("nope", "x", JsonObject(emptyMap())) }

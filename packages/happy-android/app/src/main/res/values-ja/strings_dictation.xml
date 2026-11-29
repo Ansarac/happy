@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in ja. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">音声入力</string>
+    <string name="dictation_stop">停止して文字起こし</string>
+    <string name="dictation_cancel">録音をキャンセル</string>
+    <string name="dictation_transcribing">文字起こし中</string>
+    <string name="dictation_hint_recording">聞き取り中… 送信ですぐに送れます</string>
+    <string name="dictation_microphone_denied">音声入力するにはマイクへのアクセスを許可してください。</string>
+    <string name="dictation_microphone_blocked">マイクへのアクセスがオフです。音声入力するには設定でオンにしてください。</string>
+    <string name="dictation_recorder_failed">録音できませんでした。もう一度お試しください。</string>
+    <string name="dictation_too_large">録音が長すぎて送信できません。短い録音をお試しください。</string>
+    <string name="dictation_needs_update">音声入力には新しい pi-happy が必要です。コンピュータの pi-happy を更新してください。</string>
+    <string name="dictation_no_speech">音声が検出されませんでした。</string>
+    <string name="dictation_failed">音声入力に失敗しました。</string>
+</resources>

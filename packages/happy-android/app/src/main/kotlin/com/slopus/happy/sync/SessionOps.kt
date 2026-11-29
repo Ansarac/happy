@@ -240,6 +240,21 @@ class SessionOps internal constructor(
             }))
         }
 
+    /**
+     * Phone dictation: [bytes] of a [mimeType] clip, transcribed by the computer behind a pi session
+     * (`transcribe`, docs/plans/pi-happy-dictation.md). Waits up to [Transcribe.ACK_TIMEOUT_MS]. Never throws.
+     */
+    suspend fun transcribe(sessionId: String, bytes: ByteArray, mimeType: String): TranscribeResult {
+        if (bytes.size > Transcribe.MAX_AUDIO_BYTES) return TranscribeResult.TooLarge
+        return try {
+            Transcribe.parse(rpc.sessionRpc(sessionId, Transcribe.METHOD, Transcribe.request(bytes, mimeType), Transcribe.ACK_TIMEOUT_MS))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Transcribe.parseFailure(e.message)
+        }
+    }
+
     private suspend fun metadata(sessionId: String): SessionMetadata? =
         withContext(io) { SessionMetadata.parse(store.session(sessionId)?.metadataJson) }
 

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The pi chat composer's dictation (ui/chat/ComposerDictation.kt). Not in happy-app's
+  catalogs; translated in values-*/ (AndroidStringsTranslatedTest).
+-->
+<resources>
+    <string name="dictation_start">Dictate</string>
+    <string name="dictation_stop">Stop and transcribe</string>
+    <string name="dictation_cancel">Cancel recording</string>
+    <string name="dictation_transcribing">Transcribing</string>
+    <string name="dictation_hint_recording">Listening… Send sends it right away</string>
+    <string name="dictation_microphone_denied">Allow microphone access to dictate.</string>
+    <string name="dictation_microphone_blocked">Microphone access is turned off. Turn it on in Settings to dictate.</string>
+    <string name="dictation_recorder_failed">The recording could not be made. Try again.</string>
+    <string name="dictation_too_large">The recording is too long to send. Try a shorter one.</string>
+    <string name="dictation_needs_update">Dictation needs a newer pi-happy. Update pi-happy on the computer.</string>
+    <string name="dictation_no_speech">No speech was heard.</string>
+    <string name="dictation_failed">Dictation failed.</string>
+</resources>
