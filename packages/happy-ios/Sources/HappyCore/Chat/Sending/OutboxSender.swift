@@ -27,12 +27,12 @@ public struct AttachmentSendPlan: Equatable, Sendable {
 /// The composer facade. Acceptance is local and atomic; SyncEngine owns delivery.
 public struct OutboxSender: ChatSending {
     public let store: LocalStore
-    public let sync: SyncEngine
+    public let sync: LegacySyncEngine
     public let filesDirectory: URL
     public let spawnRequests: SpawnRequests
 
     /// Uses this account's store, active sync engine and private files directory.
-    public init(store: LocalStore, sync: SyncEngine, filesDirectory: URL, spawnRequests: SpawnRequests = SpawnRequests()) {
+    public init(store: LocalStore, sync: LegacySyncEngine, filesDirectory: URL, spawnRequests: SpawnRequests = SpawnRequests()) {
         self.store = store
         self.sync = sync
         self.filesDirectory = filesDirectory
@@ -103,8 +103,14 @@ public struct OutboxSender: ChatSending {
 
     /// Atomically accepts supported files and encoded text into the local outbox.
     public func send(_ message: OutgoingMessage, sessionId: String) async throws -> String {
+        try await send(message, sessionId: sessionId, admitting: nil)
+    }
+
+    /// As `send`, kept only if `admitting` finds the session's row, read
+    /// in the same transaction, able to take it (`SessionRefusedSend`).
+    public func send(_ message: OutgoingMessage, sessionId: String, admitting: (@Sendable (SessionRecord?) -> String?)?) async throws -> String {
         let draftStamp = try store.composerState(sessionId: sessionId).values["draftUpdatedAt"]
-        let id = try await sync.accept(message, sessionId: sessionId, filesDirectory: filesDirectory)
+        let id = try await sync.accept(message, sessionId: sessionId, filesDirectory: filesDirectory, admitting: admitting)
         // sync.ts `releaseSpawnedSession`: a session written to is no longer
         // an abandoned start.
         await spawnRequests.release(sessionId: sessionId)
@@ -112,6 +118,7 @@ public struct OutboxSender: ChatSending {
         if message.source != .voice {
             try? sync.rigComposer.clearAfterSend(sessionId: sessionId, expectedStamp: draftStamp)
         }
+        Happenings.post(.relayMessageQueued(source: message.source, attachments: message.attachments.count))
         return id
     }
 
@@ -146,6 +153,21 @@ public struct OutboxSender: ChatSending {
     /// Persists composer selections, retaining explicit JSON null values.
     public func saveComposerState(_ state: ComposerStateRecord) throws {
         try store.saveComposerState(state)
+    }
+
+    /// A new session's first message must read the chosen modes even if
+    /// the metadata update is still waiting for the server.
+    public func saveInitialModes(sessionId: String, patch: SessionAgentModesPatch) async throws {
+        let store = store
+        try await Task.detached(priority: .userInitiated) {
+            var state = try store.composerState(sessionId: sessionId)
+            var values = state.values.objectValue ?? [:]
+            if let permission = patch.permissionMode { values["permissionMode"] = permission }
+            if let model = patch.modelMode { values["modelMode"] = model }
+            if let effort = patch.effortLevel { values["effortLevel"] = effort }
+            state.values = .object(values)
+            try store.saveComposerState(state)
+        }.value
     }
 
     /// The UI can observe the outbox and display happy-app's upload-failed alert count.

@@ -45,8 +45,18 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
 
     private var environment: ChatComposerEnvironment
     private let card: AgentInputCardView
-    private let statusDot = StatusDotView()
-    private let statusLabel = UILabel()
+
+    var hasPermissionMenu: Bool { card.configuration.permission?.menu != nil }
+
+    /// The permission modes for the session's profile, a pick going the
+    /// card's own way (`agentInputCard(_:didSelect:in:)`).
+    var permissionChoice: PermissionModeChoice? {
+        guard let menu = card.configuration.permission?.menu else { return nil }
+        return PermissionModeChoice(menu: menu) { [weak self] key in
+            guard let self else { return }
+            self.agentInputCard(self.card, didSelect: key, in: .permission)
+        }
+    }
     private let weekButton = UIButton(type: .custom)
     private let weekLabel = UILabel()
     private let contextButton = ContextUsageControl()
@@ -54,8 +64,33 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
     private var state: ChatComposerState?
     private var picks = ComposerPicks()
     private var modes: ComposerModes
-    private var status: ComposerStatus?
+    /// The session's status: the header's capsule says it (`headerStatus`).
+    private var status: ComposerStatus? {
+        didSet { if status != oldValue { composerDelegate?.composerDidChangeHeaderStatus(self) } }
+    }
     private var vibingWord = ComposerStatus.randomVibingWord()
+
+    var headerStatus: ChatHeaderStatus? { status.map(Self.headerStatus) }
+
+    static func headerStatus(_ status: ComposerStatus) -> ChatHeaderStatus {
+        var header = ChatHeaderStatus(text: text(status.text), color: UIColor(color(status.tone)))
+        if case .thinking = status.text { header.working = true }
+        return header
+    }
+
+    /// What the header says before the composer is made: from the record
+    /// home already holds, so the chat's first frame has it.
+    static func headerStatus(record: SessionRecord, now presenceNow: Int64?) -> ChatHeaderStatus {
+        headerStatus(ComposerStatus(record: record, now: presenceNow ?? now, vibingWord: ComposerStatus.randomVibingWord()))
+    }
+
+    /// Every status the header may say, for its line's width: those with
+    /// fixed words, each vibing word, and the longest "last seen"s.
+    static var headerStatuses: [String] {
+        [Strings.Composer.online, Strings.Composer.permissionRequired, Strings.Composer.inputRequired]
+            + [ComposerStatus.LastSeen.justNow, .minutes(59), .hours(23), .days(6)].map { Strings.Composer.lastSeen(lastSeen($0)) }
+            + ComposerStatus.vibingMessages.map { text(.thinking($0.lowercased() + "…")) }
+    }
     private var usage: ComposerUsage?
     private var showsPreciseContext = false
     private var detailsVisible = true
@@ -74,9 +109,24 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
     /// (`stopRequested`), so a late status update can't leave it up.
     private var stopRequested = false
     private var isSending = false
+    /// A send is on its way, for tests.
+    var sending: Bool { isSending }
     /// Picked images wait here until the outbox has its own copies.
     private let staging: ComposerAttachmentStaging
     private let images: ComposerImagePicker
+    /// The "+" menu and what it opens, as the agent chat has them.
+    private lazy var attach = AttachMenuPresenter(pictures: images, composer: .init(
+        textView: { [weak self] in self?.card.textView },
+        focus: { [weak self] in self?.card.focus() },
+        addControl: { [weak self] in self?.card.addControl },
+        text: { [weak self] in self?.card.text ?? "" },
+        setText: { [weak self] text in
+            guard let self else { return }
+            card.setText(text, selection: NSRange(location: (text as NSString).length, length: 0))
+            agentInputCardDidChangeText(card)
+        },
+        send: { [weak self] in self?.sendPressed() }
+    ))
 
     /// useActiveSuggestions: the last list and its highlighted row, kept
     /// while the query moves, shown only while there is a query.
@@ -101,7 +151,6 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
     /// announced after it.
     private var answeringHeight = false
 
-    private var statusSize: CGSize = .zero
     private var weekSize: CGSize = .zero
     /// The text size the status and usage rows were last drawn at.
     private var detailsScale: TextScale?
@@ -128,12 +177,6 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
         // Before anything is measured: every height here is measured as
         // drawn (docs/DYNAMIC-TYPE.md).
         traitOverrides.followsTextSize = true
-
-        statusDot.isUserInteractionEnabled = false
-        addSubview(statusDot)
-        statusLabel.isUserInteractionEnabled = false
-        statusLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(voiceStatusTapped)))
-        addSubview(statusLabel)
 
         card.delegate = self
         addSubview(card)
@@ -169,13 +212,9 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(appWillResignActive), name: UIApplication.didEnterBackgroundNotification, object: nil)
-        center.addObserver(self, selector: #selector(voiceChanged), name: .voiceStateChanged, object: nil)
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitHorizontalSizeClass.self]) { (self: Self, _) in
             self.applyDetails()
             self.composerDelegate?.composerDidInvalidateHeight(self)
-        }
-        registerForTraitChanges([ZenModeTrait.self]) { (self: Self, _) in
-            self.applyConfiguration()
         }
         registerForTraitChanges(UIView.textSizeTraits) { (self: Self, _) in
             guard self.syncTextSize() else { return }
@@ -301,7 +340,7 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
             stopRequested = false
         }
         // Nothing to attach to: a picked image would be dropped at send.
-        if !SessionComposerRules.canUseAttachments(record), !images.images.isEmpty {
+        if !canAttach, !images.images.isEmpty {
             images.clear()
         }
 
@@ -438,7 +477,6 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
             paddingH: paddingH,
             maxContentWidth: maxContentWidth,
             screenWidth: screenWidth,
-            statusText: status == nil && voiceStatus == nil ? nil : statusSize,
             panel: card.panelInput(width: innerWidth),
             usageWeek: usage?.weekPercent == nil ? nil : weekSize,
             usageContext: usage?.context == nil ? nil : contextButton.labelSize
@@ -450,10 +488,6 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
         // Normally caught when the screen asks for the height.
         followWindowLater()
         let layout = layout(width: bounds.width)
-        if let row = layout.status {
-            statusDot.setLayoutFrame(row.dot)
-            statusLabel.setLayoutFrame(row.text)
-        }
         card.setLayoutFrame(layout.card)
         if let week = layout.usage?.week {
             // The menu trigger is padded out 10 and pulled back in.
@@ -503,6 +537,16 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
     }
 
     func agentInputCard(_ card: AgentInputCardView, didSelect key: String, in chip: AgentInputChip) {
+        if let creation = environment.newSession {
+            guard !card.configuration.refusesControls else { return }
+            switch chip {
+            case .permission: creation.selectPermission(key)
+            case .model: creation.selectModel(key)
+            case .effort: creation.selectEffort(key)
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
         guard let record = state?.session.record else { return }
         let patch: SessionAgentModesPatch
         switch chip {
@@ -551,30 +595,38 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
 
     // MARK: Card
 
+    /// "+" and the strip: the session's agent takes pictures, or, in an
+    /// empty chat with no session yet, the harness its first send starts
+    /// does. Those pictures go with the first message once it has made the
+    /// session (`LegacyComposeStart`).
+    private var canAttach: Bool {
+        guard let state else { return false }
+        if state.newSessionChoices != nil { return state.newSessionTakesAttachments }
+        return SessionComposerRules.canUseAttachments(state.session.record)
+    }
+
     private func applyConfiguration() {
         let record = state?.session.record
-        let chips = ComposerChipSet(modes: modes, record: record, titles: Self.titles)
-        let canAttach = SessionComposerRules.canUseAttachments(record)
+        let chips = state?.newSessionChoices.map { ComposerChipSet(choices: $0, titles: Self.titles) }
+            ?? ComposerChipSet(modes: modes, record: record, titles: Self.titles)
         let primary = AgentInputPrimaryAction.resolve(
             hasComposerContent: hasComposerContent,
             isSendBlocked: SessionComposerRules.isSendBlocked(record),
             isSendDisabled: false,
             showAbortButton: SessionComposerRules.showsAbortButton(record),
-            canAbort: SessionComposerRules.canAbort(record) && !stopRequested,
-            canVoice: record != nil && !environment.sessionId.hasPrefix("pending-chat:")
+            canAbort: SessionComposerRules.canAbort(record) && !stopRequested
         )
         var configuration = card.configuration
         configuration.permission = chips.permission.map(Self.chip)
         configuration.model = Self.chip(chips.model)
         configuration.effort = chips.effort.map(Self.chip)
+        configuration.placeholder = state?.newSessionPlaceholder ?? state?.newSessionChoices?.promptPlaceholder ?? Strings.Composer.inputPlaceholder
+        configuration.refusesControls = state?.isStartingNewSession == true
         configuration.primaryAction = primary
-        configuration.primaryAccessibilityLabel = primary == .voice ? Strings.Voice.title : nil
         configuration.isPrimaryBusy = isAborting
         configuration.showsAdd = canAttach
-        // localSettings.zenMode, as SessionView passes it.
-        configuration.zenMode = traitCollection.isZenMode
         configuration.attachments = canAttach
-            ? images.images.map { AgentInputAttachmentPreview(id: $0.id, fileURL: $0.attachment.fileURL) }
+            ? images.images.map { AgentInputAttachmentPreview(id: $0.id, fileURL: $0.attachment.fileURL, preparing: $0.preparing) }
             : []
         configuration.desktop = isWide ? AgentInputDesktopConfiguration(
             settings: chips.showsSettings ? AgentInputSettingsMenu(sections: chips.settings.map(Self.settingsSection)) : nil,
@@ -692,11 +744,6 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
     /// Stop and send share the button; which one fires comes from the live
     /// text, not the configuration, which can lag a fast type-then-tap.
     func agentInputCardDidPressPrimary(_ card: AgentInputCardView) {
-        if !hasComposerContent, card.configuration.primaryAction == .voice, let host = hostViewController {
-            blur()
-            VoiceCoordinator.shared.start(account: environment.account, sessionId: environment.sessionId, presenting: host)
-            return
-        }
         if !hasComposerContent, card.configuration.primaryAction == .stop {
             abort()
             return
@@ -713,8 +760,11 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
         abort()
     }
 
+    /// Telegram's attachment menu, as the agent chat's "+" opens it.
     func agentInputCardDidPressAdd(_ card: AgentInputCardView) {
-        images.attach()
+        // Not while the empty chat's first send is making the session.
+        guard canAttach, !card.configuration.refusesControls, let host = hostViewController else { return }
+        attach.present(from: host)
     }
 
     func agentInputCard(_ card: AgentInputCardView, didRemoveAttachment id: String) {
@@ -742,7 +792,8 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
     private func send() {
         guard !isSending else { return }
         let text = card.text
-        let picked = images.images
+        // A picture still being read stays, ring and all, for the next send.
+        let picked = images.images.filter { !$0.preparing }
         let message = OutgoingMessage(text: text, attachments: picked.map(\.attachment))
         // sync.ts: images the agent can't take are named before anything
         // goes; with nothing else to send, nothing does. A few pictures
@@ -762,6 +813,7 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
         // chat's submit empties its record even if the session arrives
         // before it returns, and the handover carries the record over.
         let clearsStored = !isDraftSynced && !isPending
+        composerDelegate?.composerWillSend(self, from: card)
         // Behind the draft writes before it, ahead of the ones after.
         let sending = draftWriter.send(message)
         // The outbox copies the staged files; they outlive a composer
@@ -1058,24 +1110,7 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
         let scale = textScale
         detailsScale = scale
         let style = scale.map { TextStyles.composerStatus.scaled($0) } ?? TextStyles.composerStatus
-        if let voiceStatus {
-            let color = UIColor(Palette.iconBlue)
-            statusLabel.attributedText = style.attributedString("\(Strings.Voice.title) · \(voiceStatus)", color: color, lineBreakMode: .byTruncatingTail)
-            statusSize = statusLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-            statusDot.backgroundColor = color
-            statusDot.isPulsing = true
-        } else if let status {
-            let color = UIColor(Self.color(status.tone))
-            statusLabel.attributedText = style.attributedString(Self.text(status.text), color: color, lineBreakMode: .byTruncatingTail)
-            statusSize = statusLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-            statusDot.backgroundColor = color
-            statusDot.isPulsing = status.isPulsing
-        }
-        statusDot.isHidden = status == nil && voiceStatus == nil
-        statusLabel.isHidden = status == nil && voiceStatus == nil
-        statusLabel.isUserInteractionEnabled = voiceStatus != nil
-        statusLabel.accessibilityTraits = voiceStatus == nil ? .staticText : .button
-
+        // The session's own status is the header's (`headerStatus`).
         if let percent = usage?.weekPercent {
             weekLabel.attributedText = style.attributedString(Strings.Composer.percentWeek(percent), color: UIColor(Palette.textSecondary))
             weekSize = weekLabel.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
@@ -1100,30 +1135,9 @@ final class SessionComposerView: UIView, ChatComposerView, AgentInputCardDelegat
 
     private func applyDetailsAlpha() {
         let alpha: CGFloat = detailsVisible ? 1 : 0
-        for view in [statusDot, statusLabel, weekButton, contextButton] as [UIView] {
+        for view in [weekButton, contextButton] as [UIView] {
             view.alpha = alpha
         }
-    }
-
-    private var voiceStatus: String? {
-        switch VoiceCoordinator.shared.state(for: environment.account) {
-        case .connecting: Strings.Voice.connecting
-        case .active(let activity, let muted):
-            muted ? Strings.Voice.muted : activity == .agentSpeaking ? Strings.Voice.agentSpeaking : activity == .userSpeaking ? Strings.Voice.userSpeaking : Strings.Voice.listening
-        default: nil
-        }
-    }
-
-    @objc private func voiceChanged() {
-        applyDetails()
-        setNeedsLayout()
-        composerDelegate?.composerDidInvalidateHeight(self)
-    }
-
-    @objc private func voiceStatusTapped() {
-        guard let host = hostViewController else { return }
-        blur()
-        VoiceCoordinator.shared.start(account: environment.account, sessionId: environment.sessionId, presenting: host)
     }
 
     @objc private func contextTapped() {
@@ -1310,7 +1324,7 @@ final class ContextGaugeView: UIView {
     private func applyColors() {
         let dark = traitCollection.userInterfaceStyle == .dark
         let intensity = ContextGauge.intensity(percent: percent)
-        track.strokeColor = UIColor(Palette.divider).resolvedColor(with: traitCollection).cgColor
+        track.strokeColor = UIColor(Palette.legacyDivider).resolvedColor(with: traitCollection).cgColor
         progress.strokeColor = UIColor(white: dark ? 1 : 0, alpha: intensity).cgColor
     }
 }

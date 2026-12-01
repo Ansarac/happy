@@ -15,6 +15,9 @@ final class AgentDefaultsTests: XCTestCase {
         XCTAssertEqual(AgentDefaults.codeDefaults(.codex, cliVersion: "1.2.0").permissionMode, "default")
         XCTAssertEqual(AgentDefaults.codeDefaults(.codex, cliVersion: "garbage").permissionMode, "default")
         XCTAssertEqual(AgentDefaults.codeDefaults(.codex, cliVersion: "1.2.1-beta.2").permissionMode, "auto")
+        XCTAssertEqual(AgentDefaults.codeDefaults(.agy, cliVersion: "1.2.6").modelMode, "Gemini 3.8 Flash")
+        XCTAssertEqual(AgentDefaults.codeDefaults(.agy, cliVersion: "1.2.7-beta.0").modelMode, "Gemini 4 Hydrogen")
+        XCTAssertEqual(AgentDefaults.codeDefaults(.agy, cliVersion: nil).modelMode, "Gemini 3.8 Flash")
     }
 
     func testOverridesWinAndRetiredKeysMapForward() {
@@ -42,13 +45,18 @@ final class AgentDefaultsTests: XCTestCase {
         XCTAssertEqual(codex.last, AgentDefaults.Option("my-model", "my-model", "custom model"))
         let claude = AgentDefaults.modelModes(.claude, configured: "claude-sonnet-5")
         XCTAssertEqual(claude.last?.name, "Sonnet 5")
-        XCTAssertEqual(AgentDefaults.modelModes(.claude, configured: "claude-opus-5-5[1m]").count, 6, "maps onto an existing row")
+        XCTAssertEqual(AgentDefaults.modelModes(.claude, configured: "claude-opus-5-5[1m]").count, 7, "maps onto an existing row")
     }
 
     func testEffortLevelsPerModel() {
         XCTAssertEqual(AgentDefaults.effortLevels(.claude, model: "x").map(\.name), ["Low", "Medium", "High", "xHigh", "Max"])
         XCTAssertEqual(AgentDefaults.effortLevels(.codex, model: "gpt-6-luna").count, 5)
         XCTAssertEqual(AgentDefaults.effortLevels(.codex, model: "custom").map(\.key), ["low", "medium", "high", "xhigh"])
+        XCTAssertEqual(AgentDefaults.effortLevels(.agy, model: "Gemini 4 Neon").map(\.key), ["low", "medium", "high", "xhigh"])
+        XCTAssertEqual(AgentDefaults.effortLevels(.agy, model: "Gemini 4 Carbon").map(\.key), ["low", "medium", "high"])
+        XCTAssertEqual(AgentDefaults.effortLevels(.agy, model: "Gemini 4 Hydrogen").map(\.key), ["low", "medium", "high", "xhigh"])
+        XCTAssertEqual(AgentDefaults.effortLevels(.agy, model: "Orchestrator (Neon)"), [])
+        XCTAssertEqual(AgentDefaults.effortLevels(.agy, model: "Orchestrator (Carbon)"), [])
         XCTAssertEqual(AgentDefaults.effortLevels(.agy, model: "GPT-OSS 120B (Medium)"), [])
     }
 
@@ -80,6 +88,22 @@ final class SemanticVersionTests: XCTestCase {
         XCTAssertTrue(SemanticVersion.isWellFormed("1.2.3-beta.2+sha.1"))
         XCTAssertFalse(SemanticVersion.isWellFormed("1.2"))
         XCTAssertFalse(SemanticVersion.isWellFormed("v1.2.3"))
+    }
+
+    /// Happy Agent and Happy Desktop move from 0.4.x to CalVer YYYY.M.C,
+    /// previews as YYYY.M.C-preview.N: both sort above every 0.x.
+    func testCalVerSortsAboveEarlierVersions() {
+        XCTAssertTrue(SemanticVersion.isWellFormed("2026.11.1"))
+        XCTAssertTrue(SemanticVersion.isWellFormed("2026.11.1-preview.2"))
+        XCTAssertEqual(SemanticVersion.compare("2026.11.1", "0.4.12"), 1)
+        XCTAssertEqual(SemanticVersion.compare("2026.11.1-preview.2", "0.4.12"), 1)
+        XCTAssertEqual(SemanticVersion.compare("2026.11.1-preview.2", "0.4.12-preview.3"), 1)
+        XCTAssertEqual(SemanticVersion.compare("2026.11.1", "0.4.12-preview.3"), 1)
+        XCTAssertEqual(SemanticVersion.compare("2026.11.1-preview.2", "2026.11.1"), -1)
+        XCTAssertEqual(SemanticVersion.compare("2026.11.1-preview.10", "2026.11.1-preview.9"), 1)
+        XCTAssertEqual(SemanticVersion.compare("2026.11.2", "2026.11.10"), -1)
+        XCTAssertEqual(SemanticVersion.compare("2026.12.1", "2026.9.30"), 1)
+        XCTAssertEqual(SemanticVersion.compare("2027.1.1", "2026.12.9"), 1)
     }
 }
 

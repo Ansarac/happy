@@ -1,8 +1,17 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import HappyWire
 import UIKit
+
+/// A flow that adds an account and ends by opening it, or (onboarding's
+/// Exit) leaves one for another: the coordinator puts the new account's
+/// root in place under it, then dismisses it if it was presented, or
+/// dissolves into the new root if it was pushed. The flow doesn't dismiss
+/// or pop itself once the account it added is open.
+@MainActor
+protocol AccountAddingFlow: UIViewController {}
 
 /// Owns the window's navigation stack and swaps its root when the account
 /// signs in or out. Deep links (`happy://terminal?…`) land here too.
@@ -10,20 +19,30 @@ import UIKit
 public final class AppCoordinator {
     public let window: UIWindow
     public let context: AppContext
-    private let navigation = UINavigationController()
-    // Tablet (HappyUI/Tablet): the window's root holds the stack, and the
-    // sidebar beside it on a tablet-wide window.
-    private lazy var shell = TabletShellViewController(context: context, detail: navigation)
+    private lazy var navigation = BrowserNavigationController(context: context)
+    /// The window's root: the stack alone on an iPhone; on an iPad the
+    /// split view, whose columns or compact stack hold it (docs/IPAD.md).
+    private lazy var shell = ShellViewController(context: context, phone: navigation)
     /// The session the root was built for; nil while signed out, unset
     /// before the first state arrives.
     private var shownSession: ObjectIdentifier??
     private var shownServerConfirmationID: AccountSummary.ID?
-    private var shownDirectID: String?
-    private var pendingDirectLink: String?
+    private var shownAgentConnectionID: String?
+    /// A link from outside, waiting for the stored accounts.
+    private var pendingLink: String?
+    /// An entity or file link from outside, waiting for the stored accounts.
+    private var pendingInstanceLink: String?
+    /// A Happy Cloud link (an invite, the servers), waiting for the stored accounts.
+    private var pendingCloudLink: CloudLink?
+    /// Links a screen hands over to open as links from outside open (`openHappyLink`).
+    private var linkRequests: NSObjectProtocol?
+    /// What an instance link opens once its connection is home.
+    private var instanceTarget: (connection: String, link: HappyLink)?
     /// The session a tapped notification named, until a signed-in home can
     /// open it.
     private var notificationSessionID: String?
     private var accountRestored = false
+    private var backgrounded = false
     private var switchingForNotification = false
     private var lookingUpNotification = false
     /// Decides the language of the screens about to be built, holding the
@@ -37,13 +56,23 @@ public final class AppCoordinator {
     }
 
     public func start() {
-        Self.applyAppearance(to: navigation.navigationBar)
         ThemeController.apply(from: context, to: window)
-        window.rootViewController = shell // Tablet: was `navigation`.
+        window.rootViewController = shell
         window.tintColor = UIColor(Palette.headerTint)
         window.makeKeyAndVisible()
         context.account.onChange = { [weak self] state in
             self?.show(state)
+        }
+        linkRequests = NotificationCenter.default.addObserver(forName: Self.openLinkRequested, object: window, queue: .main) { [weak self] note in
+            let invite = note.userInfo?["invite"] as? CloudInviteLink
+            let text = note.userInfo?["link"] as? String
+            MainActor.assumeIsolated {
+                if let invite { self?.open(.invite(invite)) }
+                else if let text {
+                    self?.pendingInstanceLink = text
+                    self?.openPendingInstanceLink()
+                }
+            }
         }
         // language.tsx reloads the app after a new language; here the
         // screens are built again in it, from the root, as a reload leaves
@@ -52,12 +81,23 @@ public final class AppCoordinator {
         // A stored account flips to signed in before restore() starts
         // syncing, so home appears without a flash of Welcome; without one,
         // Welcome appears as soon as restore() finds nothing.
+        // Where a computer is a home of its own, the profile chosen last
+        // opens; with none, a paired computer rather than Welcome.
+        let v2 = Preference(variant: context.variant)
+        context.account.fallsBackToAgentConnection = true
+        Analytics.shared.follow(context.account)
         Task { @MainActor [weak self] in
             guard let account = self?.context.account else { return }
-            await account.restore()
+            // The Happy account's filter showed a computer's V2: that
+            // computer is home now, from the first screen.
+            await account.restore(openingAgentConnection: v2.takeFilterChoice(), preferred: v2.agentConnectionID)
+            // Analytics waits for every signed-in account's opt-out, read off the main thread.
+            Task { await Analytics.shared.accountsRestored() }
             self?.show(account.state)
             self?.accountRestored = true
-            self?.openPendingDirectLink()
+            self?.openPendingLink()
+            self?.openPendingInstanceLink()
+            self?.openPendingCloudLink()
             self?.openNotificationSession()
         }
     }
@@ -77,7 +117,7 @@ public final class AppCoordinator {
         let account = context.account
         // A root being decided opens it once it is in.
         guard !language.isDeciding else { return }
-        guard let active = account.session, navigation.viewControllers.first is HomeViewController else {
+        guard let active = account.session, shell.stack.first is LegacyHomeViewController else {
             // Signed out once restored: there is nothing to open it in.
             if accountRestored, account.session == nil { notificationSessionID = nil }
             return
@@ -93,7 +133,7 @@ public final class AppCoordinator {
             guard self.notificationSessionID == sessionId,
                   account.session === active,
                   !self.language.isDeciding,
-                  self.navigation.viewControllers.first is HomeViewController else {
+                  self.shell.stack.first is LegacyHomeViewController else {
                 self.openNotificationSession()
                 return
             }
@@ -131,14 +171,14 @@ public final class AppCoordinator {
                 return
             }
             guard let session = self.context.account.session,
-                  let home = self.navigation.viewControllers.first as? HomeViewController else { return }
-            if let chat = self.navigation.topViewController as? ChatViewController, chat.sessionId == sessionId { return }
-            self.navigation.presentedViewController?.dismiss(animated: false)
+                  let home = self.shell.stack.first as? LegacyHomeViewController else { return }
+            if let chat = self.shell.topViewController as? LegacyChatViewController, chat.sessionId == sessionId { return }
+            self.shell.presentedViewController?.dismiss(animated: false)
             let chat = Screens.make(.session(id: sessionId), context: self.context, session: session)
-            self.navigation.setViewControllers([home, chat], animated: true)
+            self.shell.setStack([home, chat], animated: true)
         }
         // A new root may still be animating in after an account switch.
-        if let transition = navigation.transitionCoordinator {
+        if let transition = shell.stackTransition {
             transition.animate(alongsideTransition: nil) { _ in open() }
         } else {
             open()
@@ -147,42 +187,152 @@ public final class AppCoordinator {
 
     /// Foreground/background, for the server's push suppression.
     public func appStateChanged(active: Bool) {
-        Task { await context.account.direct.setForeground(active) }
+        Task { await context.account.agentConnections.setForeground(active) }
+        // Back from the background: what the store and RevenueCat say now (launch asks on its own).
+        if active, backgrounded { Offers.shared.foreground() }
+        backgrounded = !active
         guard let session = context.account.session else { return }
         Task { await session.sendAppState(active ? "active" : "background") }
     }
 
-    /// Opens a pairing link from outside the app. Asks first: a link can
-    /// come from anywhere, and approving it hands a terminal the account.
+    /// Opens a Happy link from outside the app, routed as a scanned code
+    /// is (`HappyScan`). One that arrives before the stored accounts are
+    /// read waits for them. A relay link asks first: a link can come from
+    /// anywhere, and answering it hands a computer an account; an agent's
+    /// link asks through its pairing screen.
     @discardableResult
     public func open(_ url: URL) -> Bool {
+        // A sign-in's redirect belongs to its browser session, which takes
+        // it before iOS opens the app; a stray one opens nothing.
+        if OAuthRedirect.isCallback(url) { return true }
+        // Google's redirect (its reversed client ID's scheme) goes to its
+        // sign-in, which usually takes it in its own session first.
+        if CloudGoogle.handle(url) { return true }
+        // A Happy Cloud link: an invite, in either form
+        // (`https://<web>/join#…`, `happy://cloud/join#…`), opens on its
+        // invite; `happy://cloud/servers` on the account's servers. Both
+        // stay in the app, Settings' Happy Cloud switch on or off; a newer
+        // one takes the place of one still waiting or on screen.
+        if let link = CloudLink(url: url) {
+            open(link)
+            return true
+        }
         let text = url.absoluteString
-        if DirectPairingLink.isDirect(text) {
-            if accountRestored, let top = navigation.topViewController {
-                return DirectPairingFlow.openIfDirect(text, context: context, on: top)
-            }
-            pendingDirectLink = text
+        guard HappyCode(text) != .notHappy else {
+            // An entity or file link: opened only on the installation it names.
+            guard InstanceLinkRoute.route(text, connections: [], active: nil) != .notALink else { return false }
+            pendingInstanceLink = text
+            openPendingInstanceLink()
             return true
         }
-        guard let link = PairingLink(text), let top = navigation.topViewController else { return false }
-        guard context.account.session != nil else {
-            Alerts.show(Strings.Common.error, Strings.Modals.failedToConnectTerminal, on: top)
-            return true
-        }
-        let kind: PairingFlow.Kind
-        if case .terminal = link { kind = .terminal } else { kind = .account }
-        Task { @MainActor in
-            let confirmed = await Alerts.confirm(
-                kind == .terminal ? Strings.Modals.authenticateTerminal : Strings.SettingsAccount.linkNewDevice,
-                nil,
-                confirmTitle: Strings.Common.continueAction,
-                on: top
-            )
-            guard confirmed, let session = context.account.session else { return }
-            let outcome = await PairingFlow.approve(text, expecting: kind, session: session)
-            PairingFlow.report(outcome, kind: kind, on: top)
-        }
+        pendingLink = text
+        openPendingLink()
         return true
+    }
+
+    /// A Happy Cloud link, from outside the app or (an invite) met inside
+    /// it (a message, a document, the app's browser: `openCloudInvite`),
+    /// on the one path, held in memory only. A consent given on an invite
+    /// already open ends here, before anything moves.
+    private func open(_ link: CloudLink) {
+        CloudScreens.pendingJoin = nil
+        pendingCloudLink = link
+        openPendingCloudLink()
+    }
+
+    /// The Cloud flow over whatever is shown, as the account menu's
+    /// Connect opens it: on the invite, which is shown before any sign-in;
+    /// or, for `happy://cloud/servers`, on the account's servers, loaded
+    /// then (the one just joined in a browser among them), the welcome
+    /// while the account is signed out.
+    private func openPendingCloudLink() {
+        guard accountRestored, pendingCloudLink != nil, shell.topViewController != nil else { return }
+        guard clearedForLink(then: { [weak self] in self?.openPendingCloudLink() }),
+              let link = pendingCloudLink, let top = linkHost else { return }
+        pendingCloudLink = nil
+        AccountAdding.connectToCloud(context: context, from: top, invite: link.invite)
+    }
+
+    /// An entity or file link from outside: on the connection whose
+    /// installation it names (`InstanceLinkRoute`), switched to first, and
+    /// on no other.
+    private func openPendingInstanceLink() {
+        guard accountRestored, pendingInstanceLink != nil, shell.topViewController != nil else { return }
+        guard clearedForLink(then: { [weak self] in self?.openPendingInstanceLink() }),
+              let text = pendingInstanceLink, let top = linkHost else { return }
+        pendingInstanceLink = nil
+        let connections = context.account.agentConnections
+        switch InstanceLinkRoute.route(text, connections: connections.accounts, active: connections.activeID) {
+        case .notALink:
+            break
+        case .notOpened:
+            Alerts.show(Strings.InstanceLinks.notOpenedTitle, Strings.InstanceLinks.notOpened, on: top)
+        case .unknownInstance:
+            Alerts.show(Strings.InstanceLinks.unknownTitle, Strings.InstanceLinks.unknown, on: top)
+        case .open(let id, let link):
+            instanceTarget = (id, link)
+            if case .agentConnection(let shown) = context.account.state, shown.id == id { return openInstanceTarget() }
+            let account = context.account
+            Task { @MainActor [weak self] in
+                do {
+                    if !account.showsAgentConnections { await account.setShowsAgentConnections(true) }
+                    try await account.switchAccount(to: id)
+                } catch {
+                    self?.instanceTarget = nil
+                    if let top = self?.linkHost { Alerts.show(Strings.InstanceLinks.unknownTitle, error.localizedDescription, on: top) }
+                }
+            }
+        }
+    }
+
+    /// The linked entity, pushed over its connection's home once that is
+    /// the root. An artifact, a conversation or a settings page opens;
+    /// anything else (a workspace, a file, a service) shows that
+    /// connection's home.
+    private func openInstanceTarget() {
+        guard let target = instanceTarget, case .agentConnection(let shown) = context.account.state, shown.id == target.connection,
+              shell.agentHome != nil, let session = Session.session(for: target.connection, context: context) else { return }
+        instanceTarget = nil
+        shell.presentedViewController?.dismiss(animated: false)
+        if case .settings(let page) = target.link.target, let top = shell.topViewController {
+            return SettingsLinks.open(page, options: target.link.providerOptions, session: session, from: top)
+        }
+        guard case .reference(let reference) = target.link.target, let navigation = shell.topViewController?.navigationController else { return }
+        switch reference.kind {
+        case .artifact:
+            var artifact = Artifact(id: reference.id, version: reference.version ?? 1, type: "", title: "", followsLatest: reference.version == nil)
+            artifact.pinned = reference.version != nil
+            navigation.openArtifact(artifact, session: session, on: navigation)
+        case .agent:
+            let row = session.snapshot.allRows.first { ($0.kind == .space || $0.kind == .session) && $0.agentId == reference.id }
+            navigation.pushViewController(ChatViewController(session: session, agentId: reference.id, title: row?.label ?? "", spaceId: row?.spaceId, intro: nil), animated: true)
+        default:
+            break
+        }
+    }
+
+    private func openPendingLink() {
+        guard accountRestored, pendingLink != nil, shell.topViewController != nil else { return }
+        guard clearedForLink(then: { [weak self] in self?.openPendingLink() }),
+              let text = pendingLink, let top = linkHost else { return }
+        pendingLink = nil
+        let route = HappyScan.route(text, intent: .connect, context: context)
+        Task { @MainActor in
+            switch route {
+            case .connectComputer, .confirmConnectComputer, .connectComputerSwitching, .newAccountForComputer, .linkDevice:
+                let terminal = if case .linkDevice = route { false } else { true }
+                // Names the account the computer gets, when one here takes it.
+                guard await Alerts.confirm(
+                    terminal ? Strings.Modals.authenticateTerminal : Strings.SettingsAccount.linkNewDevice,
+                    HappyScan.confirmation(for: route, context: context),
+                    confirmTitle: Strings.Common.continueAction,
+                    on: top
+                ) else { return }
+            case .connectAgent, .signInToServer, .problem:
+                break
+            }
+            await HappyScan.open(text, intent: .connect, context: context, on: top, start: .openedLink)
+        }
     }
 
     /// Swaps the root only when the account changes. While signed in, home
@@ -193,15 +343,16 @@ public final class AppCoordinator {
         ThemeController.apply(from: context, to: window)
         let session: AccountSession?
         if case .signedIn(let value) = state { session = value } else { session = nil }
-        VoiceCoordinator.shared.accountDidChange(to: session)
         let identity = session.map(ObjectIdentifier.init)
         let pending = context.account.pendingServerConfirmation
-        let directID = context.account.direct.activeID
-        if let shownSession, shownSession == identity, shownServerConfirmationID == pending?.id, shownDirectID == directID { return }
+        let agentConnectionID = context.account.agentConnections.activeID
+        // A call is bound to the connection on screen, else to the signed-in Happy account.
+        CallController.shared.connectionDidChange(to: agentConnectionID ?? session.map(CallController.binding))
+        if let shownSession, shownSession == identity, shownServerConfirmationID == pending?.id, shownAgentConnectionID == agentConnectionID { return }
         let animated = shownSession != nil
         shownSession = .some(identity)
         shownServerConfirmationID = pending?.id
-        shownDirectID = directID
+        shownAgentConnectionID = agentConnectionID
         requestRoot(session: session, pending: pending, animated: animated)
     }
 
@@ -256,34 +407,119 @@ public final class AppCoordinator {
     }
 
     private func install(session: AccountSession?, pending: AccountSummary?, animated: Bool) {
+        // A swipe back under way (from settings, say) ends first.
+        if let transition = shell.stackTransition {
+            transition.animate(alongsideTransition: nil) { [weak self] _ in self?.install(session: session, pending: pending, animated: animated) }
+            return
+        }
         let root: UIViewController
-        if let direct = context.account.direct.active {
-            // Stem Cells is a preview feature; a production build keeps the computer's page.
-            root = StemCellsPreference(variant: context.variant).isAvailable
-                ? StemCellsDirectHomeViewController(context: context, id: direct.id)
-                : DirectHomeViewController(context: context, id: direct.id)
+        if let direct = context.account.agentConnections.active {
+            root = AgentHomeViewController(context: context, id: direct.id)
         } else if let pending {
             root = AccountServerConfirmationViewController(context: context, account: pending)
+        } else if let session {
+            root = LegacyHomeViewController(context: context, session: session)
         } else {
-            root = session.map { HomeViewController(context: context, session: $0) }
-                ?? WelcomeViewController(context: context)
+            // Nothing paired or signed in: the first screen, whose Start
+            // scans any code.
+            root = StartViewController(context: context)
         }
-        // Stem Cells' settings stays up while the profile it chose takes
-        // over underneath; anything else presented goes with the old root,
-        // and so does settings once a flow pushed in it caused the change.
-        let keepsSettings = (navigation.presentedViewController as? StemCellsSettingsNavigationController)?.keepsThroughRootChange == true
-            && (context.account.direct.active != nil || session != nil)
-        if !keepsSettings { navigation.presentedViewController?.dismiss(animated: false) }
-        navigation.setViewControllers([root], animated: animated && !keepsSettings)
-        shell.rootDidChange() // Tablet: the sidebar follows the account.
-        openPendingDirectLink()
+        // V2' settings stays on top while the profile it chose
+        // takes over underneath. Anything presented goes with the old root,
+        // and so does settings once a flow pushed over it or presented from
+        // it (pairing, signing in, signing out) caused the change.
+        let current = shell.stack
+        let settings = current.count == 2 ? current.last as? SettingsViewController : nil
+        // A confirmation already going counts as gone.
+        let presented = shell.presentedViewController.flatMap { $0.isBeingDismissed ? nil : $0 }
+        let kept = settings.flatMap { settings in
+            presented == nil && (context.account.agentConnections.active != nil || session != nil) ? settings : nil
+        }
+        // A flow that added this account, full screen over the old home,
+        // goes away over the new one: the old home is never seen between.
+        let addingFlow = presented.flatMap { $0 is AccountAddingFlow ? $0 : nil }
+        if addingFlow == nil { shell.presentedViewController?.dismiss(animated: false) }
+        // One pushed on the stack ends as a switch does, in a dissolve, not
+        // a push forward.
+        let pushedFlow = presented == nil && current.last is AccountAddingFlow
+        let stack = [root] + [kept].compactMap { $0 }
+        if let addingFlow {
+            UIView.performWithoutAnimation {
+                shell.setStack(stack, animated: false)
+                shell.view.layoutIfNeeded()
+            }
+            addingFlow.dismiss(animated: animated)
+        } else if animated, kept == nil, current.count == 1 || shell.isExpanded || pushedFlow, shell.view.window != nil {
+            // Beside the sidebar, the whole split dissolves into the new
+            // account's: its home in the sidebar, nothing open beside it.
+            // Home itself on screen: the new one dissolves in where it is, so
+            // the header and the toolbar stay put and only what's in them
+            // changes. A push here read as going somewhere, not as switching.
+            UIView.transition(with: shell.crossfadeView, duration: Self.rootCrossfade, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+                UIView.performWithoutAnimation {
+                    self.shell.setStack(stack, animated: false)
+                    self.shell.view.layoutIfNeeded()
+                }
+            }
+        } else {
+            // Under settings it swaps unseen; from deeper, back to the new home.
+            shell.setStack(stack, animated: animated && kept == nil)
+            // Unseen, it is still whole: a root under another screen loads
+            // its view only once back or the edge swipe starts, so the bar
+            // items it sets then (the account switcher, settings) come in
+            // after the bar's transition has begun, and only show once it
+            // ends. Loaded now, home fills its bar and list while it waits.
+            if kept != nil { root.loadViewIfNeeded() }
+        }
+        NotificationCenter.default.post(name: Self.rootDidChange, object: window)
+        openPendingLink()
+        openPendingInstanceLink()
+        openPendingCloudLink()
         openNotificationSession()
+        openInstanceTarget()
     }
 
-    private func openPendingDirectLink() {
-        guard accountRestored, let text = pendingDirectLink, let top = navigation.topViewController else { return }
-        pendingDirectLink = nil
-        _ = DirectPairingFlow.openIfDirect(text, context: context, on: top)
+    /// Posted, with the window as its object, once an account's screens
+    /// are its root. Whatever was shown over the old ones went with them,
+    /// so a flow that changed the account says what it did after this.
+    static let rootDidChange = Notification.Name("AppCoordinator.rootDidChange")
+
+    /// Posted by a screen, with its window as the object and the link as
+    /// `userInfo["link"]`, for a Happy link to open as one from outside
+    /// does (`openHappyLink`); or a Happy Cloud invite link, already read,
+    /// as `userInfo["invite"]` (`openCloudInvite`).
+    static let openLinkRequested = Notification.Name("AppCoordinator.openLinkRequested")
+
+    /// How long one home takes to dissolve into the next on a switch. A
+    /// dissolve is already the reduced-motion form, so it stays.
+    static let rootCrossfade: TimeInterval = 0.28
+
+    /// Where a link from outside opens: on top of the window's stack, once
+    /// `clearedForLink` has put away anything over it.
+    private var linkHost: UIViewController? {
+        shell.presentedViewController?.dismiss(animated: false)
+        return shell.topViewController
+    }
+
+    /// True when nothing is shown over the stack. Otherwise it (a QR sheet,
+    /// a scanner, an alert, an open ⋯ menu) is put away, animated, and
+    /// `then` runs once it has gone. A menu dismissed without its animation
+    /// went on animating after the pairing push had taken its bar button
+    /// away, and UIKit stopped the app (SIGTRAP in
+    /// `-[_UIContextMenuPresentation dismiss]`, a link arriving while the
+    /// install screen's ⋯ was open).
+    private func clearedForLink(then: @escaping @MainActor () -> Void) -> Bool {
+        guard let presented = shell.presentedViewController else { return true }
+        if presented.isBeingDismissed {
+            if let coordinator = presented.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { _ in then() }
+            } else {
+                DispatchQueue.main.async { then() }
+            }
+            return false
+        }
+        shell.dismiss(animated: true) { then() }
+        return false
     }
 
     /// The title of happy-app's UIKit headers (react-native-screens 4.22.0
@@ -294,21 +530,14 @@ public final class AppCoordinator {
     /// 16pt title view instead.
     static var nativeTitleAttributes: [NSAttributedString.Key: Any] {
         [
-            .font: Fonts.font(.semiBold, size: TextStyles.nativeHeaderTitle.size),
+            .font: LegacyFonts.font(.semiBold, size: TextStyles.nativeHeaderTitle.size),
             .foregroundColor: UIColor(Palette.headerTint),
         ]
     }
 
+    /// Clear, over each screen's own background (`HeaderBar`).
     static func applyAppearance(to bar: UINavigationBar) {
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = UIColor(Palette.groupedBackground)
-        appearance.shadowColor = .clear
-        appearance.titleTextAttributes = Self.nativeTitleAttributes
-        bar.standardAppearance = appearance
-        bar.scrollEdgeAppearance = appearance
-        bar.compactAppearance = appearance
-        bar.tintColor = UIColor(Palette.headerTint)
+        HeaderBar.apply(to: bar)
     }
 }
 #endif

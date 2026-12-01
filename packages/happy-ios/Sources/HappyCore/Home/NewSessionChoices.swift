@@ -41,6 +41,7 @@ public struct NewSessionChoices: Equatable, Sendable {
     public struct Inputs: Sendable {
         public var draft: NewSessionDraft
         public var createsBot: Bool
+        public var createsTask: Bool
         public var machines: [MachineRecord]
         /// Newest first, as the session list keeps them.
         public var sessions: [SessionRecord]
@@ -48,36 +49,45 @@ public struct NewSessionChoices: Equatable, Sendable {
         public var agentDefaultOverrides: [String: JSONValue]
         /// `git worktree list` on the selected computer, when it is asked.
         public var gitWorktrees: [Worktrees.Entry]
+        /// The machine list has been fetched whole at least once; before
+        /// that what is here may be some of the computers, or none.
+        public var machinesSynced: Bool
 
         public init(
             draft: NewSessionDraft,
             createsBot: Bool = false,
+            createsTask: Bool = false,
             machines: [MachineRecord],
             sessions: [SessionRecord],
             projectNames: [String: String] = [:],
             agentDefaultOverrides: [String: JSONValue] = [:],
-            gitWorktrees: [Worktrees.Entry] = []
+            gitWorktrees: [Worktrees.Entry] = [],
+            machinesSynced: Bool = true
         ) {
             self.draft = draft
             self.createsBot = createsBot
+            self.createsTask = createsTask && !createsBot
             self.machines = machines
             self.sessions = sessions
             self.projectNames = projectNames
             self.agentDefaultOverrides = agentDefaultOverrides
             self.gitWorktrees = gitWorktrees
+            self.machinesSynced = machinesSynced
         }
 
-        public init(draft: NewSessionDraft, createsBot: Bool, snapshot: HomeSnapshot, gitWorktrees: [Worktrees.Entry] = []) {
+        public init(draft: NewSessionDraft, createsBot: Bool, createsTask: Bool = false, snapshot: LegacyHomeSnapshot, gitWorktrees: [Worktrees.Entry] = []) {
             self.init(
                 draft: draft,
                 createsBot: createsBot,
+                createsTask: createsTask,
                 machines: snapshot.machines.machines,
                 sessions: snapshot.sessions,
                 projectNames: Dictionary(snapshot.projects.compactMap { project in
                     project.metadata?["name"]?.stringValue.map { (project.id, $0) }
                 }, uniquingKeysWith: { first, _ in first }),
                 agentDefaultOverrides: AccountSettings(snapshot.settings).agentDefaultOverrides,
-                gitWorktrees: gitWorktrees
+                gitWorktrees: gitWorktrees,
+                machinesSynced: snapshot.machines.synced
             )
         }
     }
@@ -90,6 +100,20 @@ public struct NewSessionChoices: Equatable, Sendable {
     /// first (online-first) option when the stored one is gone. Nil while
     /// the catalog is empty, which can be a sync still arriving.
     public var resolvedMachineId: String?
+    /// The draft names a computer offered here, under either daemon's id.
+    public var offersDraftMachine: Bool
+    /// What the first send makes, as the draft says.
+    public var kind: HomeDockKind
+    /// Every computer, in `machineOptions`' order, with what its Happy
+    /// Agent makes and whether it answers.
+    public var machines: [MachineTarget]
+    /// The chosen computer's, when it is listed.
+    public var currentTarget: MachineTarget?
+    /// The chosen computer, or the daemon the start needs on it, doesn't
+    /// answer; nil when it does, or when nothing is chosen.
+    public var offline: Offline?
+    /// `Inputs.machinesSynced`.
+    public var machinesSynced: Bool
     public var homeDir: String?
 
     public var projectOptions: [Option]
@@ -157,6 +181,13 @@ public struct NewSessionChoices: Equatable, Sendable {
         machineOptions = sortedChoices.map { Option(key: $0.id, name: $0.name) }
         currentMachine = Self.resolve(machineOptions, [selectedChoice?.id])
         resolvedMachineId = Self.resolveMachineSelection(selectedChoice?.id ?? draft.selectedMachineId, available: machineOptions.map(\.key))
+        offersDraftMachine = selectedChoice != nil
+        let kind = HomeDockKind.current(createsBot: inputs.createsBot, createsTask: inputs.createsTask)
+        self.kind = kind
+        machinesSynced = inputs.machinesSynced
+        let targets = sortedChoices.map(MachineTarget.init)
+        self.machines = targets
+        currentTarget = selectedChoice.flatMap { choice in targets.first { $0.id == choice.id } }
         let homeDir = selectedChoice?.happyMachine?.metadata?["homeDir"]?.stringValue
             ?? selectedChoice?.rigMachine?.metadata?["homeDir"]?.stringValue
         self.homeDir = homeDir
@@ -238,9 +269,21 @@ public struct NewSessionChoices: Equatable, Sendable {
         let available = (selectedChoice?.availableAgents ?? []).compactMap(NewSessionDraft.Agent.init(rawValue:))
         agentOptions = available.map { Option(key: $0.rawValue, name: $0.name) }
         hasAvailableHarness = !agentOptions.isEmpty
-        resolvedAgent = selectedChoice.flatMap {
+        // A bot or a task is Happy Agent's: on a computer that runs it, the
+        // harness settles there.
+        let kindNeedsRig = kind != .session && available.contains(.rig)
+        resolvedAgent = kindNeedsRig ? .rig : selectedChoice.flatMap {
             NewSessionDraft.Agent(rawValue: $0.resolveNewSessionAgent(stored: agent.rawValue, picked: draft.pickedAgentType?.rawValue))
         } ?? agent
+        // The daemon the start will ask: Happy Agent for a bot or a task,
+        // else the harness's.
+        let startAgent = kind != .session ? NewSessionDraft.Agent.rig : resolvedAgent
+        offline = selectedChoice.flatMap { choice in
+            guard choice.online else { return .computer(lastSeenAt: choice.activeAt) }
+            let needed = startAgent
+            guard let daemon = choice.machine(forAgent: needed.rawValue), !daemon.active else { return nil }
+            return needed == .rig ? .happyAgent : .happyCLI
+        }
         currentAgent = agentOptions.first { $0.key == agent.rawValue }
             ?? agentOptions.first
             ?? Option(key: agent.rawValue, name: agent.name)
@@ -267,7 +310,7 @@ public struct NewSessionChoices: Equatable, Sendable {
         permissionLabel = currentPermission.flatMap { PermissionModeLabels.shortLabel(ModeOption(key: $0.key, name: $0.name)) }
         modelChipLabel = ModelModeOptions.truncateModelLabel(currentModel?.name ?? currentAgent.name)
         promptPlaceholder = inputs.createsBot
-            ? "Name your bot"
+            ? Self.botNamePlaceholder
             : Self.promptPlaceholder(agentKey: currentAgent.key, agentName: currentAgent.name)
     }
 
@@ -352,6 +395,35 @@ public struct NewSessionChoices: Equatable, Sendable {
         return AgentDefaults.resolve(agentDefaultOverrides, AgentDefaults.Agent(flavor: agent.rawValue), cliVersion: cliVersion)
     }
 
+    // MARK: Computers for a kind
+
+    /// Some computer's Happy Agent on the account makes bots: Bot is
+    /// offered, and picking it goes there.
+    public var offersBots: Bool { machines.contains(where: \.makesBots) }
+    /// The same for tasks.
+    public var offersTasks: Bool { machines.contains(where: \.makesTasks) }
+
+    /// What the computer picker lists for `kind`: every computer for a
+    /// session; for a bot or a task only those whose Happy Agent makes it.
+    /// Those that answer for it come first.
+    public func machines(for kind: HomeDockKind) -> [MachineTarget] {
+        MachineTarget.eligible(machines, for: kind)
+    }
+
+    /// Where `kind` goes when it is picked (`MachineTarget.preferred`).
+    public func preferredMachine(for kind: HomeDockKind) -> MachineTarget? {
+        MachineTarget.preferred(machines, for: kind, current: currentTarget?.id)
+    }
+
+    /// The computers are still arriving (a big account's first sync, a
+    /// relaunch before the list is fetched) and none here yet can take the
+    /// first send: a session's computer, or one whose Happy Agent makes the
+    /// bot or task. Where it goes is settled once they are in.
+    public var awaitsComputers: Bool {
+        guard !machinesSynced else { return false }
+        return kind == .session ? currentMachine == nil : currentTarget?.makes(kind) != true
+    }
+
     /// `getSupportsWorktree`.
     static func supportsWorktree(_ agent: NewSessionDraft.Agent) -> Bool {
         ModelModeOptions.supportsWorktree(flavor: agent.rawValue)
@@ -372,6 +444,9 @@ public struct NewSessionChoices: Equatable, Sendable {
         if let selected, available.contains(selected) { return selected }
         return available.first
     }
+
+    /// What a bot's name field asks before anything is typed.
+    public static let botNamePlaceholder = "Name your bot"
 
     /// `resolveHomeDockPromptPlaceholder`.
     public static func promptPlaceholder(agentKey: String, agentName: String) -> String {
@@ -455,7 +530,7 @@ extension NewSessionLaunch {
     public static func resolve(
         draft: NewSessionDraft,
         pickedAgent: NewSessionDraft.Agent?,
-        bot: (name: String, faceSeed: String)? = nil,
+        botName: String? = nil,
         createsTask: Bool = false,
         machines: [MachineRecord],
         sessions: [SessionRecord],
@@ -468,13 +543,13 @@ extension NewSessionLaunch {
         guard let choice = MachineChoice.find(in: choices, machineId: draft.selectedMachineId) else {
             return .failure(draft.selectedMachineId == nil ? .selectMachine : .machineNotRegistered)
         }
-        let botName = bot?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let botName = botName?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let botName, let problem = BotName.problem(botName) {
             return .failure(.botName(problem))
         }
         // A bot or a task is always Happy Agent's: only it makes them.
-        let createsTask = createsTask && bot == nil
-        let agent: NewSessionDraft.Agent = bot != nil || createsTask
+        let createsTask = createsTask && botName == nil
+        let agent: NewSessionDraft.Agent = botName != nil || createsTask
             ? .rig
             : NewSessionDraft.Agent(rawValue: choice.resolveNewSessionAgent(stored: draft.agentType.rawValue, picked: pickedAgent?.rawValue)) ?? draft.agentType
         let agentChanged = agent != draft.agentType
@@ -486,7 +561,7 @@ extension NewSessionLaunch {
         }
         let rig = agent == .rig ? RigSessionCreation(metadata: machine.metadata) : nil
         if agent == .rig && rig == nil { return .failure(.cannotStartHappyAgent) }
-        if bot != nil && rig?.supportsBots != true { return .failure(.cannotCreateBots) }
+        if botName != nil && rig?.supportsBots != true { return .failure(.cannotCreateBots) }
         if createsTask && rig?.supportsTasks != true { return .failure(.cannotCreateTasks) }
 
         let cliVersion = machine.metadata?["happyCliVersion"]?.stringValue
@@ -555,8 +630,10 @@ extension NewSessionLaunch {
             permissionMode: permission.key,
             modelMode: model.key,
             effortLevel: effort?.key,
-            prompt: bot != nil ? "" : prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-            attachments: bot != nil ? [] : attachments,
+            // An empty chat's first send is a bot's first message, as it is
+            // a task's; home's dock made bots from the name alone ("").
+            prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+            attachments: attachments,
             signature: SpawnRequests.Signature(
                 machineId: machine.id,
                 agent: agent.rawValue,
@@ -567,9 +644,9 @@ extension NewSessionLaunch {
                 modelKey: model.key,
                 permissionMode: permission.key,
                 effort: effort?.key,
-                bot: botName.map { (name: $0, faceSeed: bot?.faceSeed ?? "") }
+                botName: botName
             ),
-            bot: botName.map { Bot(name: $0, faceSeed: bot?.faceSeed ?? "") }
+            bot: botName.map { Bot(name: $0) }
         ))
     }
 }

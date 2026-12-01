@@ -1,9 +1,18 @@
 package com.slopus.happy.ui
 
+import androidx.annotation.StringRes
+import com.slopus.happy.analytics.AnalyticsReasons
+import com.slopus.happy.connection.PairingStart
+import com.slopus.happy.analytics.SignInError
+import com.slopus.happy.analytics.SignInMethod
+import com.slopus.happy.ui.todos.todoRoutes
+
+import com.slopus.happy.ui.connection.openAgentSettingsRow
+import com.slopus.happy.ui.connection.openCloudServers
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import com.slopus.happy.ui.voice.LocalVoiceController
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -12,23 +21,65 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.slopus.happy.AppGraph
 import com.slopus.happy.R
-import com.slopus.happy.auth.AuthState
+import com.slopus.happy.OpenAccount
+import com.slopus.happy.ui.components.LocalOverlays
+import com.slopus.happy.ui.components.Overlays
+import com.slopus.happy.ui.components.ProvideRowReveal
+import com.slopus.happy.ui.home.LegacyHome
+import com.slopus.happy.ui.settings.AccountSettings
+import androidx.compose.runtime.saveable.listSaver
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph
+import androidx.navigation.toRoute
 import com.slopus.happy.push.PushRegistrationEffect
-import com.slopus.happy.payments.PaywallHost
+import com.slopus.happy.ui.call.OfferHost
+import com.slopus.happy.ui.artifacts.AgentArtifactsRoute
+import com.slopus.happy.ui.feed.AgentFeedRoute
+import com.slopus.happy.ui.artifacts.openBrowser
+import com.slopus.happy.ui.artifacts.computerName
+import com.slopus.happy.ui.artifacts.openArtifact
+import com.slopus.happy.ui.browser.LinkOpener
+import com.slopus.happy.ui.browser.ProvideLinks
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import com.slopus.happy.ui.chat.SessionRoute
 import com.slopus.happy.ui.chat.chatRoutes
 import com.slopus.happy.ui.components.Alert
 import com.slopus.happy.ui.components.AlertButton
 import com.slopus.happy.ui.components.HappyAlert
 import com.slopus.happy.ui.connect.DeepLinkEffect
+import com.slopus.happy.ui.connection.AgentHome
+import com.slopus.happy.ui.surfaces.openSurface
+import com.slopus.happy.ui.connect.LocalAddFlow
+import com.slopus.happy.ui.connect.LocalAgentPairing
+import com.slopus.happy.ui.connection.LocalServerSignIn
+import com.slopus.happy.ui.connection.LocalHappyLinks
+import com.slopus.happy.ui.connection.rememberHappyLinks
+import com.slopus.happy.ui.connection.signInToServer
+import com.slopus.happy.ui.connection.signInToServerAgain
+import com.slopus.happy.ui.connection.SessionEndedEffect
+import com.slopus.happy.connection.ServerInvite
+import com.slopus.happy.ui.connection.LocalCloudConnect
+import com.slopus.happy.ui.connection.LocalCloudSignOut
+import com.slopus.happy.ui.connection.rememberCloudConnect
+import com.slopus.happy.ui.connection.rememberCloudSignOut
+import com.slopus.happy.ui.connect.rememberAddFlow
+import com.slopus.happy.ui.start.rememberCustomServerLabel
 import com.slopus.happy.ui.tablet.TabletShell
+import com.slopus.happy.ui.tablet.MainPanel
+import com.slopus.happy.agent.AgentFeedRow
+import com.slopus.happy.ui.tablet.MainPanelKey
+import com.slopus.happy.ui.tablet.MainPanelOpener
+import com.slopus.happy.ui.tablet.MainPanelPlaceholder
+import com.slopus.happy.ui.home.LocalHomeInSidebar
+import com.slopus.happy.ui.call.CallFrame
+import com.slopus.happy.ui.call.CallScreenEffect
 import com.slopus.happy.ui.connect.connectRoutes
 import com.slopus.happy.ui.files.filesRoutes
 import com.slopus.happy.ui.home.homeRoutes
@@ -36,10 +87,22 @@ import com.slopus.happy.ui.onboarding.RestoreManualScreen
 import com.slopus.happy.ui.onboarding.TroubleshootRoute
 import com.slopus.happy.ui.machine.MachineRoute
 import com.slopus.happy.ui.onboarding.onboardingRoutes
+import com.slopus.happy.ui.connection.connectAgent
+import com.slopus.happy.ui.connection.agentConnectionRoutes
+import com.slopus.happy.ui.connection.agentHomeRoutes
+import com.slopus.happy.ui.conversation.composeConversation
+import com.slopus.happy.ui.conversation.conversationRoutes
+import com.slopus.happy.ui.conversation.openConversation
 import com.slopus.happy.ui.session.SessionInfoRoute
-import com.slopus.happy.ui.onboarding.WelcomeScreen
+import com.slopus.happy.ui.start.InstallDesktop
+import com.slopus.happy.ui.start.InstallDesktopRoute
+import com.slopus.happy.ui.start.Start
+import com.slopus.happy.ui.start.UnlockAccount
+import com.slopus.happy.ui.start.UnlockAccountRoute
+import com.slopus.happy.ui.start.UnlockFailed
 import com.slopus.happy.ui.server.ServerScreen
 import com.slopus.happy.ui.settings.LocalizedContent
+import com.slopus.happy.ui.components.avatar.LocalAnimatedAvatars
 import com.slopus.happy.ui.home.ProvideAvatarSettings
 import com.slopus.happy.ui.settings.settingsRoutes
 import com.slopus.happy.ui.theme.HappyTheme
@@ -47,100 +110,248 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
-@Serializable data object WelcomeRoute
+@Serializable data object StartRoute
 @Serializable data object ServerRoute
 @Serializable data object RestoreRoute
 @Serializable data object RestoreManualRoute
 @Serializable data object HomeRoute
-@Serializable data object SettingsRoute
+/** Settings, of whichever account is open; [reveal]: the row home's search found there ([ProvideRowReveal]). */
+@Serializable data class SettingsRoute(val reveal: String? = null)
 
 /**
  * The whole UI. Signed out and signed in are separate back stacks: when the
  * account changes the stack is replaced, as happy-app's `router.dismissTo('/')`
- * after login and its reload after logout do.
+ * after login and its reload after logout do. A switch made in Settings
+ * ([AccountSwitcher]) keeps the stack, Settings over home, and both show the
+ * new account: home and Settings follow [AppGraph.openAccount].
  */
 @Composable
-fun HappyApp(graph: AppGraph, onDarkThemeChange: (Boolean) -> Unit = {}) {
+fun HappyApp(graph: AppGraph, onNavigationReady: (NavHostController) -> Unit = {}, onDarkThemeChange: (Boolean) -> Unit = {}) {
     val theme by graph.localSettings.themePreference.collectAsStateWithLifecycle()
-    val auth by graph.auth.state.collectAsStateWithLifecycle()
     val language by graph.language.language.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
+    val animatedAvatars by graph.liveAvatars.enabled.collectAsStateWithLifecycle()
 
     // Avatar.tsx reads the avatar settings everywhere: the chat header and Settings as well as Home.
-    LocalizedContent(language.locale) { HappyTheme(preference = theme) { ProvideAvatarSettings(settings) { CompositionLocalProvider(LocalVoiceController provides graph.voice) {
+    LocalizedContent(language.locale) { HappyTheme(preference = theme) { ProvideAvatarSettings(settings) { CompositionLocalProvider(LocalAnimatedAvatars provides animatedAvatars) {
         val dark = HappyTheme.colors.dark
-        LaunchedEffect(dark) { onDarkThemeChange(dark) }
+        // In the frame that composes it, before that frame is drawn: the window's colour is the theme's from the first frame.
+        SideEffect { onDarkThemeChange(dark) }
 
-        val signedIn = auth as? AuthState.SignedIn
-        PaywallHost(graph.purchases)
-        key(signedIn != null) {
+        val open by graph.openAccount.collectAsStateWithLifecycle()
+        val agent = (open as? OpenAccount.Agent)?.id
+        val signedIn = open is OpenAccount.Happy
+        val dissolve = remember { Dissolve() }
+        val scope = rememberCoroutineScope()
+        val switcher = remember(graph) { AccountSwitcher(graph, scope, dissolve) }
+        // Every menu, sheet and dialog up, so a link from outside can put them away first.
+        val overlays = remember { Overlays() }
+        val shown = remember { arrayOfNulls<NavHostController>(1) }
+        val stack = rememberStackGeneration(open) { switcher.keepsSettings && open != OpenAccount.None && shown[0]?.isSettingsOverHome() == true }
+        // The app's offer sheets: voice's, Support us.
+        OfferHost(graph.offers)
+        // The voice call's bar, when one shows, pushes everything down (ui/call/CallFrame).
+        CallFrame(graph.calls) {
+        DissolveBox(dissolve) { CompositionLocalProvider(LocalAccountSwitcher provides switcher, LocalOverlays provides overlays) {
+        // Each account has its own back stack, replaced when another opens (but not from Settings).
+        key(stack) {
             val nav = rememberNavController()
+            shown[0] = nav
+            SideEffect { onNavigationReady(nav) }
             val openSession = { id: String -> nav.navigate(SessionRoute(id)) }
             val troubleshoot = { nav.navigate(TroubleshootRoute) }
-            // The tablet shell (sidebar beside the stack) or, on a phone, just the stack.
-            TabletShell(graph, nav, signedIn = signedIn != null, onOpenSession = openSession, onTroubleshoot = troubleshoot) {
-                NavHost(navController = nav, startDestination = if (signedIn != null) HomeRoute else WelcomeRoute) {
-                    composable<WelcomeRoute> { Welcome(graph, nav) }
-                    composable<ServerRoute> { Server(graph, nav) }
-                    composable<RestoreManualRoute> { RestoreManual(graph, nav) }
-                    homeRoutes(
-                        graph,
-                        nav,
-                        onOpenSession = openSession,
-                        onTroubleshoot = troubleshoot,
-                    )
-                    settingsRoutes(graph, nav)
-                    onboardingRoutes(graph, nav, onOpenMachine = { id -> nav.navigate(MachineRoute(id)) })
-                    connectRoutes(graph, nav)
-                    chatRoutes(graph, nav, onInfo = { id -> nav.navigate(SessionInfoRoute(id)) })
-                    filesRoutes(graph, nav)
+            val connectAgent = remember(nav) { { code: String, start: PairingStart -> nav.connectAgent(graph, code, start) } }
+            val signInToServer = remember(nav) { { invite: ServerInvite -> nav.signInToServer(graph, invite) } }
+            // Happy URLs (edge SSO §7): external ones only on their own installation's connection.
+            val happyLinks = rememberHappyLinks(graph, nav, agent)
+            // Every scanner, signed in or out, sends happy://direct? codes here.
+            CompositionLocalProvider(LocalAgentPairing provides connectAgent, LocalServerSignIn provides signInToServer, LocalHappyLinks provides happyLinks) {
+              // Happy Cloud: Connect's choice (the first screen's Start, the account menu's Connect), or its sign-out.
+              val cloud = rememberCloudConnect(graph, nav)
+              val cloudSignOut = rememberCloudSignOut(graph)
+              // Add (the first screen's Connect, the account menu's Add): scan, then route the code.
+              val add = rememberAddFlow(
+                  graph,
+                  onRestore = { nav.navigate(RestoreRoute) },
+                  onServer = { nav.navigate(ServerRoute) },
+                  serverLabel = rememberCustomServerLabel(graph),
+              )
+              // Connect (the account menu's, Settings' Add): Happy Cloud or Local Happy while Happy Cloud is offered.
+              val connect = com.slopus.happy.ui.connection.rememberConnect(nav, add, cloud)
+              CompositionLocalProvider(LocalAddFlow provides add, LocalCloudConnect provides cloud, LocalCloudSignOut provides cloudSignOut, com.slopus.happy.ui.connection.LocalConnect provides connect) {
+                // Links: through the open agent connection in its browser, or as ever on a Happy account.
+                ProvideLinks(rememberLinks(graph, nav, agent)) {
+                // The account's home, sending what it opens through [go]: the stack's own pushes on its page, the
+                // main panel's new root from the tablet's sidebar. A switch made in Settings changes the covered home too.
+                val home: @Composable (MainPanelOpener) -> Unit = { go ->
+                    key(open.key) {
+                        when (val account = open) {
+                            is OpenAccount.Agent -> AgentHome(
+                                graph,
+                                account.id,
+                                onOpenConversation = { agentId -> go.open(MainPanelKey.conversation(agentId)) { nav.openConversation(account.id, agentId) } },
+                                onCompose = { go.open(null) { nav.composeConversation(account.id) } },
+                                onComposeWithPicture = { go.open(null) { nav.composeConversation(account.id, attach = true) } },
+                                onSettings = { go.open(MainPanelKey.SETTINGS) { nav.navigate(SettingsRoute()) } },
+                                onSettingsRow = { row -> go.open(null) { nav.openAgentSettingsRow(account.id, row) } },
+                                onOpenArtifacts = { go.open(MainPanelKey.ARTIFACTS) { nav.navigate(AgentArtifactsRoute(account.id)) } },
+                                onOpenSurface = { go.open(MainPanelKey.surface(it.id)) { nav.openSurface(graph, account.id, it.id) } },
+                                onOpenPlugins = { go.open(MainPanelKey.PLUGINS) { nav.navigate(com.slopus.happy.ui.plugins.PluginsRoute(account.id)) } },
+                                onOpenPipelines = { go.open(MainPanelKey.PIPELINES) { nav.navigate(com.slopus.happy.ui.pipelines.PipelinesRoute(account.id)) } },
+                                onOpenArtifact = { go.open(null) { nav.openArtifact(account.id, it) } },
+                                onOpenFeed = { go.open(MainPanelKey.FEED) { nav.navigate(AgentFeedRoute(account.id)) } },
+                                onOpenVaultItem = { surfaceId, itemId, folder, name ->
+                                    // The vault opens on the item and takes its place in the list, as desktop's `onVaultItemOpen` opens it.
+                                    graph.agentSessions.session(account.id)?.let { session -> if (session.surfaces.value.loaded) session.joinSurface(surfaceId) }
+                                    go.open(null) {
+                                        nav.navigate(
+                                            if (folder) com.slopus.happy.ui.vaults.VaultFolderRoute(account.id, surfaceId, itemId, name)
+                                            else com.slopus.happy.ui.vaults.VaultFileRoute(account.id, surfaceId, itemId, name = com.slopus.happy.vaults.VaultNames.shown(name)),
+                                        )
+                                    }
+                                },
+                                onSignIn = { server -> go.open(null) { nav.signInToServerAgain(graph, server, replacing = account.id) } },
+                                onOpenPerson = { userId -> go.open(null) { nav.navigate(com.slopus.happy.ui.connection.MemberProfileRoute(account.id, userId)) } },
+                            )
+                            is OpenAccount.Happy -> LegacyHome(graph, nav, onOpenSession = openSession, onTroubleshoot = troubleshoot, go = go)
+                            OpenAccount.None -> Unit
+                        }
+                    }
                 }
+                // The tablet shell (home in a sidebar beside the stack) or, on a phone, just the stack.
+                // An agent connection's drawer on a phone: Home, its places and Settings, each the stack's new root.
+                val drawer: (@Composable (MainPanel, () -> Unit) -> Unit)? = agent?.let { id ->
+                    { panel, close ->
+                        com.slopus.happy.ui.connection.AgentDrawerHost(graph, id, nav, panel, close, route = { row -> agentPlaceRoute(id, row) }, onSettings = { nav.navigate(SettingsRoute()) })
+                    }
+                }
+                val onboardingCover = com.slopus.happy.ui.gates.rememberCloudOnboardingCover(graph, agent)
+                TabletShell(graph, nav, hasHome = open != OpenAccount.None, sidebar = home, drawer = drawer) {
+                    // Inside the shell: on the split, what the call opens is the main panel's new root.
+                    CallScreenEffect(graph.calls, nav, open)
+                    // An account picked that can't be unlocked: its page, not a switch.
+                    LaunchedEffect(graph, nav) { graph.unlockRequests.collect { nav.navigate(UnlockAccountRoute(it)) } }
+                    com.slopus.happy.ui.gates.CloudOnboardingEffect(graph, nav, agent, onboardingCover)
+                    SessionEndedEffect(graph, nav, agent)
+                    com.slopus.happy.ui.pipelines.PipelinesOffEffect(graph, nav, agent)
+                    val start: Any = if (open == OpenAccount.None) StartRoute else HomeRoute
+                    val motion = rememberNavMotion()
+                    RetainedNavHost(nav, start, motion, modifier = Modifier.backdrop(nav)) {
+                        page<StartRoute> {
+                            // An account here that can't be read isn't signed out: never the first screen for it.
+                            val locked by graph.locked.collectAsStateWithLifecycle()
+                            val unlocking by graph.unlocking.collectAsStateWithLifecycle()
+                            // Held through a Retry that opens it, until its home replaces this: no first screen between.
+                            var last by remember { mutableStateOf(locked) }
+                            LaunchedEffect(locked) { if (locked != null) last = locked }
+                            val unlock = locked ?: last.takeIf { unlocking }
+                            if (unlock != null) UnlockFailed(graph, nav, add, unlock, unlocking) else Start(graph, nav, add)
+                        }
+                        page<UnlockAccountRoute> { entry -> UnlockAccount(graph, nav, entry.toRoute<UnlockAccountRoute>().id) }
+                        page<InstallDesktopRoute> { InstallDesktop(graph, nav, add) }
+                        page<com.slopus.happy.ui.connection.ConnectRoute> { com.slopus.happy.ui.connection.Connect(graph, nav, add) }
+                        // Home itself, or with home in the tablet's sidebar the empty main panel.
+                        page<HomeRoute> { if (LocalHomeInSidebar.current) MainPanelPlaceholder() else home(MainPanelOpener.Push) }
+                        // The open account's Settings, of either kind; a switch made here changes it in place.
+                        page<SettingsRoute> { entry ->
+                            ProvideRowReveal(entry.toRoute<SettingsRoute>().reveal) { AccountSettings(graph, nav, open) }
+                        }
+                        page<ServerRoute> { Server(graph, nav) }
+                        page<RestoreManualRoute> { RestoreManual(graph, nav) }
+                        homeRoutes(graph, nav, onOpenSession = openSession)
+                        settingsRoutes(graph, nav)
+                        onboardingRoutes(graph, nav, onOpenMachine = { id -> nav.navigate(MachineRoute(id)) })
+                        connectRoutes(graph, nav)
+                        chatRoutes(graph, nav, onInfo = { id -> nav.navigate(SessionInfoRoute(id)) })
+                        filesRoutes(graph, nav)
+                        todoRoutes(graph, nav)
+                        agentConnectionRoutes(graph, nav)
+                        agentHomeRoutes(graph, nav)
+                        conversationRoutes(graph, nav)
+                    }
+                }
+                // Over the shell, drawer and all: home never shows before its onboarding.
+                com.slopus.happy.ui.gates.CloudOnboardingCoverView(onboardingCover)
+                }
+                DeepLinkEffect(
+                    nav, signedIn = signedIn, onOpenSession = { id -> nav.navigate(SessionRoute(id)) }, openConnection = agent, onHappyLink = happyLinks::take,
+                    cloudInvites = graph.cloudAccount != null,
+                    onCloudServers = graph.cloudAccount?.let { account -> { nav.openCloudServers(account) } },
+                    // A terminal link while no Happy account is open: the one it goes to opens, as from home's account menu.
+                    openHappyAccount = { graph.accountStore.registry.value.forTerminal(graph.accountStore.unreadable.value::readable)?.id?.also(switcher::fromHome) != null },
+                )
+              }
             }
-            DeepLinkEffect(nav, signedIn = signedIn != null, onOpenSession = { id -> nav.navigate(SessionRoute(id)) })
             PushRegistrationEffect(graph)
+        }
+        } }
         }
     } } } }
 }
 
+/** Where one of an agent connection's home places opens, as home's own rows open it; a Surface opens through `openSurface`. */
+private fun agentPlaceRoute(connectionId: String, row: AgentFeedRow): Any? = when (row) {
+    is AgentFeedRow.Feed -> AgentFeedRoute(connectionId)
+    AgentFeedRow.Artifacts -> AgentArtifactsRoute(connectionId)
+    AgentFeedRow.Plugins -> com.slopus.happy.ui.plugins.PluginsRoute(connectionId)
+    AgentFeedRow.Pipelines -> com.slopus.happy.ui.pipelines.PipelinesRoute(connectionId)
+    else -> null
+}
+
+/** Settings on top of home and nothing else in the stack: a switch made there keeps both. */
+internal fun NavHostController.isSettingsOverHome(): Boolean {
+    val screens = backStackEntries.value.filter { it.destination !is NavGraph }
+    return screens.size == 2 && screens[0].destination.hasRoute<HomeRoute>() && screens[1].destination.hasRoute<SettingsRoute>()
+}
+
+/** Which back stack HappyApp shows and the account it is of; saved, so the stack is restored with it. */
+private class StackGeneration(var account: String, var generation: Int)
+
 /**
- * The signed-out start (index.tsx NotAuthenticated). A failed "Create
- * account" shows "Error / Authentication failed"; happy-app only logs it and
- * the button stops spinning, which leaves the user with no word of why.
+ * The key of HappyApp's back stack: a new one whenever [open] changes,
+ * unless [keep] says the switch keeps the stack (one made in Settings).
+ * Saved with the stack, so a recreation or process death restores it.
  */
 @Composable
-private fun Welcome(graph: AppGraph, nav: NavHostController) {
-    val scope = rememberCoroutineScope()
-    val serverUrl by graph.serverConfig.url.collectAsStateWithLifecycle()
-    val customServerLabel = remember(serverUrl) { graph.serverConfig.customHostLabel }
-    var creating by remember { mutableStateOf(false) }
-    var alert by remember { mutableStateOf<Alert?>(null) }
-    val failed = Alert(
-        stringResource(R.string.common_error),
-        stringResource(R.string.errors_authentication_failed),
-        listOf(AlertButton(stringResource(R.string.common_ok))),
-    )
+private fun rememberStackGeneration(open: OpenAccount, keep: () -> Boolean): Int {
+    val saved = rememberSaveable(saver = listSaver(save = { listOf(it.account, it.generation) }, restore = { StackGeneration(it[0] as String, it[1] as Int) })) {
+        StackGeneration(open.key, 0)
+    }
+    return remember(open) {
+        if (saved.account != open.key) {
+            if (!keep()) saved.generation++
+            saved.account = open.key
+        }
+        saved.generation
+    }
+}
 
-    WelcomeScreen(
-        customServerLabel = customServerLabel,
-        creatingAccount = creating,
-        onCreateAccount = {
-            scope.launch {
-                creating = true
-                try {
-                    graph.auth.createAccount()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    alert = failed
-                } finally {
-                    creating = false
-                }
-            }
-        },
-        onRestore = { nav.navigate(RestoreRoute) },
-        onServer = { nav.navigate(ServerRoute) },
-    )
-    alert?.let { HappyAlert(it, onDismiss = { alert = null }) }
+/**
+ * The app's links for the open account: with agent connection [agent] open,
+ * the in-app browser through it (its local host workspace; a chat narrows
+ * that to its agent's); on a Happy account, the phone's browser as before.
+ */
+@Composable
+private fun rememberLinks(graph: AppGraph, nav: NavHostController, agent: String?): LinkOpener {
+    val context = LocalContext.current
+    // A Happy URL in the connection's screens opens in the app (LocalHappyLinks, provided just above).
+    val happy = LocalHappyLinks.current
+    if (agent == null) {
+        val system = LocalUriHandler.current
+        val dark = HappyTheme.colors.dark
+        // A share link opens on its own agent connection, or says it isn't one of this phone's.
+        return remember(system, dark, happy) {
+            LinkOpener.legacy(context, system, dark) { url -> com.slopus.happy.agent.HappyShareLinks.parse(url) != null && happy?.open(url, "") == true }
+        }
+    }
+    val computer = computerName(graph, agent)
+    return remember(nav, agent, computer, happy) {
+        LinkOpener.agent(
+            context, computer,
+            app = { url -> happy?.open(url, agent) == true },
+            opens = { url -> !com.slopus.happy.agent.HappyUrls.owns(url) || happy?.opens(url, agent) == true },
+        ) { url -> nav.openBrowser(agent, url) }
+    }
 }
 
 @Composable
@@ -155,6 +366,22 @@ private fun Server(graph: AppGraph, nav: NavHostController) {
     )
 }
 
+/**
+ * What a failed secret-key restore says, by the step that failed
+ * ([AnalyticsReasons.relaySignIn]). Only a key that isn't one, or one the
+ * server refused, says to check the key: happy-app said so for every
+ * failure, which sent people retyping a right key while offline or while
+ * the server failed.
+ */
+@StringRes
+internal fun restoreFailureMessage(error: SignInError): Int = when (error) {
+    SignInError.InvalidToken, SignInError.Rejected -> R.string.connect_invalid_secret_key
+    SignInError.Unreachable -> R.string.errors_network_error
+    SignInError.ServerError, SignInError.RateLimited, SignInError.InvalidResponse -> R.string.errors_server_error
+    SignInError.StorageFailed -> R.string.errors_token_storage_failed
+    else -> R.string.errors_unknown_error
+}
+
 @Composable
 private fun RestoreManual(graph: AppGraph, nav: NavHostController) {
     val scope = rememberCoroutineScope()
@@ -164,7 +391,7 @@ private fun RestoreManual(graph: AppGraph, nav: NavHostController) {
     val error = stringResource(R.string.common_error)
     val ok = stringResource(R.string.common_ok)
     val enterKey = stringResource(R.string.connect_enter_secret_key)
-    val invalidKey = stringResource(R.string.connect_invalid_secret_key)
+    val messages = SignInError.entries.associateWith { stringResource(restoreFailureMessage(it)) }
 
     RestoreManualScreen(
         secretKey = secretKey,
@@ -177,12 +404,11 @@ private fun RestoreManual(graph: AppGraph, nav: NavHostController) {
                 scope.launch {
                     restoring = true
                     try {
-                        graph.auth.restore(secretKey)
+                        AnalyticsReasons.signingIn(SignInMethod.RelayRestore) { graph.auth.restore(secretKey) }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        // Like happy-app: a bad key and a failed exchange read the same.
-                        alert = Alert(error, invalidKey, listOf(AlertButton(ok)))
+                    } catch (e: Exception) {
+                        alert = Alert(error, messages.getValue(AnalyticsReasons.relaySignIn(e)), listOf(AlertButton(ok)))
                     } finally {
                         restoring = false
                     }

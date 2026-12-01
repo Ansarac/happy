@@ -2,8 +2,8 @@ package com.slopus.happy.attachments
 
 import com.slopus.happy.AppGraph
 import com.slopus.happy.auth.AuthState
+import com.slopus.happy.media.MediaLibrary
 import okhttp3.OkHttpClient
-import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -17,7 +17,7 @@ class AttachmentServices private constructor(private val graph: AppGraph) {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
-    val api = AttachmentApi(client, serverUrl = { graph.serverConfig.url.value })
+    val api = AttachmentApi(client, serverUrl = { graph.serverUrl })
 
     private var account: Pair<AuthState.SignedIn, AttachmentTransfers>? = null
 
@@ -27,16 +27,19 @@ class AttachmentServices private constructor(private val graph: AppGraph) {
             val signedIn = graph.auth.state.value as? AuthState.SignedIn ?: return null.also { account = null }
             account?.let { (state, transfers) -> if (state == signedIn) return transfers }
             val blobKeys = SessionBlobKeys(graph.store, signedIn.encryption)
-            val transfers = AttachmentTransfers(api, blobKeys::blobKey, token = { signedIn.credentials.token })
+            val library = graph.legacyMediaDirectory(signedIn.publicId)?.let(::MediaLibrary)
+            val transfers = AttachmentTransfers(
+                api,
+                blobKeys::blobKey,
+                token = { signedIn.credentials.token },
+                library = library,
+                rules = { graph.mediaAutoDownload.rules.value },
+            )
             account = signedIn to transfers
             return transfers
         }
 
     companion object {
-        private val instances = WeakHashMap<AppGraph, AttachmentServices>()
-
-        fun of(graph: AppGraph): AttachmentServices = synchronized(instances) {
-            instances.getOrPut(graph) { AttachmentServices(graph) }
-        }
+        fun of(graph: AppGraph): AttachmentServices = graph.service(AttachmentServices::class) { AttachmentServices(graph) }
     }
 }

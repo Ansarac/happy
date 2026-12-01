@@ -1,5 +1,10 @@
 package com.slopus.happy.ui.chat
 
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.TextLayoutResult
+import com.slopus.happy.ui.components.rememberHoistedTextFieldState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,11 +24,11 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
+import com.slopus.happy.ui.components.PageProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEvent
@@ -43,8 +51,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.model.SessionState
@@ -53,6 +59,7 @@ import com.slopus.happy.ui.components.Icon
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.components.Octicon
 import com.slopus.happy.ui.components.StatusDot
+import com.slopus.happy.ui.conversation.SendFlight
 import com.slopus.happy.ui.layout.LocalWindowLayout
 import com.slopus.happy.ui.layout.contentMaxWidth
 import com.slopus.happy.ui.theme.HappyTheme
@@ -110,7 +117,7 @@ object SessionStatusColors {
 }
 
 /** What the composer's round button does (agentInputPrimaryAction.ts). */
-enum class PrimaryAction { Stop, Blocked, Send, Voice, Idle }
+enum class PrimaryAction { Stop, Blocked, Send, Idle }
 
 /**
  * `resolveAgentInputPrimaryAction`: Stop wins on an empty
@@ -123,12 +130,10 @@ fun resolvePrimaryAction(
     canAbort: Boolean,
     blocked: Boolean,
     disabled: Boolean = false,
-    canVoice: Boolean = false,
 ): PrimaryAction = when {
     showAbort && canAbort && !hasContent -> PrimaryAction.Stop
     blocked && hasContent -> PrimaryAction.Blocked
     !disabled && hasContent -> PrimaryAction.Send
-    !disabled && canVoice -> PrimaryAction.Voice
     else -> PrimaryAction.Idle
 }
 
@@ -147,7 +152,7 @@ fun resolvePrimaryAction(
  * button.primary.background (dark #F5F5F5) with Octicons stop 16 white
  * (dark black); locked surfaceHigh with a 1 divider border and
  * lock-closed 14 textSecondary. A spinner replaces the glyph while
- * stopping. Voice uses surfaceHighest and the bundled 24 voice glyph tinted text.
+ * stopping.
  * A locked button still takes taps (to refuse them); an idle one
  * doesn't. [panelShake] shakes the card and [primaryShake] the button
  * (Shaker.tsx). With [showDetails] false (reading older messages under
@@ -182,26 +187,59 @@ fun ChatComposer(
     showDetails: Boolean = true,
     /** Where the card lands, for what floats just above it (the scroll-to-bottom button). */
     onPanelPositioned: ((LayoutCoordinates) -> Unit)? = null,
+    /** The input takes focus, and with it the keyboard, as it first shows. */
+    autoFocus: Boolean = false,
+    /** Where a sent message's words fly from ([SendFlight]), when Send sends them alone. */
+    flight: SendFlight? = null,
+    /** What the empty input asks for; null for "Type a message…". */
+    placeholder: String? = null,
+    /** Raised to take focus and the keyboard into the input (picks put here from the attach sheet). */
+    focusAsks: Int = 0,
 ) {
-    val colors = HappyTheme.colors
-    var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    val placement = cursor?.placement
-    val value = when {
-        placement != null && placement.text == text -> TextFieldValue(text, placement.selection)
-        field.text == text -> field
-        else -> TextFieldValue(text, TextRange(text.length))
+    val focus = remember { FocusRequester() }
+    if (autoFocus) LaunchedEffect(focus) { runCatching { focus.requestFocus() } }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(focusAsks) {
+        if (focusAsks == 0) return@LaunchedEffect
+        runCatching { focus.requestFocus() }
+        keyboard?.show()
     }
-    SideEffect { cursor?.selection = value.selection }
-    val hairline = with(LocalDensity.current) { 1f.toDp() }
+    val colors = HappyTheme.colors
+    // A suggestion put in places the cursor after it ([ComposerCursor.placement]); typing lets that go.
+    val (field, typed) = rememberHoistedTextFieldState(
+        text,
+        onTextChange = { next ->
+            cursor?.placement = null
+            onTextChange(next)
+        },
+        placed = { words -> cursor?.placement?.takeIf { it.text == words }?.selection },
+    )
+    LaunchedEffect(field, cursor) { snapshotFlow { field.selection }.collect { cursor?.selection = it } }
+    val density = LocalDensity.current
+    val hairline = with(density) { 1f.toDp() }
     val shell = RoundedCornerShape(ComposerSpec.shellRadius)
+    // The field's words as last laid out, and where they are: what a sent message flies from.
+    val fieldLayout = remember { arrayOfNulls<() -> TextLayoutResult?>(1) }
+    val fieldAt = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val press = if (flight == null || primary != PrimaryAction.Send) onPrimary else {
+        {
+            // Taken before the send clears the field; launched once its row is on the way.
+            val sent = field.text.toString()
+            val layout = fieldLayout[0]?.invoke()
+            val at = fieldAt[0]?.takeIf { it.isAttached }
+            onPrimary()
+            if (layout != null && at != null && layout.size.height <= at.size.height + 1) {
+                flight.launch(sent, layout, at.positionInRoot(), density, colors.input.text)
+            }
+        }
+    }
     val layout = LocalWindowLayout.current
     Column(
         modifier = modifier
             .testTag(ComposerTags.COMPOSER)
-            .fillMaxWidth()
-            .padding(horizontal = ComposerSpec.containerPaddingHorizontal, vertical = ComposerSpec.containerPaddingVertical)
-            // `innerContainer`: held to layout.maxWidth, centred.
-            .contentMaxWidth(layout),
+            // `innerContainer`: on the content column, then its own inset, so the panel lines up with the messages.
+            .contentMaxWidth(layout)
+            .padding(horizontal = ComposerSpec.containerPaddingHorizontal, vertical = ComposerSpec.containerPaddingVertical),
     ) {
         Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Bottom, unbounded = true)) { overlay() }
         if (status != null) AnimatedFade(showDetails) {
@@ -241,31 +279,29 @@ fun ChatComposer(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 BasicTextField(
-                    value = value,
-                    onValueChange = { next ->
-                        field = next
-                        cursor?.placement = null
-                        cursor?.selection = next.selection
-                        if (next.text != text) onTextChange(next.text)
-                    },
+                    state = field,
+                    inputTransformation = typed,
                     textStyle = ComposerSpec.input.copy(color = colors.input.text),
                     cursorBrush = SolidColor(colors.input.text),
+                    onTextLayout = { result -> fieldLayout[0] = result },
                     modifier = Modifier
+                        .onPlaced { fieldAt[0] = it }
+                        .focusRequester(focus)
                         .onPreviewKeyEvent { cursor?.onKey?.invoke(it) == true || onKey(it) }
                         .testTag(ComposerTags.INPUT)
                         .fillMaxWidth()
                         .heightIn(max = ComposerSpec.inputMaxHeight),
-                    decorationBox = { field ->
+                    decorator = { inner ->
                         Box {
-                            if (text.isEmpty()) {
+                            if (field.text.isEmpty()) {
                                 Text(
-                                    stringResource(R.string.session_input_placeholder),
+                                    placeholder ?: stringResource(R.string.session_input_placeholder),
                                     style = ComposerSpec.input,
                                     color = colors.input.placeholder,
                                     maxLines = 1,
                                 )
                             }
-                            field()
+                            inner()
                         }
                     },
                 )
@@ -280,7 +316,7 @@ fun ChatComposer(
                 }
                 // With the row gap on each side: 2 + 8 between the middle and the button, as in RN.
                 Spacer(Modifier.width(ComposerSpec.primaryMarginLeft - ComposerSpec.actionRowGap))
-                PrimaryButton(primary, aborting, onPrimary, primaryShake)
+                PrimaryButton(primary, aborting, press, primaryShake)
             }
         }
         AnimatedFade(showDetails) { bottom() }
@@ -291,19 +327,23 @@ fun ChatComposer(
 private fun PrimaryButton(action: PrimaryAction, aborting: Boolean, onClick: () -> Unit, shake: ShakeState?) {
     val colors = HappyTheme.colors
     val dark = colors.dark
-    val background = when (action) {
-        PrimaryAction.Stop -> if (dark) Color(0xFFF5F5F5) else colors.button.primaryBackground
-        PrimaryAction.Blocked -> colors.surfaceHigh
-        PrimaryAction.Send, PrimaryAction.Voice -> colors.surfaceHighest
-        PrimaryAction.Idle -> if (dark) Color(0xFF3A3A3C) else Color(0xFFD1D1D6)
-    }
+    // The fill changes with the glyph, over its 0.2 s ([PrimaryGlyphMotion]).
+    val background by androidx.compose.animation.animateColorAsState(
+        when (action) {
+            PrimaryAction.Stop -> if (dark) Color(0xFFF5F5F5) else colors.button.primaryBackground
+            PrimaryAction.Blocked -> colors.surfaceHigh
+            PrimaryAction.Send -> colors.surfaceHighest
+            PrimaryAction.Idle -> if (dark) Color(0xFF3A3A3C) else Color(0xFFD1D1D6)
+        },
+        androidx.compose.animation.core.tween(PrimaryGlyphMotion.DURATION_MS),
+        label = "primaryFill",
+    )
     // A locked send still takes the tap, to refuse it.
     val enabled = action != PrimaryAction.Idle
     // Literal in happy-app (AgentInput.tsx accessibilityLabel).
     val label = when (action) {
-        PrimaryAction.Stop -> "Stop"
-        PrimaryAction.Voice -> "Voice"
-        else -> "Send"
+        PrimaryAction.Stop -> stringResource(R.string.chat_stop)
+        else -> stringResource(R.string.chat_send)
     }
     Box(
         modifier = Modifier
@@ -317,25 +357,21 @@ private fun PrimaryButton(action: PrimaryAction, aborting: Boolean, onClick: () 
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            aborting -> CircularProgressIndicator(
-                Modifier.size(20.dp),
-                color = if (action == PrimaryAction.Stop && dark) Color.Black else colors.text,
-                strokeWidth = 2.dp,
-            )
-            action == PrimaryAction.Stop -> Icon(Octicon.Stop, ComposerSpec.primaryIcon, if (dark) Color.Black else Color.White)
-            action == PrimaryAction.Blocked -> Icon(Ionicon.LockClosed, ComposerSpec.lockIcon, colors.textSecondary)
-            action == PrimaryAction.Voice -> androidx.compose.foundation.Image(
-                painter = androidx.compose.ui.res.painterResource(com.slopus.happy.R.drawable.icon_voice_white),
-                contentDescription = null,
-                colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(colors.text),
-                modifier = Modifier.size(24.dp),
-            )
-            else -> Icon(
-                Octicon.ArrowUp,
-                ComposerSpec.primaryIcon,
-                if (action == PrimaryAction.Send) colors.text else colors.textSecondary,
-            )
+        PrimaryGlyph(if (aborting) null else action) { shown ->
+            when {
+                shown == null -> CircularProgressIndicator(
+                    Modifier.size(20.dp),
+                    color = if (action == PrimaryAction.Stop && dark) Color.Black else colors.text,
+                    strokeWidth = 2.dp,
+                )
+                shown == PrimaryAction.Stop -> Icon(Octicon.Stop, ComposerSpec.primaryIcon, if (dark) Color.Black else Color.White)
+                shown == PrimaryAction.Blocked -> Icon(Ionicon.LockClosed, ComposerSpec.lockIcon, colors.textSecondary)
+                else -> Icon(
+                    Octicon.ArrowUp,
+                    ComposerSpec.primaryIcon,
+                    if (shown == PrimaryAction.Send) colors.text else colors.textSecondary,
+                )
+            }
         }
     }
 }

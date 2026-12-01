@@ -22,7 +22,7 @@ final class ChatMermaidViewTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        Fonts.registerBundledFonts()
+        LegacyFonts.registerBundledFonts()
     }
 
     /// A shown window, light, with `view` in it.
@@ -212,9 +212,11 @@ final class ChatMermaidViewTests: XCTestCase {
         defer { window.isHidden = true }
         row.apply(first)
         let view = try XCTUnwrap(row.subviews.compactMap { $0 as? ChatMermaidView }.first)
-        try await until { !actions.isEmpty }
-        // The page reports again once its drawing has settled.
-        try await Task.sleep(for: .milliseconds(600))
+        // mermaid.html reports once on the animation frame and again from
+        // its settling timer. Wait for both: a quiet interval can end before
+        // WebKit delivers the timer's report on a busy simulator.
+        let settled = try await until { actions.count == 2 }
+        XCTAssertTrue(settled, "the page did not deliver both height reports")
         let reported = try XCTUnwrap(actions.max { $0.height < $1.height }, "the row heard no height")
         XCTAssertEqual(reported.row, "m1")
         XCTAssertEqual(reported.index, 0)

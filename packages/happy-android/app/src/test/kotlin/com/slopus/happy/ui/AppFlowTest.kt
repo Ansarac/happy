@@ -1,5 +1,6 @@
 package com.slopus.happy.ui
 
+import com.slopus.happy.ui.start.StartTags
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -16,6 +17,8 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.slopus.happy.AppGraph
+import com.slopus.happy.R
+import com.slopus.happy.analytics.SignInError
 import com.slopus.happy.auth.AuthState
 import com.slopus.happy.crypto.Base64Variant
 import com.slopus.happy.crypto.SecretKeyBackup
@@ -23,9 +26,11 @@ import com.slopus.happy.crypto.encodeBase64
 import com.slopus.happy.testing.FakeHappyServer
 import com.slopus.happy.testing.SoftwareKeys
 import com.slopus.happy.ui.home.HomeTags
+import com.slopus.happy.ui.home.AccountMenuTags
 import com.slopus.happy.ui.onboarding.RestoreTags
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -59,53 +64,93 @@ class AppFlowTest {
             secureStoreKeys = SoftwareKeys(),
             databaseName = null,
         )
+        // Happy Cloud off: no toggle, and Start pairs a computer.
+        graph.happyCloud.set(false)
         rule.setContent { HappyApp(graph) }
     }
 
     @After
     fun tearDown() = server.close()
 
-    // A new account has no computer, so the link page takes the home over (index.tsx); its gear logs out.
+    // A new account has no computer: home keeps its header and shows the link state; Settings' last row logs out.
     @Test
     fun createAccountThenLogout() {
-        rule.onNodeWithText("Create account").performClick()
+        // The first screen makes no empty account; make one directly, as a terminal code would.
+        runBlocking { graph.auth.createAccount() }
         rule.waitUntilAtLeastOneExists(hasTestTag(HomeTags.LINK), 5_000)
         assertTrue(graph.auth.state.value is AuthState.SignedIn)
 
         rule.onNodeWithContentDescription("Settings").performClick()
-        rule.onNodeWithText("Log out and start over").performScrollTo().performClick()
+        rule.onNodeWithTag(com.slopus.happy.ui.settings.SettingsPageTags.REMOVE).performScrollTo().performClick()
         rule.onNode(hasText("Logout") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
 
-        rule.waitUntilAtLeastOneExists(hasText("Create account"), 5_000)
+        rule.waitUntilAtLeastOneExists(hasTestTag(StartTags.CONNECT), 5_000)
         assertEquals(AuthState.SignedOut, graph.auth.state.value)
         assertNull(graph.store.profile())
     }
 
     @Test
     fun restoreWithSecretKeyThenSync() {
-        // With no computer the link page takes the home over, and the filter only shows while loading.
+        // The filter only shows while loading.
         server.addMachine("m1")
         server.addSession("s1", updatedAt = 100)
         server.setSettings(buildJsonObject { put("analyticsOptOut", true) }, version = 2)
 
-        rule.onNodeWithText("Restore existing account").performClick()
+        // Start's ways in are the next screen's ⋮.
+
+        rule.onNodeWithTag(StartTags.CONNECT).performClick()
+
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Restore Happy CLI account").performClick()
         rule.onNodeWithText("Use a secret key instead").performClick()
         rule.onNodeWithTag(RestoreTags.KEY_INPUT)
             .performTextReplacement(SecretKeyBackup.format(encodeBase64(server.secret, Base64Variant.Url)))
         rule.onNodeWithText("Restore").performClick()
 
-        rule.waitUntilAtLeastOneExists(hasTestTag(HomeTags.FILTER), 5_000)
+        rule.waitUntilAtLeastOneExists(hasTestTag(AccountMenuTags.BUTTON), 5_000)
         rule.waitUntil(5_000) { graph.store.sessionIds() == setOf("s1") && graph.store.settings() != null }
         assertEquals(server.publicKey, server.authenticatedKeys.single())
     }
 
     @Test
     fun aWrongSecretKeyShowsTheError() {
-        rule.onNodeWithText("Restore existing account").performClick()
+        // Start's ways in are the next screen's ⋮.
+        rule.onNodeWithTag(StartTags.CONNECT).performClick()
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Restore Happy CLI account").performClick()
         rule.onNodeWithText("Use a secret key instead").performClick()
         rule.onNodeWithTag(RestoreTags.KEY_INPUT).performTextReplacement("AAAAA-BBBBB")
         rule.onNodeWithText("Restore").performClick()
         rule.waitUntilAtLeastOneExists(hasText("Invalid secret key. Please check and try again."), 5_000)
         assertEquals(AuthState.SignedOut, graph.auth.state.value)
+    }
+
+    /** A right key that can't reach the server says so, not that the key is wrong. */
+    @Test
+    fun aRestoreThatCannotReachTheServerSaysSoNotThatTheKeyIsWrong() {
+        rule.onNodeWithTag(StartTags.CONNECT).performClick()
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Restore Happy CLI account").performClick()
+        rule.onNodeWithText("Use a secret key instead").performClick()
+        rule.onNodeWithTag(RestoreTags.KEY_INPUT)
+            .performTextReplacement(SecretKeyBackup.format(encodeBase64(server.secret, Base64Variant.Url)))
+        server.close()
+        rule.onNodeWithText("Restore").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Network error occurred"), 10_000)
+        rule.onNodeWithText("Invalid secret key. Please check and try again.").assertDoesNotExist()
+        assertEquals(AuthState.SignedOut, graph.auth.state.value)
+    }
+
+    /** Only a key that isn't one, or one the server refused, says to check the key. */
+    @Test
+    fun aFailedRestoreSaysWhichStepFailed() {
+        assertEquals(R.string.connect_invalid_secret_key, restoreFailureMessage(SignInError.InvalidToken))
+        assertEquals(R.string.connect_invalid_secret_key, restoreFailureMessage(SignInError.Rejected))
+        assertEquals(R.string.errors_network_error, restoreFailureMessage(SignInError.Unreachable))
+        assertEquals(R.string.errors_server_error, restoreFailureMessage(SignInError.ServerError))
+        assertEquals(R.string.errors_server_error, restoreFailureMessage(SignInError.RateLimited))
+        assertEquals(R.string.errors_server_error, restoreFailureMessage(SignInError.InvalidResponse))
+        assertEquals(R.string.errors_token_storage_failed, restoreFailureMessage(SignInError.StorageFailed))
+        assertEquals(R.string.errors_unknown_error, restoreFailureMessage(SignInError.Unknown))
     }
 }

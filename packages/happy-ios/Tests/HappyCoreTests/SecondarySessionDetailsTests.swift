@@ -62,6 +62,11 @@ final class SessionDetailsFormattingTests: XCTestCase {
         XCTAssertFalse(SessionDetails.isVersionSupported(nil))
         XCTAssertEqual(SessionDetails.compareVersions("1.0", "1.0.0"), 0)
         XCTAssertEqual(SessionDetails.compareVersions("x.1", "0.1"), 0, "NaN is neither less nor greater")
+        // CalVer (YYYY.M.C, previews -preview.N) is above every 0.x.
+        XCTAssertTrue(SessionDetails.isVersionSupported("2026.11.1"))
+        XCTAssertTrue(SessionDetails.isVersionSupported("2026.11.1-preview.2"))
+        XCTAssertEqual(SessionDetails.compareVersions("2026.11.1-preview.2", "0.4.12-preview.3"), 1)
+        XCTAssertEqual(SessionDetails.compareVersions("2026.9.3", "2026.11.1"), -1)
     }
 
     func testShortId() {
@@ -352,7 +357,7 @@ final class SessionDetailActionsTests: XCTestCase {
     var fixture: ServerFixture!
     var http: FakeHTTP!
     var store: LocalStore!
-    var engine: SyncEngine!
+    var engine: LegacySyncEngine!
     var rpc: FakeRPC!
     var actions: SessionDetailActions!
     var machines: MachineActions!
@@ -365,7 +370,7 @@ final class SessionDetailActionsTests: XCTestCase {
         fixture = ServerFixture()
         http = FakeHTTP()
         store = try LocalStore.inMemory()
-        engine = SyncEngine(api: testAPI(http), store: store, keys: fixture.keys)
+        engine = LegacySyncEngine(api: testAPI(http), store: store, keys: fixture.keys)
         rpc = FakeRPC()
         let sessions = SessionActions(api: testAPI(http), store: store, sync: engine, rpc: rpc, now: { 500 })
         machines = MachineActions(api: testAPI(http), store: store, sync: engine, rpc: rpc, metadataTransport: NoMetadata())
@@ -422,7 +427,7 @@ final class SessionDetailActionsTests: XCTestCase {
 
     func testAFailedDeleteHasHappyAppsWords() async throws {
         let record = try stored()
-        http.onRaw("DELETE /v1/sessions/s", "no", status: 500)
+        http.onRaw("DELETE /v1/sessions/s", "no", status: 403)
         do {
             try await actions.delete(record)
             XCTFail("expected an error")

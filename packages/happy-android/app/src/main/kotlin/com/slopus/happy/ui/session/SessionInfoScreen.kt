@@ -23,18 +23,19 @@ import com.slopus.happy.model.Machine
 import com.slopus.happy.model.Session
 import com.slopus.happy.model.displayName
 import com.slopus.happy.model.resumeCommand
+import com.slopus.happy.chat.ComposerModes
+import com.slopus.happy.model.settings.ModeOption
+import com.slopus.happy.sync.AgentModeField
 import com.slopus.happy.sync.ComposerMirror
 import com.slopus.happy.sync.OpResult
-import com.slopus.happy.ui.components.Header
-import com.slopus.happy.ui.components.HeaderBackButton
+import com.slopus.happy.ui.components.StackHeader
 import com.slopus.happy.ui.components.Icon
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.components.Screen
-import com.slopus.happy.ui.components.TitleAlignment
 import com.slopus.happy.ui.components.confirm
 import com.slopus.happy.ui.home.ArchiveResult
 import com.slopus.happy.ui.theme.HappyTheme
-import com.slopus.happy.ui.theme.PlexMono
+import com.slopus.happy.ui.theme.AppMono
 import com.slopus.happy.ui.theme.happyTextStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,7 +48,11 @@ import java.time.ZoneId
 
 object SessionInfoTags {
     const val LOADING = "sessionInfo.loading"
+    const val RETRY = "sessionInfo.retry"
     const val DELETED = "sessionInfo.deleted"
+    const val PERMISSION_MODE = "sessionInfo.permissionMode"
+    const val PERMISSION_MENU = "sessionInfo.permissionMode.menu"
+    const val BRANCH = "sessionInfo.branch"
     const val CHANGES = "sessionInfo.changes"
     const val MACHINE = "sessionInfo.machine"
     const val RESUME = "sessionInfo.resume"
@@ -55,6 +60,7 @@ object SessionInfoTags {
     const val DUPLICATE = "sessionInfo.duplicate"
     const val PARENT = "sessionInfo.parent"
     const val ARCHIVE = "sessionInfo.archive"
+    const val LEAVE_TASK = "sessionInfo.leaveTask"
     const val DELETE = "sessionInfo.delete"
     const val OUTDATED = "sessionInfo.outdated"
     const val SESSION_ID = "sessionInfo.sessionId"
@@ -79,7 +85,7 @@ object SessionInfoSpec {
     val yellow = Color(0xFFFFCC00)
     val icon = 29.dp
     val changesIcon = 26.dp
-    val code = happyTextStyle(fontSize = 12, lineHeight = 18, family = PlexMono)
+    val code = happyTextStyle(fontSize = 12, lineHeight = 18, family = AppMono)
     const val UPDATE_COMMAND = "npm install -g happy@latest"
 }
 
@@ -93,12 +99,31 @@ data class SessionInfoLive(
     val gitStatus: GitStatus? = null,
     val gitStatusFiles: GitStatusFiles? = null,
     val composer: ComposerMirror = ComposerMirror(),
+    /** Home's resolved session picture, including its Happy Agent project's fallback. */
+    val avatar: com.slopus.happy.model.ProjectAvatar? = null,
+)
+
+/**
+ * The permission mode of the chat session info was opened over (iOS
+ * da5fda505): what its composer offers, and a pick, sent as the chat's
+ * header menu sends it.
+ */
+@Immutable
+class SessionInfoPermission(
+    val modes: ComposerModes,
+    val select: suspend (AgentModeField, ModeOption) -> Unit,
 )
 
 /** What info.tsx runs against the session; tests use a fake. */
 interface SessionInfoControls {
+    /** Ask the selected account to sync again when the first details have not arrived. */
+    suspend fun retryLoad() {}
+
     /** useSessionQuickActions' archive: kill, or retire on the server when the agent is gone. */
     suspend fun archive(session: Session): ArchiveResult
+
+    /** A task's leave (`leaveTask`): out of this person's list. */
+    suspend fun leave(session: Session): ArchiveResult = ArchiveResult.Archived
 
     /** sessionDelete, after a best-effort kill of a session still running. */
     suspend fun delete(session: Session): OpResult
@@ -132,9 +157,11 @@ class SessionInfoActions(
 )
 
 /**
- * session/[id]/info.tsx. The header names the session, centred. While the
- * first sync is out, an hourglass and "Loading"; a session that's gone says
- * so. Otherwise: quick actions (changes with Happy Agent's counts, the
+ * session/[id]/info.tsx. The Material bar names the session, on glass. While the
+ * first sync is out, the seeded profile and a loading card with Retry after
+ * five foreground seconds; a session that's gone says
+ * so. Otherwise: opened over its chat, the chat's permission mode
+ * ([permission], iOS da5fda505); quick actions (changes with Happy Agent's counts, the
  * machine, resume, fork, duplicate, the parent, archive and delete), the
  * outdated-CLI warning, the session's ids and times (each id copies), its
  * metadata, agent state, activity and, in dev mode, the raw JSON.
@@ -165,6 +192,7 @@ fun SessionInfoScreen(
     modifier: Modifier = Modifier,
     zone: ZoneId = ZoneId.systemDefault(),
     live: SessionInfoLive = SessionInfoLive(),
+    permission: SessionInfoPermission? = null,
 ) {
     val colors = HappyTheme.colors
     val newChat = stringResource(R.string.session_new_chat)
@@ -175,17 +203,10 @@ fun SessionInfoScreen(
     }
     Screen(
         modifier = modifier,
-        header = { Header(title = title, alignment = TitleAlignment.Center, left = { HeaderBackButton(onClick = actions.onBack) }) },
+        header = { StackHeader(title, actions.onBack) },
     ) {
         when {
-            !ready -> Placeholder(Ionicon.HourglassOutline, Modifier.testTag(SessionInfoTags.LOADING)) {
-                Text(
-                    stringResource(R.string.common_loading),
-                    style = happyTextStyle(fontSize = 17, weight = FontWeight.SemiBold),
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-            }
+            !ready -> SessionInfoLoading(session, live.avatar, controls)
             session == null -> Placeholder(Ionicon.TrashOutline, Modifier.testTag(SessionInfoTags.DELETED)) {
                 Text(
                     stringResource(R.string.errors_session_deleted),
@@ -201,7 +222,7 @@ fun SessionInfoScreen(
                     modifier = Modifier.padding(top = 8.dp).padding(horizontal = 32.dp),
                 )
             }
-            else -> SessionInfoContent(session, agentState, machine, continuationExperiments, debugBuild, controls, continuations, actions, zone, live)
+            else -> SessionInfoContent(session, agentState, machine, continuationExperiments, debugBuild, controls, continuations, actions, zone, live, permission)
         }
     }
 }

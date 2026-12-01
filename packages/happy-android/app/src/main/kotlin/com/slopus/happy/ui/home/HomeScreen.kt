@@ -1,6 +1,11 @@
 package com.slopus.happy.ui.home
 
-import androidx.compose.foundation.Image
+import com.slopus.happy.ui.migration.MigrationPath
+
+import com.slopus.happy.ui.tablet.LocalSidebarHome
+import com.slopus.happy.ui.tablet.MainPanelKey
+import com.slopus.happy.ui.tablet.SidebarFootBar
+import com.slopus.happy.ui.tablet.SidebarSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,89 +19,81 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.CircularProgressIndicator
+import com.slopus.happy.ui.components.PageProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.model.DayTitle
 import com.slopus.happy.model.HomeEmptyState
+import com.slopus.happy.model.ProjectHomeRow
 import com.slopus.happy.model.SessionListGrouping
 import com.slopus.happy.net.ConnectionStatus
 import com.slopus.happy.text.pluralResource
-import com.slopus.happy.ui.components.Header
-import com.slopus.happy.ui.components.HeaderIconButton
+import com.slopus.happy.ui.components.GlassBarLayout
+import com.slopus.happy.ui.components.GlassSpec
+import com.slopus.happy.ui.components.HomeCardRow
+import com.slopus.happy.ui.components.HomeCardSpec
 import com.slopus.happy.ui.components.Ionicon
-import com.slopus.happy.ui.components.MenuGroup
-import com.slopus.happy.ui.components.MenuOption
-import com.slopus.happy.ui.components.SettingsMenu
-import com.slopus.happy.ui.components.StatusDot
-import com.slopus.happy.ui.components.TitleAlignment
+import com.slopus.happy.ui.components.LoadingIndicator
 import com.slopus.happy.ui.components.hairline
+import com.slopus.happy.ui.connection.AgentHomeSpec
+import com.slopus.happy.ui.connection.AgentTopBar
+import com.slopus.happy.ui.connection.BarIconButton
+import com.slopus.happy.connection.LinkState
+import com.slopus.happy.connection.accountLinkState
+import com.slopus.happy.ui.connection.BarTitle
+import com.slopus.happy.ui.connection.ComposeFab
+import com.slopus.happy.ui.layout.LocalWindowLayout
+import com.slopus.happy.ui.layout.contentMaxWidth
 import com.slopus.happy.ui.theme.HappyColors
+import com.slopus.happy.ui.components.StateArt
+import com.slopus.happy.ui.components.StatePage
 import com.slopus.happy.ui.theme.HappyTheme
 import com.slopus.happy.ui.theme.happyTextStyle
 
 object HomeTags {
-    const val LOGO = "home.logo"
-    const val FILTER = "home.filter"
-    const val ACTION_DIVIDER = "home.actionDivider"
+    const val BAR = "home.bar"
     const val SETTINGS = "home.settings"
+    /** The floating compose button. */
+    const val COMPOSE = "home.compose"
     const val TITLE = "home.title"
     const val STATUS = "home.status"
     const val LOADING = "home.loading"
-    /** The first-run link page standing in for the whole home screen. */
+    /** Home's empty state with no computer linked: Make art and Scan QR code, under the usual header. */
     const val LINK = "home.link"
     /** The tablet detail with no session open: blank, as MainView.tsx leaves it. */
-    const val TABLET_BLANK = "home.tabletBlank"
     const val LIST = "home.list"
     const val ARCHIVE_TOGGLE = "home.archiveToggle"
     const val DAY_HEADER = "home.dayHeader"
     const val EMPTY = "home.empty"
     const val SHOW_ARCHIVED = "home.showArchived"
+    /** Every row in a card: its column, the card [HomeCardSpec.inset] in from it. */
+    const val CARD_ROW = "home.cardRow"
 }
 
-/** MainView.tsx, HomeHeaderTitle.tsx and SessionsList.tsx on a phone. */
+/** MainView.tsx and SessionsList.tsx on a phone. */
 object HomeSpec {
-    val logoBox = 32.dp
-    val logo = 19.dp
-    val actionButton = 44.dp
-    val actionIcon = 22.dp
-    val actionDividerHeight = 22.dp
-    val title = happyTextStyle(fontSize = 16, lineHeight = 20, weight = FontWeight.SemiBold)
-    val status = happyTextStyle(fontSize = 11, lineHeight = 16, weight = FontWeight.Medium)
-    val statusDot = 6.dp
-    val statusDotGap = 4.dp
-    val statusOverlap = 2.dp
-    val statusMinHeight = 16.dp
-
     /** The content starts 12 below the header (topContentInset). */
     val contentTop = 12.dp
     val sectionHeader = happyTextStyle(fontSize = 14, letterSpacing = 0.1f, weight = FontWeight.SemiBold)
@@ -116,24 +113,37 @@ object HomeSpec {
 @Immutable
 class HomeScreenActions(
     val onSettings: () -> Unit,
-    val onAppearance: () -> Unit,
-    val onSetGrouping: (SessionListGrouping) -> Unit,
+    /** The new-session screen (the tablet's sidebar). */
     val onNewSession: () -> Unit,
     val onTroubleshoot: () -> Unit,
     val onOpenUrl: (String) -> Unit,
     val onWhatsNew: () -> Unit,
+    val onSwitchAccount: (String) -> Unit = {},
+    /** Links a computer from the empty home: the terminal scan Settings uses, approved with this account. */
+    val onLinkComputer: () -> Unit = {},
+    /** The phone's compose: an empty chat whose first send starts the session. */
+    val onCompose: () -> Unit = onNewSession,
+    /** The migration card's screen, and its ×. */
+    val onMigration: (MigrationPath) -> Unit = {},
+    val onCloseMigration: (MigrationPath) -> Unit = {},
+    /** A voice call on this account, beside compose; null: no voice button. */
+    val onVoice: (() -> Unit)? = null,
 )
 
 /**
- * Signed in, on a phone. With no computer linked, [linkContent] takes the
- * whole screen, sessions or not (index.tsx shouldShowFirstRunInstall: the
- * onboarding's link page, no home chrome). Otherwise the home header (logo; "Happy" centred
- * with the connection status under it while the socket isn't healthy; the
- * filter menu and settings gear sharing one control), then the loading
- * spinner, the no-sessions state, [offlineContent] (the onboarding's
- * offline checklist, given the computers' names) or the list: the banners,
- * then the flat chat list or the project hierarchy. The [dock] rests over
- * the bottom of all of these and, focused, covers the whole screen.
+ * Signed in, on a phone. Home is always home: the bar (as an agent
+ * connection's home has it: the account menu, the account's name 18
+ * semibold with how the connection stands after it while it isn't online,
+ * and settings) and the account menu are there whether or not a computer is
+ * linked, and whatever the account already lists stays listed. Under the
+ * bar: the loading spinner, the link state (no computer and nothing to
+ * list: what's missing and the way to link one, never a takeover), the
+ * no-sessions state, [offlineContent] (the onboarding's offline checklist,
+ * given the computers' names) or the list in its inset cards: the banners,
+ * then the flat chat list or the project hierarchy. Nothing is typed here
+ * (iOS's legacy home since 91e51d0f8): compose is a floating button at the
+ * bottom end, in every state but loading and the link state, and opens an
+ * empty chat ([HomeScreenActions.onCompose]).
  */
 @Composable
 fun HomeScreen(
@@ -144,152 +154,103 @@ fun HomeScreen(
     actions: HomeScreenActions,
     modifier: Modifier = Modifier,
     update: HomeUpdate? = null,
-    linkContent: @Composable () -> Unit = {},
+    /** The migration card leading the list, if it shows ([MigrationPath.shown]). */
+    migration: MigrationPath? = null,
     offlineContent: @Composable (computers: List<String>, onShowArchived: (() -> Unit)?) -> Unit = { _, _ -> },
-    dock: HomeDockState? = null,
-    dockActions: HomeDockActions? = null,
+    accounts: AccountMenu = AccountMenu(),
+    listState: LazyListState = rememberLazyListState(),
+    syncing: Boolean = false,
+    /** What the title shows of the link, debounced ([com.slopus.happy.ui.chat.rememberShownLinkState]) by [LegacyHome]; as the socket stands by default. */
+    link: LinkState = accountLinkState(connectionStatus == ConnectionStatus.CONNECTED, catchingUp = syncing || state == null, network = true),
 ) {
     val colors = HappyTheme.colors
-    if (state?.showsInstallStep == true) {
-        Box(modifier = modifier.fillMaxSize().testTag(HomeTags.LINK)) { linkContent() }
-        return
-    }
-    Box(modifier = modifier.fillMaxSize()) {
-        HomeContent(state, connectionStatus, grouping, callbacks, actions, update, offlineContent, dock, dockActions)
-        if (dock != null && dockActions != null && dock.focused) HomeDockFocus(dock, dockActions)
-    }
-}
-
-@Composable
-private fun HomeContent(
-    state: HomeListState?,
-    connectionStatus: ConnectionStatus,
-    grouping: SessionListGrouping,
-    callbacks: HomeListCallbacks,
-    actions: HomeScreenActions,
-    update: HomeUpdate?,
-    offlineContent: @Composable (computers: List<String>, onShowArchived: (() -> Unit)?) -> Unit,
-    dock: HomeDockState?,
-    dockActions: HomeDockActions?,
-) {
-    val colors = HappyTheme.colors
-    Column(modifier = Modifier.fillMaxSize().background(colors.grouped.background)) {
-        HomeHeader(connectionStatus, grouping, actions)
-        com.slopus.happy.ui.voice.VoiceStatusBar()
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+    // As the tablet's sidebar, home wears its chrome: no settings in the bar, settings and compose at its foot.
+    val sidebar = LocalSidebarHome.current
+    val listed = state != null && state.emptyState != HomeEmptyState.Link && state.emptyState != HomeEmptyState.Offline &&
+        state.emptyState != HomeEmptyState.NoSessions
+    // The bar is glass over the page, as agent home's: the cards scroll on under it, softened.
+    GlassBarLayout(
+        modifier = modifier.fillMaxSize().background(colors.surface),
+        ground = colors.surface,
+        // Only the list runs under the bar; the other states are held below its foot, with no feather over them.
+        feathered = listed,
+        bar = {
+            HomeHeader(link, accounts, actions, settings = sidebar == null)
+        },
+    ) { top ->
+        Box(modifier = Modifier.fillMaxSize()) {
             val showArchived = { callbacks.onSetArchiveHidden(false) }
+            // Everything but the list is held below the bar; the list starts under it, clear of its feather.
+            val below = Modifier.padding(top = top - GlassSpec.feather)
             when {
-                state == null -> Box(
-                    modifier = Modifier.fillMaxSize().padding(top = HomeSpec.contentTop, bottom = 32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        color = colors.textSecondary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp).testTag(HomeTags.LOADING),
-                    )
-                }
-                state.emptyState == HomeEmptyState.Offline ->
+                state == null -> LoadingIndicator(below.testTag(HomeTags.LOADING))
+                // No computer linked and nothing to show: say so where home is, with the way to
+                // link one beside it. Home keeps its bar and its account menu, and a cached list is
+                // never replaced by this (resolveHomeEmptyState: sessions win).
+                state.emptyState == HomeEmptyState.Link -> StatePage(
+                    tag = HomeTags.LINK,
+                    art = StateArt.Make,
+                    title = stringResource(R.string.onboarding_link_title),
+                    body = stringResource(R.string.tablet_install_description),
+                    action = stringResource(R.string.onboarding_scan_button) to actions.onLinkComputer,
+                    modifier = below,
+                )
+                state.emptyState == HomeEmptyState.Offline -> Box(below) {
                     offlineContent(state.computers, if (state.hasArchivedSessions) showArchived else null)
-                state.emptyState == HomeEmptyState.NoSessions ->
-                    NoSessionsState(onNewSession = actions.onNewSession, onShowArchived = if (state.hasArchivedSessions) showArchived else null)
+                }
+                state.emptyState == HomeEmptyState.NoSessions -> Box(below) {
+                    NoSessionsState(onNewSession = actions.onCompose, onShowArchived = if (state.hasArchivedSessions) showArchived else null)
+                }
                 else -> HomeList(
                     state,
                     callbacks,
                     actions,
                     update,
-                    contentTop = HomeSpec.contentTop,
-                    bottomSpacer = { Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars).height(HomeDockSpec.contentInset)) },
+                    migration = migration,
+                    contentTop = top + HomeCardSpec.contentTop,
+                    listState = listState,
+                    // Room for the last card to scroll clear of the compose button, or the sidebar's foot.
+                    bottomSpacer = {
+                        if (sidebar != null) Spacer(Modifier.height(SidebarSpec.listClearance()))
+                        else Spacer(Modifier.windowInsetsPadding(WindowInsets.navigationBars).height(AgentHomeSpec.fabClearance))
+                    },
+                    carded = true,
+                    selectedSessionId = MainPanelKey.sessionId(sidebar?.selected),
                 )
             }
-            // The focused composer replaces the resting one rather than covering it.
-            if (dock != null && dockActions != null && !dock.focused) {
-                HomeDock(dock, dockActions, Modifier.align(Alignment.BottomCenter))
+            // With no computer there is nothing to start work on.
+            val canStart = state != null && state.emptyState != HomeEmptyState.Link
+            if (sidebar != null) {
+                SidebarFootBar(if (canStart) stringResource(R.string.sidebar_new_session) else null, actions.onSettings, actions.onCompose, onVoice = actions.onVoice.takeIf { canStart })
+            } else if (canStart) {
+                ComposeFab(actions.onCompose, HomeTags.COMPOSE, onVoice = actions.onVoice)
             }
         }
     }
 }
 
+/**
+ * Home's top bar, the agent connection home's ([AgentTopBar]): the account
+ * menu, the open account's name, then settings. While the socket is on its
+ * way back, or catching up after a connect, its status stands in the
+ * name's place ([BarTitle]); online says nothing.
+ */
 @Composable
-private fun HomeHeader(connectionStatus: ConnectionStatus, grouping: SessionListGrouping, actions: HomeScreenActions) {
+private fun HomeHeader(link: LinkState, accounts: AccountMenu, actions: HomeScreenActions, settings: Boolean = true) {
     val colors = HappyTheme.colors
-    Header(
-        alignment = TitleAlignment.Center,
-        // MainView's phone header names the tab (`tabs.sessions`); HomeHeader's "Happy" is no longer mounted.
-        titleContent = { HomeHeaderTitle(stringResource(R.string.tabs_sessions), connectionStatus) },
-        left = {
-            Box(modifier = Modifier.size(HomeSpec.logoBox).testTag(HomeTags.LOGO), contentAlignment = Alignment.Center) {
-                Image(
-                    painter = painterResource(R.drawable.happy_logo),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    colorFilter = ColorFilter.tint(colors.header.tint),
-                    modifier = Modifier.size(HomeSpec.logo),
-                )
-            }
+    // Named as its kind until it has a name of its own (iOS 64edb6a34).
+    val name = accounts.active?.name ?: stringResource(R.string.account_kind_cli)
+    AgentTopBar(
+        tag = HomeTags.BAR,
+        container = colors.surface,
+        navigationIcon = { AccountMenuButton(accounts, actions.onSwitchAccount) },
+        title = { BarTitle(name, link, HomeTags.TITLE, HomeTags.STATUS) },
+        actions = {
+            if (settings) BarIconButton(Ionicon.SettingsOutline, stringResource(R.string.settings_title), actions.onSettings, Modifier.testTag(HomeTags.SETTINGS))
         },
-        right = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                var menuOpen by remember { mutableStateOf(false) }
-                val groupingTitle = stringResource(R.string.sessions_filter_grouping_title)
-                val flatLabel = stringResource(R.string.sessions_filter_flat_list)
-                val projectLabel = stringResource(R.string.sessions_filter_group_by_project)
-                val appearanceLabel = stringResource(R.string.sessions_filter_appearance_settings)
-                val groups = remember(grouping, groupingTitle, flatLabel, projectLabel, appearanceLabel, actions) {
-                    listOf(
-                        MenuGroup(
-                            key = "grouping",
-                            label = groupingTitle,
-                            options = listOf(MenuOption(SessionListGrouping.Flat.wire, flatLabel), MenuOption(SessionListGrouping.Project.wire, projectLabel)),
-                            selectedKey = grouping.wire,
-                            onSelect = { key -> SessionListGrouping.entries.find { it.wire == key }?.let(actions.onSetGrouping) },
-                        ),
-                        // A plain row, not a choice: it leaves for the appearance settings.
-                        MenuGroup(
-                            key = "appearance",
-                            label = "",
-                            options = listOf(MenuOption("open", appearanceLabel, action = true)),
-                            selectedKey = null,
-                            onSelect = { actions.onAppearance() },
-                        ),
-                    )
-                }
-                SettingsMenu(groups = groups, expanded = menuOpen, onDismiss = { menuOpen = false }) {
-                    Box(modifier = Modifier.testTag(HomeTags.FILTER)) {
-                        HeaderIconButton(
-                            icon = Ionicon.Filter,
-                            contentDescription = stringResource(R.string.sessions_filter_title),
-                            onClick = { menuOpen = true },
-                            iconSize = HomeSpec.actionIcon,
-                            buttonSize = HomeSpec.actionButton,
-                        )
-                    }
-                }
-                // Shorter than the buttons, so it reads as a seam inside one control.
-                Box(
-                    modifier = Modifier
-                        .testTag(HomeTags.ACTION_DIVIDER)
-                        .width(hairline())
-                        .height(HomeSpec.actionDividerHeight)
-                        .background(colors.divider),
-                )
-                Box(modifier = Modifier.testTag(HomeTags.SETTINGS)) {
-                    HeaderIconButton(
-                        icon = Ionicon.SettingsOutline,
-                        contentDescription = stringResource(R.string.settings_title),
-                        onClick = actions.onSettings,
-                        iconSize = HomeSpec.actionIcon,
-                        buttonSize = HomeSpec.actionButton,
-                    )
-                }
-            }
-        },
+        inset = HomeCardSpec.inset,
     )
 }
-
-/** homeConnectionStatus.ts: only an unhealthy socket is worth a line. */
-fun shouldShowHomeConnectionStatus(status: ConnectionStatus, hasCustomSubtitle: Boolean = false): Boolean =
-    status != ConnectionStatus.CONNECTED && !hasCustomSubtitle
 
 fun connectionStatusColor(colors: HappyColors, status: ConnectionStatus) = when (status) {
     ConnectionStatus.CONNECTED -> colors.status.connected
@@ -299,61 +260,11 @@ fun connectionStatusColor(colors: HappyColors, status: ConnectionStatus) = when 
 }
 
 /**
- * HomeHeaderTitle: the title is centred on its own; the status line hangs
- * under it (2 up, 16 minimum, 11/16 medium in the status colour, a 6 dot
- * pulsing while connecting) and never moves it.
- */
-@Composable
-fun HomeHeaderTitle(title: String, status: ConnectionStatus) {
-    val colors = HappyTheme.colors
-    val statusColor = connectionStatusColor(colors, status)
-    Layout(
-        content = {
-            Text(
-                text = title,
-                style = HomeSpec.title,
-                color = colors.header.tint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag(HomeTags.TITLE).semantics { heading() },
-            )
-            if (shouldShowHomeConnectionStatus(status)) {
-                Row(modifier = Modifier.testTag(HomeTags.STATUS), verticalAlignment = Alignment.CenterVertically) {
-                    StatusDot(color = statusColor, pulsing = status == ConnectionStatus.CONNECTING, size = HomeSpec.statusDot)
-                    Spacer(Modifier.width(HomeSpec.statusDotGap))
-                    Text(text = stringResource(status.label), style = HomeSpec.status, color = statusColor, maxLines = 1)
-                }
-            }
-        },
-    ) { measurables, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val titlePlaceable = measurables[0].measure(loose)
-        val statusPlaceable = measurables.getOrNull(1)?.measure(loose)
-        val width = maxOf(titlePlaceable.width, statusPlaceable?.width ?: 0).coerceIn(constraints.minWidth, constraints.maxWidth)
-        layout(width, titlePlaceable.height) {
-            titlePlaceable.place((width - titlePlaceable.width) / 2, 0)
-            statusPlaceable?.let {
-                val slot = HomeSpec.statusMinHeight.roundToPx()
-                val top = titlePlaceable.height - HomeSpec.statusOverlap.roundToPx() + maxOf(0, (slot - it.height) / 2)
-                it.place((width - it.width) / 2, top)
-            }
-        }
-    }
-}
-
-private val ConnectionStatus.label: Int
-    get() = when (this) {
-        ConnectionStatus.CONNECTED -> R.string.status_connected
-        ConnectionStatus.CONNECTING -> R.string.status_connecting
-        ConnectionStatus.DISCONNECTED -> R.string.status_disconnected
-        ConnectionStatus.ERROR -> R.string.status_error
-    }
-
-/**
- * SessionsList: the banners, then the rows. The phone home starts it 12 under
- * its header and ends it over the dock; the tablet sidebar starts it flush and
- * marks [selectedSessionId], the session open beside it.
+ * SessionsList: the banners, then the rows. The phone home draws them
+ * [carded], in the agent home's inset cards ([HomeListState.cards]), from 8
+ * under its bar to clear of its compose button; the tablet sidebar starts
+ * them flush, full width, and marks [selectedSessionId], the session open
+ * beside it.
  */
 @Composable
 fun HomeList(
@@ -364,22 +275,36 @@ fun HomeList(
     contentTop: Dp,
     bottomSpacer: @Composable () -> Unit,
     selectedSessionId: String? = null,
+    listState: LazyListState = rememberLazyListState(),
+    carded: Boolean = false,
+    migration: MigrationPath? = null,
 ) {
     val colors = HappyTheme.colors
     val flat = state.grouping == SessionListGrouping.Flat
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(if (flat) flatListBackground(colors) else colors.grouped.background)
+            .background(
+                when {
+                    carded -> colors.surface
+                    flat -> flatListBackground(colors)
+                    else -> colors.grouped.background
+                },
+            )
             .testTag(HomeTags.LIST),
         contentPadding = PaddingValues(top = contentTop),
     ) {
-        if (state.offlineBanner != null || update != null) {
+        if (state.offlineBanner != null || update != null || migration != null) {
             item(key = "banners", contentType = "banners") {
-                HomeBanners(state.offlineBanner, update, actions)
+                HomeBanners(state.offlineBanner, update, actions, migration)
             }
         }
-        items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
+        if (carded) {
+            items(state.cards, key = { it.key }, contentType = { (it.row as? HomeRow.Project)?.row?.let { row -> row::class } ?: it.row::class }) { entry ->
+                HomeCardItem(entry, callbacks, selectedSessionId)
+            }
+        } else items(state.rows, key = { it.key }, contentType = { it::class }) { row ->
             when (row) {
                 is HomeRow.Chat -> FlatSessionRow(row.row, row.showBorder, row.archived, callbacks, selected = row.row.session.id == selectedSessionId)
                 is HomeRow.ArchiveToggle -> ArchiveToggleRow(row.hidden, row.banded, callbacks)
@@ -389,6 +314,38 @@ fun HomeList(
         }
         item(key = "bottom", contentType = "bottom") { bottomSpacer() }
     }
+}
+
+/** One row of the phone's home: in its card ([HomeCardRow]) at its kind's fixed height, or on the page between cards. */
+@Composable
+private fun HomeCardItem(entry: HomeCardEntry, callbacks: HomeListCallbacks, selectedSessionId: String?) {
+    val place = entry.place
+    when (val row = entry.row) {
+        is HomeRow.Chat -> if (place != null) {
+            HomeCardRow(place, FlatRowSpec.cardRowHeight(), FlatRowSpec.paddingLeft + FlatRowSpec.cardAvatar + FlatRowSpec.avatarGap, tag = HomeTags.CARD_ROW) {
+                FlatSessionRow(row.row, showBorder = false, archived = row.archived, callbacks = callbacks, selected = row.row.session.id == selectedSessionId, carded = true)
+            }
+        }
+        is HomeRow.ArchiveToggle -> ArchiveToggleRow(row.hidden, row.banded, callbacks, carded = true)
+        is HomeRow.DayHeader -> Unit
+        is HomeRow.Project -> if (place != null) {
+            HomeCardRow(place, ProjectListSpec.cardRowHeight(row.row), ProjectListSpec.nameX, tag = HomeTags.CARD_ROW, selected = selectedSessionId != null && row.row.shows(selectedSessionId)) {
+                ProjectHomeRowContent(row.row, callbacks, carded = true)
+            }
+        } else {
+            ProjectHomeRowContent(row.row, callbacks, carded = true)
+        }
+    }
+}
+
+/** Whether [sessionId]'s chat is what this row opens: a bot's, a task's, a project's checkout, or one of a worktree's tabs. */
+private fun ProjectHomeRow.shows(sessionId: String): Boolean = when (this) {
+    is ProjectHomeRow.Bot -> session.id == sessionId
+    is ProjectHomeRow.Task -> session.id == sessionId
+    is ProjectHomeRow.Archived -> session.id == sessionId
+    is ProjectHomeRow.ProjectCard -> project.session?.id == sessionId
+    is ProjectHomeRow.Worktree -> worktree.tabs.any { it.id == sessionId } || worktree.session.id == sessionId
+    else -> false
 }
 
 /** A date heading between archived rows: 14 semibold section title; in the flat list it drops the grey band. */
@@ -421,16 +378,17 @@ fun dayTitleText(title: DayTitle): String = when (title) {
 /**
  * The archive's divider: hairlines either side of "Show archived" / "Hide
  * archived" (14, secondary), 12 apart, 24 in from the sides. Banded (the
- * flat list), it sits on the row colour with 24 above and 8 below.
+ * flat list), it sits on the row colour with 24 above and 8 below; [carded],
+ * it stands on the page between the cards, keeping the band's room.
  */
 @Composable
-fun ArchiveToggleRow(hidden: Boolean, banded: Boolean, callbacks: HomeListCallbacks) {
+fun ArchiveToggleRow(hidden: Boolean, banded: Boolean, callbacks: HomeListCallbacks, carded: Boolean = false) {
     val colors = HappyTheme.colors
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .then(if (carded) Modifier.contentMaxWidth(LocalWindowLayout.current) else Modifier.fillMaxWidth())
             .testTag(HomeTags.ARCHIVE_TOGGLE)
-            .then(if (banded) Modifier.background(flatListBackground(colors)) else Modifier)
+            .then(if (banded && !carded) Modifier.background(flatListBackground(colors)) else Modifier)
             .clickable(role = Role.Button) { callbacks.onSetArchiveHidden(!hidden) }
             .semantics { selected = !hidden }
             .padding(

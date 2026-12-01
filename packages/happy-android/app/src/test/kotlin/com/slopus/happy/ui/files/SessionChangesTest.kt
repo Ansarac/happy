@@ -1,5 +1,7 @@
 package com.slopus.happy.ui.files
 
+import com.slopus.happy.text.Words
+import com.slopus.happy.R
 import com.slopus.happy.diff.DiffSource
 import com.slopus.happy.diff.FileChangeKind
 import com.slopus.happy.model.GitFileStatus
@@ -104,7 +106,7 @@ class SessionChangesTest {
         val changes = LegacyChanges(this as TestScope, ops, "s", "/repo")
         changes.refresh()
         advanceUntilIdle()
-        assertEquals("File is outside the session root.", changes.state.value.items.single().error)
+        assertEquals(Words.ours(R.string.files_outside_root), changes.state.value.items.single().error)
     }
 
     @Test
@@ -130,7 +132,7 @@ class SessionChangesTest {
         val changes = AgentChanges(this as TestScope, ops, "s", supported = true)
         changes.refresh()
         advanceUntilIdle()
-        val items = changes.state.value.items("File is empty")
+        val items = changes.state.value.items()
         assertEquals(listOf(FileChangeKind.Modified, FileChangeKind.Added), items.map { it.kind })
         assertEquals(3, items[0].additions)
         assertNull(items[0].source)
@@ -138,12 +140,38 @@ class SessionChangesTest {
         changes.requestContent("a.kt")
         advanceUntilIdle()
         assertEquals(listOf("a.kt"), ops.reads)
-        val source = changes.state.value.items("File is empty")[0].source as DiffSource.Contents
+        val source = changes.state.value.items()[0].source as DiffSource.Contents
         assertEquals("old\n" to "new\n", source.oldText to source.newText)
         assertEquals(AgentChanges.NATIVE_DIFF_BUDGET, source.diffBudget)
         changes.expandContext("a.kt")
-        assertEquals(GitStatusParser.FULL_FILE_CONTEXT, (changes.state.value.items("")[0].source as DiffSource.Contents).contextLines)
+        assertEquals(GitStatusParser.FULL_FILE_CONTEXT, (changes.state.value.items()[0].source as DiffSource.Contents).contextLines)
         assertEquals(2, changes.state.value.fileCount)
+    }
+
+    /** A live change (git.updated): the same entry keeps its sides, a changed one is read again, nothing blanks meanwhile. */
+    @Test
+    fun agentUpdateKeepsWhatDidNotChange() = runTest(StandardTestDispatcher()) {
+        val a = GitFile("a.kt", status = "modified", staged = false, unstaged = true, binary = false, insertions = 3, deletions = 1)
+        val b = GitFile("b.kt", status = "modified", staged = false, unstaged = true, binary = false, insertions = 1, deletions = 0)
+        fun state(vararg files: GitFile) = GitState(GitFacts("main", false, null, null, 0, 0), "ready", "a".repeat(40), files.size.toLong(), 4, 1, true, false, files.toList(), false, 0.0)
+        val ops = FakeOps().apply { state = state(a, b) }
+        val changes = AgentChanges(this as TestScope, ops, "s", supported = true)
+        changes.refresh()
+        advanceUntilIdle()
+        changes.requestContent("a.kt")
+        changes.requestContent("b.kt")
+        advanceUntilIdle()
+        assertEquals(listOf("a.kt", "b.kt"), ops.reads)
+
+        val b2 = b.copy(insertions = 5)
+        ops.state = state(a, b2)
+        changes.update()
+        assertTrue("what shows stays while the new state is read", changes.state.value.load is AgentChanges.Load.Ready)
+        assertTrue(changes.state.value.results.keys.containsAll(listOf("a.kt", "b.kt")))
+        advanceUntilIdle()
+        assertEquals(listOf("a.kt", "b.kt", "b.kt"), ops.reads)
+        assertEquals(5, changes.state.value.items()[1].additions)
+        assertTrue(changes.state.value.items().all { it.source != null })
     }
 
     @Test
@@ -151,7 +179,7 @@ class SessionChangesTest {
         val changes = AgentChanges(this as TestScope, FakeOps(), "s", supported = true)
         changes.refresh()
         advanceUntilIdle()
-        assertEquals(AgentChanges.Load.Error("no state"), changes.state.value.load)
+        assertEquals(AgentChanges.Load.Error(Words.Said("no state")), changes.state.value.load)
     }
 
     @Test
@@ -204,14 +232,27 @@ class SessionChangesTest {
         )
         assertNull(cache.file("s", "/repo/a.kt")?.diff)
 
-        // A failure shows over the copy and leaves the cache alone.
+        // A failure (offline) leaves the kept copy up under its alert, and the cache alone (iOS b6982bd92).
         read = ReadFileResult(false, error = "gone")
-        assertEquals(FileLoad.Failed("gone"), ops.fileLoads(cache, "s", "/repo/a.kt", "/repo", "a.kt").toList().last())
+        assertEquals(FileLoad.Loaded("c\n", null, stale = Words.Said("gone")), ops.fileLoads(cache, "s", "/repo/a.kt", "/repo", "a.kt").toList().last())
+        // With nothing kept, it is the failure.
+        assertEquals(FileLoad.Failed(Words.Said("gone")), ops.fileLoads(cache, "s", "/repo/b.kt", "/repo", "b.kt").toList().last())
         assertEquals("c\n", cache.file("s", "/repo/a.kt")?.content)
         // Binary by extension caches as binary; a deleted session's files go.
-        assertEquals(listOf(FileLoad.Binary), ops.fileLoads(cache, "s", "/repo/logo.png", "/repo", "logo.png").toList())
-        assertTrue(cache.file("s", "/repo/logo.png")!!.isBinary)
+        assertEquals(listOf(FileLoad.Binary), ops.fileLoads(cache, "s", "/repo/out.zip", "/repo", "out.zip").toList())
+        assertTrue(cache.file("s", "/repo/out.zip")!!.isBinary)
         cache.forgetSession("s")
         assertNull(cache.file("s", "/repo/a.kt"))
+    }
+
+    /** desktop FilePreview's `video` kind: a recording isn't binary by its name over the relay either; it is read whole, with no diff asked for. */
+    @Test
+    fun aRecordingIsReadRatherThanCalledBinary() = runTest {
+        val clip = "\u0000\u0000\u0000\u0018ftypmp42"
+        val ops = FakeOps().apply { files["/repo/clip.MOV"] = clip }
+        val video = ops.fileLoads(null, "s", "/repo/clip.MOV", "/repo", "clip.MOV").toList().single()
+        assertTrue(video is FileLoad.Video)
+        assertTrue((video as FileLoad.Video).bytes.contentEquals(clip.toByteArray()))
+        assertTrue(ops.commands.none { "git diff" in it })
     }
 }

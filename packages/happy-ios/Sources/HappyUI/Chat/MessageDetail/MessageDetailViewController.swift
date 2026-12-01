@@ -41,7 +41,7 @@ final class MessageDetailViewController: UIViewController, UIScrollViewDelegate,
     private let spawnRequests: SpawnRequests
 
     private var session = ChatSessionState(record: nil, settings: AccountSettings())
-    private var snapshot: ChatSnapshot?
+    private var snapshot: LegacyChatSnapshot?
     private var message: ChatMessage?
     /// The files the reader opened past "Show N more lines", by diff.
     private var diffExpanded: [Int: Set<Int>] = [:]
@@ -77,7 +77,7 @@ final class MessageDetailViewController: UIViewController, UIScrollViewDelegate,
         super.viewDidLoad()
         followsTextSize()
         view.backgroundColor = UIColor(Palette.groupedBackground)
-        showsBackTitle()
+        minimalBackButton()
         navigationItem.largeTitleDisplayMode = .never
         // ToolHeader: one line, cut in the middle, so both ends of a long
         // path or command stay readable.
@@ -154,7 +154,7 @@ final class MessageDetailViewController: UIViewController, UIScrollViewDelegate,
         scheduleMeasure()
     }
 
-    private func receive(_ snapshot: ChatSnapshot) {
+    private func receive(_ snapshot: LegacyChatSnapshot) {
         guard snapshot != self.snapshot else { return }
         self.snapshot = snapshot
         let message = snapshot.messages.first { $0.id == messageId }
@@ -194,6 +194,22 @@ final class MessageDetailViewController: UIViewController, UIScrollViewDelegate,
         // Not `sizeToFit`, which would hold a longer title to the width of
         // the one before it.
         titleView.frame.size = titleView.intrinsicContentSize
+        updateNewFileBadge()
+    }
+
+    /// A Write names its file in the title, so its NEW +N ends the bar.
+    private func updateNewFileBadge() {
+        guard case .toolCall(let call)? = message, ToolViewKind(toolName: call.tool.name) == .write,
+              let lines = ChatToolPresentation.newFileLines(call.tool.input) else {
+            navigationItem.rightBarButtonItem = nil
+            return
+        }
+        let label = UILabel()
+        label.attributedText = ChatRowRenderer.newFileBadge(lines, in: view.traitCollection.textEnvironment)
+        label.sizeToFit()
+        let item = UIBarButtonItem(customView: label)
+        if #available(iOS 26.0, *) { item.hidesSharedBackground = true }
+        navigationItem.rightBarButtonItem = item
     }
 
     /// The navigation bar holds the text size its title view inherits to
@@ -206,7 +222,7 @@ final class MessageDetailViewController: UIViewController, UIScrollViewDelegate,
 
     /// The title's style cuts a line at its tail; ToolHeader cuts it in the
     /// middle. Applied each time the label draws, at any text size.
-    nonisolated private static func truncatingMiddle(_ text: NSMutableAttributedString) {
+    nonisolated static func truncatingMiddle(_ text: NSMutableAttributedString) {
         var styles: [(NSParagraphStyle, NSRange)] = []
         text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             if let style = value as? NSParagraphStyle { styles.append((style, range)) }
@@ -236,7 +252,7 @@ final class MessageDetailViewController: UIViewController, UIScrollViewDelegate,
     // MARK: Measuring
 
     private var maxContentWidth: CGFloat {
-        traitCollection.horizontalSizeClass == .regular ? ChatScreenLayout.Metrics.regularMaxContentWidth : .greatestFiniteMagnitude
+        traitCollection.horizontalSizeClass == .regular ? LegacyChatScreenLayout.Metrics.regularMaxContentWidth : .greatestFiniteMagnitude
     }
 
     private var devMode: Bool {

@@ -38,56 +38,46 @@ final class ChatListLayoutTests: XCTestCase {
     }
 }
 
-final class ChatScrollAnchorTests: XCTestCase {
-    private let ids = (0..<10).map { "r\($0)" }
-    private var layout: ChatListLayout { ChatListLayout(width: 393, heights: Array(repeating: 100, count: 10)) }
+final class ChatListPositionTests: XCTestCase {
+    // A list 800 tall, 50 under the bar and 100 over the composer: 650 to see.
 
-    func testAReaderNearTheNewestMessageFollowsIt() {
-        let anchor = ChatScrollAnchor.capture(layout: layout, ids: ids, visibleMinY: 200)
-        XCTAssertEqual(anchor.kind, .newest)
-        XCTAssertEqual(anchor.visibleMinY(in: layout, ids: ids, current: 200, maxVisibleMinY: 900), 0)
+    func testTheDistanceFromTheNewestIsReadFromARowOnScreen() {
+        // The row's foot is 300 from the newest end and 500 down the list;
+        // the visible foot is at 700, 200 below it.
+        XCTAssertEqual(ChatListPosition.distanceFromNewest(rowStart: 300, rowMaxY: 500, viewportHeight: 800, bottomInset: 100), 100)
+        // The newest row resting on the composer.
+        XCTAssertEqual(ChatListPosition.distanceFromNewest(rowStart: 6, rowMaxY: 694, viewportHeight: 800, bottomInset: 100), 0)
+        // Pulled up past the newest end, as a bounce does.
+        XCTAssertEqual(ChatListPosition.distanceFromNewest(rowStart: 6, rowMaxY: 674, viewportHeight: 800, bottomInset: 100), -20)
     }
 
-    func testAReaderDraggingNearTheNewestMessageKeepsTheirRow() {
-        let anchor = ChatScrollAnchor.capture(layout: layout, ids: ids, visibleMinY: 150, follow: false)
-        XCTAssertEqual(anchor.kind, .row(id: "r1", distance: -50))
-        let grown = layout.replacingHeight(at: 0, with: 130)
-        XCTAssertEqual(anchor.visibleMinY(in: grown, ids: ids, current: 150, maxVisibleMinY: 1000), 180)
+    func testARowTopPutsTheVisibleFootAtADistance() {
+        XCTAssertEqual(ChatListPosition.rowTop(rowStart: 300, rowHeight: 100, distance: 100, visibleHeight: 650), 350)
+        XCTAssertEqual(ChatListPosition.rowTop(rowStart: 6, rowHeight: 50, distance: 0, visibleHeight: 650), 594)
+        // And back: that top, under the 50 inset, reads as the same distance.
+        let top = ChatListPosition.rowTop(rowStart: 300, rowHeight: 100, distance: 125, visibleHeight: 650)
+        XCTAssertEqual(top, 375)
+        XCTAssertEqual(ChatListPosition.distanceFromNewest(rowStart: 300, rowMaxY: 50 + top + 100, viewportHeight: 800, bottomInset: 100), 125)
+    }
+}
+
+final class ChatFollowTests: XCTestCase {
+    func testTheListFollowsTwoBodyLines() {
+        XCTAssertEqual(ChatFollow.budget(body: ChatTextStyles.markdownText, scale: .standard), 50)
+        XCTAssertEqual(ChatFollow.budget(body: ChatTextStyles.text, scale: .standard), 48)
     }
 
-    func testAReaderInHistoryKeepsTheirRowWhenNewerRowsArrive() {
-        let anchor = ChatScrollAnchor.capture(layout: layout, ids: ids, visibleMinY: 450)
-        XCTAssertEqual(anchor.kind, .row(id: "r4", distance: -50))
-        let newIds = ["n1", "n0"] + ids
-        let grown = ChatListLayout(width: 393, heights: Array(repeating: 100, count: 12))
-        XCTAssertEqual(anchor.visibleMinY(in: grown, ids: newIds, current: 450, maxVisibleMinY: 1100), 650)
+    func testTheBudgetGrowsWithTheTextSize() {
+        let large = TextScale(.extraLarge)
+        XCTAssertEqual(ChatFollow.budget(body: ChatTextStyles.text, scale: large), 2 * 24 * large.multiplier)
+        let largest = TextScale(.accessibilityExtraExtraExtraLarge)
+        XCTAssertEqual(ChatFollow.budget(body: ChatTextStyles.markdownText, scale: largest), 2 * 25 * largest.multiplier)
+        let smallest = TextScale(.extraSmall)
+        XCTAssertEqual(ChatFollow.budget(body: ChatTextStyles.text, scale: smallest), 2 * 24 * smallest.multiplier)
     }
 
-    func testStreamingGrowthBelowTheReaderIsAbsorbed() {
-        let anchor = ChatScrollAnchor.capture(layout: layout, ids: ids, visibleMinY: 450)
-        let grown = layout.replacingHeight(at: 0, with: 160)
-        XCTAssertEqual(anchor.visibleMinY(in: grown, ids: ids, current: 450, maxVisibleMinY: 1000), 510)
-    }
-
-    func testAnOpenedRowGrowsTowardsTheNewestUnderTheReader() {
-        // Row 4 spans 400..<500; its top on screen is 500, 50 above the
-        // visible min y of 450 … and stays there when it grows by 120.
-        let anchor = ChatScrollAnchor.pinning("r4", layout: layout, ids: ids, visibleMinY: 450)
-        XCTAssertEqual(anchor?.kind, .rowEnd(id: "r4", distance: 50))
-        let opened = layout.replacingHeight(at: 4, with: 220)
-        XCTAssertEqual(anchor?.visibleMinY(in: opened, ids: ids, current: 450, maxVisibleMinY: 1200), 570)
-        // A reader at the newest edge stays there; the row grows upwards.
-        let newest = ChatScrollAnchor.pinning("r0", layout: layout, ids: ids, visibleMinY: 0)
-        XCTAssertEqual(newest?.kind, .newest)
-        XCTAssertEqual(newest?.visibleMinY(in: layout.replacingHeight(at: 0, with: 220), ids: ids, current: 0, maxVisibleMinY: 1200), 0)
-        XCTAssertNil(ChatScrollAnchor.pinning("gone", layout: layout, ids: ids, visibleMinY: 0))
-    }
-
-    func testAMissingAnchorRowKeepsTheOffsetAndNothingOverscrolls() {
-        let anchor = ChatScrollAnchor(kind: .row(id: "gone", distance: 0))
-        XCTAssertEqual(anchor.visibleMinY(in: layout, ids: ids, current: 450, maxVisibleMinY: 300), 300)
-        let deep = ChatScrollAnchor(kind: .row(id: "r9", distance: -50))
-        XCTAssertEqual(deep.visibleMinY(in: layout, ids: ids, current: 0, maxVisibleMinY: 600), 600)
+    func testAStyleWithoutALineHeightCountsItsSize() {
+        XCTAssertEqual(ChatFollow.budget(body: ChatTextStyle(.plex(.regular), size: 10), scale: .standard), 20)
     }
 }
 
@@ -396,6 +386,19 @@ final class ToolRowLayoutTests: XCTestCase {
         XCTAssertEqual(layout.size.height, 173)
     }
 
+    func testAWritesBadgeEndsItsTitleBarBeforeTheTimer() {
+        let layout = ToolCardLayout(.init(
+            width: 393,
+            header: .init(title: text("Sources/a.swift", lineHeight: 17), elapsed: text("1.2s", lineHeight: 16), badge: text("NEW  +22", lineHeight: 14)),
+            body: block(height: 50),
+            footer: nil
+        ))
+        assertFrame(layout.elapsed, rect(333, 16, 32, 16))
+        assertFrame(layout.badge, rect(253, 17, 64, 14))
+        assertFrame(layout.title, rect(44, 15.5, 201, 17))
+        assertFrame(layout.header, rect(0, 0, 377, 48))
+    }
+
     func testAnAttachmentHasNoCard() {
         let layout = ToolCardLayout(.init(width: 393, header: nil, body: block(height: 50), footer: nil, inline: true))
         XCTAssertNil(layout.header)
@@ -431,7 +434,7 @@ final class ToolRowLayoutTests: XCTestCase {
     }
 
     func testAStackOfBoxes() {
-        let layout = ChatStackLayout(width: 300, items: [
+        let layout = LegacyChatStackLayout(width: 300, items: [
             .init(block(height: 20), marginBottom: 12),
             .init(fixed(100, 30), padding: LayoutInsets(top: 12, left: 12, bottom: 12, right: 12), placement: .leading),
             .init(fixed(50, 10), marginTop: 8, placement: .center),
@@ -444,7 +447,7 @@ final class ToolRowLayoutTests: XCTestCase {
     func testAFullWidthSectionRunsToTheCardsEdgesUnderItsHeader() {
         // ToolSectionView fullWidth: -12 either side, -8 on top, 12 below,
         // inside a card body that is 12 in and 8 down.
-        let layout = ChatStackLayout(width: 329, items: [
+        let layout = LegacyChatStackLayout(width: 329, items: [
             .init(block(height: 120), marginTop: -8, marginBottom: 12, padding: LayoutInsets(top: 0, left: -12, bottom: 0, right: -12)),
         ])
         assertFrame(layout.contents[0], rect(-12, -8, 353, 120))
@@ -452,7 +455,7 @@ final class ToolRowLayoutTests: XCTestCase {
     }
 
     func testAClippedBox() {
-        let layout = ChatStackLayout(width: 300, items: [
+        let layout = LegacyChatStackLayout(width: 300, items: [
             .init(block(height: 200), padding: LayoutInsets(top: 12, left: 12, bottom: 12, right: 12), maxHeight: 115),
         ])
         assertFrame(layout.boxes[0], rect(0, 0, 300, 115))
@@ -514,8 +517,8 @@ final class ToolRowLayoutTests: XCTestCase {
 }
 
 final class ChatScreenLayoutTests: XCTestCase {
-    private func screen(keyboardTop: CGFloat?) -> ChatScreenLayout {
-        ChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: keyboardTop, accessories: [.inset(block(height: 60))], composerHeight: 70))
+    private func screen(keyboardTop: CGFloat?) -> LegacyChatScreenLayout {
+        LegacyChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: keyboardTop, accessories: [.inset(block(height: 60))], composerHeight: 70))
     }
 
     func testTheDockRestsOnTheSafeArea() {
@@ -532,21 +535,21 @@ final class ChatScreenLayoutTests: XCTestCase {
     }
 
     func testTheRigActivityBarRunsFullWidthUnderTheInsetBars() {
-        let layout = ChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: nil, accessories: [.inset(block(height: 57)), .fullWidth(block(height: 23))], composerHeight: 70))
+        let layout = LegacyChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: nil, accessories: [.inset(block(height: 57)), .fullWidth(block(height: 23))], composerHeight: 70))
         XCTAssertEqual(layout.accessories, [rect(8, 0, 377, 57), rect(0, 57, 393, 23)])
         assertFrame(layout.composer, rect(0, 80, 393, 70))
         assertFrame(layout.dock, rect(0, 668, 393, 150))
     }
 
     func testTheScrollButtonSitsAboveTheComposerCard() {
-        let layout = ChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: nil, composerHeight: 70, composerCardOffset: 20))
+        let layout = LegacyChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: nil, composerHeight: 70, composerCardOffset: 20))
         assertFrame(layout.dock, rect(0, 748, 393, 70))
         assertFrame(layout.scrollButton, rect(180.5, 720, 32, 32))
     }
 
     func testOnATabletTheListStopsAtTheDock() {
         // An iPad's chat: 1024 by 768, status bar 24 and a 50 bar.
-        let layout = ChatScreenLayout(.init(
+        let layout = LegacyChatScreenLayout(.init(
             size: CGSize(width: 664, height: 768), safeArea: LayoutInsets(top: 74, left: 0, bottom: 20, right: 0), keyboardTop: nil,
             accessories: [.inset(block(height: 60))], composerHeight: 70, composerCardOffset: 20, docked: true, accessoryPaddingH: 12
         ))
@@ -564,9 +567,52 @@ final class ChatScreenLayoutTests: XCTestCase {
         XCTAssertNil(layout.statusBarShadow)
     }
 
+    func testDockedTheKeyboardCanMoveTheInsetInstead() {
+        // A docked main panel with a 32-point top safe area and a
+        // 21-point home indicator inset.
+        func screen(keyboardTop: CGFloat?, movesInset: Bool = true) -> LegacyChatScreenLayout {
+            LegacyChatScreenLayout(.init(
+                size: CGSize(width: 926, height: 428), safeArea: LayoutInsets(top: 32, left: 47, bottom: 21, right: 47), keyboardTop: keyboardTop,
+                composerHeight: 70, composerCardOffset: 20, docked: true, accessoryPaddingH: 12, keyboardMovesInset: movesInset
+            ))
+        }
+        let resting = screen(keyboardTop: nil)
+        assertFrame(resting.dock, rect(0, 337, 926, 70))
+        assertFrame(resting.list, rect(0, 32, 926, 305))
+        XCTAssertEqual(resting.newestEdgeInset, 8)
+        XCTAssertEqual(resting.oldestEdgeInset, 64)
+        assertFrame(resting.scrollButton, rect(447, 301, 32, 32))
+        // The backdrop under the dock, down to the screen's bottom.
+        assertFrame(resting.scrim, rect(0, 337, 926, 91))
+        // An empty chat's words keep inside the safe area's sides.
+        assertFrame(resting.placeholder, rect(47, 32, 832, 305))
+
+        // A 200 keyboard: the list keeps its frame and the newest end
+        // follows the dock through the inset.
+        let typing = screen(keyboardTop: 228)
+        assertFrame(typing.dock, rect(0, 158, 926, 70))
+        assertFrame(typing.list, rect(0, 32, 926, 305))
+        XCTAssertEqual(typing.newestEdgeInset, 187)
+        assertFrame(typing.scrollButton, rect(447, 122, 32, 32))
+        assertFrame(typing.scrim, rect(0, 158, 926, 270))
+        assertFrame(typing.placeholder, rect(47, 32, 832, 126))
+
+        // Dragged below the resting edge: the dock stays on the safe area.
+        let dragged = screen(keyboardTop: 420)
+        assertFrame(dragged.dock, rect(0, 337, 926, 70))
+        XCTAssertEqual(dragged.newestEdgeInset, 8)
+
+        // Without it the list's frame stops at the dock, with no backdrop.
+        let guide = screen(keyboardTop: 228, movesInset: false)
+        assertFrame(guide.list, rect(0, 32, 926, 126))
+        XCTAssertEqual(guide.newestEdgeInset, 8)
+        assertFrame(guide.scrollButton, rect(447, 122, 32, 32))
+        XCTAssertEqual(guide.scrim.height, 0)
+    }
+
     func testAPhoneOnItsSideHasNoHeader() {
         // An iPhone SE held sideways: below the tablet width, no status bar.
-        let layout = ChatScreenLayout(.init(
+        let layout = LegacyChatScreenLayout(.init(
             size: CGSize(width: 667, height: 375), safeArea: LayoutInsets(top: 0, left: 0, bottom: 0, right: 0), keyboardTop: nil,
             accessories: [.inset(block(height: 60))], composerHeight: 70, composerCardOffset: 20, hidesHeader: true
         ))
@@ -585,7 +631,7 @@ final class ChatScreenLayoutTests: XCTestCase {
 
     func testWithoutTheHeaderTheListStartsUnderTheStatusBar() {
         // A short, wide window with a status bar (Stage Manager).
-        let layout = ChatScreenLayout(.init(
+        let layout = LegacyChatScreenLayout(.init(
             size: CGSize(width: 700, height: 500), safeArea: LayoutInsets(top: 24, left: 0, bottom: 20, right: 0), keyboardTop: nil,
             composerHeight: 70, hidesHeader: true
         ))
@@ -595,7 +641,7 @@ final class ChatScreenLayoutTests: XCTestCase {
         XCTAssertEqual(layout.backButton, rect(16, 32, 44, 44))
         XCTAssertEqual(layout.statusBarShadow, rect(0, 0, 700, 24))
         // The keyboard still carries the dock.
-        let typing = ChatScreenLayout(.init(
+        let typing = LegacyChatScreenLayout(.init(
             size: CGSize(width: 700, height: 500), safeArea: LayoutInsets(top: 24, left: 0, bottom: 20, right: 0), keyboardTop: 300,
             composerHeight: 70, hidesHeader: true
         ))
@@ -604,7 +650,7 @@ final class ChatScreenLayoutTests: XCTestCase {
     }
 
     func testTheTabStripHangsUnderTheHeader() {
-        let layout = ChatScreenLayout(.init(
+        let layout = LegacyChatScreenLayout(.init(
             size: phone, safeArea: phoneUnderBar, keyboardTop: nil, accessories: [.inset(block(height: 60))], composerHeight: 70,
             headerAccessory: WorktreeTabStripLayout.Metrics.height
         ))
@@ -615,12 +661,12 @@ final class ChatScreenLayoutTests: XCTestCase {
         XCTAssertEqual(layout.oldestEdgeInset, 171)
         assertFrame(layout.list, rect(0, 0, 393, 852))
         assertFrame(layout.placeholder, rect(0, 159, 393, 529))
-        // The scrim stays the header's own.
-        assertFrame(layout.headerScrim, rect(0, 0, 393, 111))
+        // The scrim stays the header's own: 34 past the bar, not the strip.
+        assertFrame(layout.headerScrim, rect(0, 0, 393, 137))
     }
 
     func testOnATabletTheListStartsUnderTheStrip() {
-        let layout = ChatScreenLayout(.init(
+        let layout = LegacyChatScreenLayout(.init(
             size: CGSize(width: 664, height: 768), safeArea: LayoutInsets(top: 74, left: 0, bottom: 20, right: 0), keyboardTop: nil,
             composerHeight: 70, docked: true, accessoryPaddingH: 12, headerAccessory: 56
         ))
@@ -631,7 +677,7 @@ final class ChatScreenLayoutTests: XCTestCase {
     }
 
     func testWithoutTheHeaderNothingHangsUnderIt() {
-        let layout = ChatScreenLayout(.init(
+        let layout = LegacyChatScreenLayout(.init(
             size: CGSize(width: 667, height: 375), safeArea: LayoutInsets(), keyboardTop: nil,
             composerHeight: 70, hidesHeader: true, headerAccessory: 56
         ))
@@ -650,12 +696,12 @@ final class ChatScreenLayoutTests: XCTestCase {
     }
 
     func testDockDetailsHysteresis() {
-        XCTAssertTrue(ChatScreenLayout.dockDetailsVisible(distanceFromNewest: 30, currentlyVisible: true))
-        XCTAssertFalse(ChatScreenLayout.dockDetailsVisible(distanceFromNewest: 60, currentlyVisible: true))
-        XCTAssertFalse(ChatScreenLayout.dockDetailsVisible(distanceFromNewest: 30, currentlyVisible: false))
-        XCTAssertTrue(ChatScreenLayout.dockDetailsVisible(distanceFromNewest: 10, currentlyVisible: false))
-        XCTAssertFalse(ChatScreenLayout.showsScrollButton(distanceFromNewest: 300))
-        XCTAssertTrue(ChatScreenLayout.showsScrollButton(distanceFromNewest: 301))
+        XCTAssertTrue(LegacyChatScreenLayout.dockDetailsVisible(distanceFromNewest: 30, currentlyVisible: true))
+        XCTAssertFalse(LegacyChatScreenLayout.dockDetailsVisible(distanceFromNewest: 60, currentlyVisible: true))
+        XCTAssertFalse(LegacyChatScreenLayout.dockDetailsVisible(distanceFromNewest: 30, currentlyVisible: false))
+        XCTAssertTrue(LegacyChatScreenLayout.dockDetailsVisible(distanceFromNewest: 10, currentlyVisible: false))
+        XCTAssertFalse(LegacyChatScreenLayout.showsScrollButton(distanceFromNewest: 300))
+        XCTAssertTrue(LegacyChatScreenLayout.showsScrollButton(distanceFromNewest: 301))
     }
 
     func testQuestionBanner() {
@@ -767,21 +813,26 @@ final class QuestionSheetLayoutTests: XCTestCase {
     }
 }
 
-final class ChatHeaderLayoutTests: XCTestCase {
-    func testTheCapsuleHugsATitleAlone() {
+final class LegacyChatHeaderLayoutTests: XCTestCase {
+    /// A short title's capsule is Telegram's minimum, 150 inside, the
+    /// title centred in it.
+    func testAShortTitleIsTheMinimumCapsule() {
         let layout = ChatHeaderTitleLayout(maxWidth: 245, title: text("Fix the login", lineHeight: 20, maxLines: 1), subtitle: nil, changes: nil)
-        assertSize(layout.size, CGSize(width: 132, height: 44))
-        assertFrame(layout.title, rect(14, 12, 104, 20))
+        assertSize(layout.size, CGSize(width: 178, height: 44))
+        assertFrame(layout.title, rect(37, 12, 104, 20))
         XCTAssertNil(layout.subtitle)
         XCTAssertNil(layout.changes)
+        // Less room than the minimum: the room.
+        let squeezed = ChatHeaderTitleLayout(maxWidth: 120, title: text("Fix", lineHeight: 20, maxLines: 1), subtitle: nil, changes: nil)
+        assertSize(squeezed.size, CGSize(width: 120, height: 44))
     }
 
     func testTheBranchAndLineChangesShareARowUnderTheTitle() {
         let layout = ChatHeaderTitleLayout(maxWidth: 245, title: text("Chat", lineHeight: 20, maxLines: 1), subtitle: text("main", lineHeight: 14, maxLines: 1), changes: CGSize(width: 40, height: 13))
-        assertSize(layout.size, CGSize(width: 104, height: 44))
-        assertFrame(layout.title, rect(36, 5, 32, 20))
-        assertFrame(layout.subtitle!, rect(14, 25, 32, 14))
-        assertFrame(layout.changes!, rect(50, 25.5, 40, 13))
+        assertSize(layout.size, CGSize(width: 178, height: 44))
+        assertFrame(layout.title, rect(73, 5, 32, 20))
+        assertFrame(layout.subtitle!, rect(51, 25, 32, 14))
+        assertFrame(layout.changes!, rect(87, 25.5, 40, 13))
     }
 
     func testALongTitleStopsAtTheInsetAndTheBranchGivesWayToTheCounts() {
@@ -799,18 +850,19 @@ final class ChatHeaderLayoutTests: XCTestCase {
     }
 
     func testTheHeaderScrimAndTheEmptyChatsPlace() {
-        let layout = ChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: nil, accessories: [.inset(block(height: 60))], composerHeight: 70))
-        // The bar and 8 past it; the placeholder between the bar and the dock.
-        assertFrame(layout.headerScrim, rect(0, 0, 393, 111))
+        let layout = LegacyChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: nil, accessories: [.inset(block(height: 60))], composerHeight: 70))
+        // The header's edge, to 34 past the bar; the placeholder between
+        // the bar and the dock.
+        assertFrame(layout.headerScrim, rect(0, 0, 393, 137))
         assertFrame(layout.placeholder, rect(0, 103, 393, 585))
-        let typing = ChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: 500, composerHeight: 70))
+        let typing = LegacyChatScreenLayout(.init(size: phone, safeArea: phoneUnderBar, keyboardTop: 500, composerHeight: 70))
         assertFrame(typing.placeholder, rect(0, 103, 393, 327))
     }
 
     func testTheBackdropStrengthensOnceContentIsUnderTheHeader() {
-        XCTAssertFalse(ChatScreenLayout.headerBackdropVisible(distanceFromOldest: 0))
-        XCTAssertFalse(ChatScreenLayout.headerBackdropVisible(distanceFromOldest: 0.4))
-        XCTAssertTrue(ChatScreenLayout.headerBackdropVisible(distanceFromOldest: 1))
+        XCTAssertFalse(LegacyChatScreenLayout.headerBackdropVisible(distanceFromOldest: 0))
+        XCTAssertFalse(LegacyChatScreenLayout.headerBackdropVisible(distanceFromOldest: 0.4))
+        XCTAssertTrue(LegacyChatScreenLayout.headerBackdropVisible(distanceFromOldest: 1))
     }
 }
 
@@ -979,82 +1031,6 @@ final class InactiveHintLayoutTests: XCTestCase {
         let short = InactiveHintLayout(width: 361, notice: text("x", lineHeight: 18), terminalNotice: nil, action: .command(block(height: 18)))
         // At least 48 tall.
         assertFrame(short.command, rect(0, 40, 361, 48))
-    }
-}
-
-final class ChatPlainHeaderLayoutTests: XCTestCase {
-    func testTheTitleSitsAtTheStartOfTheRow() {
-        let layout = ChatPlainHeaderLayout(
-            bar: rect(0, 0, 664, 50), size: CGSize(width: 664, height: 50), maxWidth: 800,
-            title: fixed(120, 20), subtitle: fixed(60, 16), changes: CGSize(width: 40, height: 14)
-        )
-        assertFrame(layout.column, rect(16, 7, 632, 36))
-        // The column's children are in the column.
-        assertFrame(layout.title, rect(0, 0, 120, 20))
-        assertFrame(layout.subtitle, rect(0, 20, 60, 16))
-        assertFrame(layout.changes, rect(64, 21, 40, 14))
-    }
-
-    func testAWideBarHoldsTheRowToTheHeadersMaxWidth() {
-        let layout = ChatPlainHeaderLayout(bar: rect(0, 0, 1000, 50), size: CGSize(width: 1000, height: 50), maxWidth: 800, title: fixed(120, 20), subtitle: nil, changes: nil)
-        assertFrame(layout.column, rect(116, 15, 768, 20))
-        assertFrame(layout.title, rect(0, 0, 120, 20))
-        XCTAssertNil(layout.subtitle)
-        XCTAssertNil(layout.changes)
-    }
-
-    func testAnInsetTitleViewPlacesTheRowFromTheBarsEdges() {
-        // UIKit put the title view 80 into a 1000-wide bar, 840 wide and 3
-        // down: the row is where it would be in the bar (116), which is 36
-        // into the view, and centred in the view's own height.
-        let layout = ChatPlainHeaderLayout(
-            bar: rect(-80, -3, 1000, 50), size: CGSize(width: 840, height: 44), maxWidth: 800,
-            title: fixed(120, 20), subtitle: nil, changes: nil
-        )
-        assertFrame(layout.column, rect(36, 12, 768, 20))
-        assertFrame(layout.title, rect(0, 0, 120, 20))
-    }
-
-    func testARowStartingBeforeTheTitleViewIsClippedAndMeasuredToWhatIsLeft() {
-        // The row starts 16 into the bar, which is 104 before the view.
-        let layout = ChatPlainHeaderLayout(
-            bar: rect(-120, 0, 664, 50), size: CGSize(width: 500, height: 50), maxWidth: 800,
-            title: fixed(600, 20), subtitle: fixed(480, 16), changes: CGSize(width: 40, height: 14)
-        )
-        assertFrame(layout.column, rect(0, 7, 500, 36))
-        assertFrame(layout.title, rect(0, 0, 500, 20))
-        // 500 less the changes and their gap.
-        assertFrame(layout.subtitle, rect(0, 20, 456, 16))
-        assertFrame(layout.changes, rect(460, 21, 40, 14))
-    }
-
-    func testARowEndingPastTheTitleViewIsClipped() {
-        let layout = ChatPlainHeaderLayout(
-            bar: rect(0, 0, 664, 50), size: CGSize(width: 400, height: 50), maxWidth: 800,
-            title: fixed(600, 20), subtitle: nil, changes: nil
-        )
-        assertFrame(layout.column, rect(16, 15, 384, 20))
-        assertFrame(layout.title, rect(0, 0, 384, 20))
-    }
-
-    func testATitleViewOutsideTheRowGetsAnEmptyColumn() {
-        // The row ends 16 before the view starts.
-        let layout = ChatPlainHeaderLayout(
-            bar: rect(-900, 0, 1000, 50), size: CGSize(width: 100, height: 50), maxWidth: 800,
-            title: fixed(120, 20), subtitle: nil, changes: nil
-        )
-        assertFrame(layout.column, rect(0, 15, 0, 20))
-        assertFrame(layout.title, rect(0, 0, 0, 20))
-    }
-
-    func testWithoutABarTheRowIsTheTitleViews() {
-        let size = CGSize(width: 664, height: 44)
-        let layout = ChatPlainHeaderLayout(
-            bar: CGRect(origin: .zero, size: size), size: size, maxWidth: 800,
-            title: fixed(120, 20), subtitle: fixed(60, 16), changes: nil
-        )
-        assertFrame(layout.column, rect(16, 4, 632, 36))
-        assertFrame(layout.subtitle, rect(0, 20, 60, 16))
     }
 }
 

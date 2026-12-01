@@ -1,0 +1,121 @@
+package com.slopus.happy.onboarding
+
+import com.slopus.happy.agent.AgentClient
+import com.slopus.happy.connection.RequestCategory
+import com.slopus.happy.connection.Transport
+import com.slopus.happy.connection.TransportResponse
+import com.slopus.happy.onboarding.OnboardingGate.Kind
+import com.slopus.happy.onboarding.OnboardingGate.Requirement
+import com.slopus.happy.onboarding.OnboardingGate.Scope
+import com.slopus.happy.onboarding.OnboardingGate.Status
+import com.slopus.happy.onboarding.OnboardingPlan.Stance
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/** A Happy Cloud server's onboarding gates, read as T09's contract v6 says, and desktop's flow over the ones a phone shows. */
+class CloudOnboardingTest {
+    private fun parse(text: String) = CloudOnboarding.parse(Json.parseToJsonElement(text).jsonObject)
+
+    private val contract = """{
+      "finished": false, "completed": true, "blocking": ["paymentMethod"],
+      "owners": [{"userId":"u1","name":"Olga Petrova"}],
+      "gates": [
+        {"id":"profile","scope":"member","requirement":"required","status":"done","blocking":false,"canComplete":true,"data":{}},
+        {"id":"avatar","scope":"member","requirement":"optional","status":"open","blocking":false,"canComplete":true,"data":{}},
+        {"id":"adminBot","scope":"server","requirement":"optional","status":"open","blocking":false,"canComplete":true,
+         "data":{"botId":"b1","agentId":"a1","name":"Chief of Staff","version":"v1","title":"Name your admin bot","avatar":{"kind":"image","thumbhash":"3OcRJYB4d3h/iIeHeEh3eIhw+j3A","source":"system"},
+                 "points":["Changes settings","Connects tools","Builds a system"],"note":"Only owners can talk to it."}},
+        {"id":"inference","scope":"server","requirement":"optional","status":"open","blocking":false,"canComplete":true,"data":{"connected":[],"freeModel":true}},
+        {"id":"plugins","scope":"server","requirement":"optional","status":"open","blocking":false,"canComplete":true,
+         "data":{"required":["github"],"plugins":[{"id":"github","name":"GitHub","required":true,"active":false}]}},
+        {"id":"teammates","scope":"server","requirement":"optional","status":"skipped","blocking":false,"canComplete":true,"data":{"invited":false,"members":1}},
+        {"id":"mobileApp","scope":"member","requirement":"optional","status":"open","blocking":false,"canComplete":true,
+         "data":{"registered":false,"appStoreUrl":"https://apps.apple.com/x","playStoreUrl":"https://play.google.com/x"}},
+        {"id":"paymentMethod","scope":"server","requirement":"required","status":"open","blocking":true,"canComplete":true,"data":{"hasPaymentMethod":false,"hasCredit":true}}
+      ]
+    }"""
+
+    @Test
+    fun theContractsGatesReadInTheServersOrder() {
+        val onboarding = parse(contract)
+        // v5: `finished` decides, not `completed`.
+        assertFalse(onboarding.finished)
+        assertEquals(listOf("Olga Petrova"), onboarding.owners)
+        // The retired avatar and adminBot gates are never steps.
+        assertEquals(listOf("profile", "inference", "plugins", "teammates", "mobileApp", "paymentMethod"), onboarding.gates.map { it.id })
+        assertEquals(Kind.Inference(emptyList(), freeModel = true), onboarding.gate("inference")!!.kind)
+        assertEquals(listOf("github"), (onboarding.gate("plugins")!!.kind as Kind.Plugins).required)
+        assertEquals("https://play.google.com/x", (onboarding.gate("mobileApp")!!.kind as Kind.MobileApp).playStoreUrl)
+        assertEquals(Kind.PaymentMethod, onboarding.gate("paymentMethod")!!.kind)
+        assertEquals(Status.Skipped, onboarding.gate("teammates")!!.status)
+        assertEquals(Kind.Computer, parse("""{"finished":false,"gates":[{"id":"computer","scope":"member","requirement":"required","status":"open","blocking":true,"canComplete":true,"data":{}}]}""").gates.single().kind)
+    }
+
+    @Test
+    fun fallbackAServerWithoutGatesHasNoFlow() {
+        // Before gates: today's sign-in name step and home, nothing more.
+        val legacy = parse("""{"completed":false,"steps":{"profile":{"done":false}}}""")
+        assertTrue(legacy.legacy)
+        assertTrue(legacy.finished)
+        assertNull(OnboardingPlan.of(legacy).current)
+    }
+
+    @Test
+    fun aServerBeforeFinishedIsReadByCompleted() {
+        assertTrue(parse("""{"completed":true,"gates":[]}""").finished)
+        assertFalse(parse("""{"completed":false,"gates":[]}""").finished)
+    }
+
+    private fun gate(id: String, requirement: Requirement = Requirement.Optional, status: Status = Status.Open, canComplete: Boolean = true, kind: Kind? = null) =
+        OnboardingGate(id, Scope.Member, requirement, status, canComplete = canComplete, kind = kind ?: if (id == "profile") Kind.Profile else Kind.Unknown)
+
+    private val inference = Kind.Inference(emptyList(), false)
+    private val plugins = Kind.Plugins(emptyList(), emptyList())
+    private val teammates = Kind.Teammates(false, 1)
+    private val mobileApp = Kind.MobileApp(false, null, null)
+
+    @Test
+    fun nothingLatchesAGateMadeRequiredLaterBlocksAgain() {
+        val before = parse("""{"finished":true,"gates":[{"id":"teammates","scope":"server","requirement":"optional","status":"skipped","blocking":false,"canComplete":true,"data":{}}]}""")
+        assertNull(OnboardingPlan.of(before).current)
+        val after = parse("""{"finished":false,"blocking":["teammates"],"gates":[{"id":"teammates","scope":"server","requirement":"required","status":"open","blocking":true,"canComplete":true,"data":{"invited":false,"members":1}}]}""")
+        assertEquals("teammates", OnboardingPlan.of(after, setOf("teammates")).current?.id)
+    }
+
+    private class Server(private val answers: Map<String, Pair<Int, String>>) : Transport {
+        val asked = mutableListOf<String>()
+        override suspend fun request(method: String, path: String, credential: String, body: ByteArray?, headers: Map<String, String>, category: RequestCategory): TransportResponse {
+            asked += "$method $path"
+            val (status, text) = answers["$method $path"] ?: (404 to """{"error":"Not found","code":"not_found"}""")
+            return TransportResponse(status, mapOf("content-type" to "application/json"), text.toByteArray())
+        }
+
+        override suspend fun close() {}
+    }
+
+    @Test
+    fun skipAndCompleteGoToTheirRoutes() = runBlocking {
+        val server = Server(
+            mapOf(
+                "POST /v0/onboarding/gates/teammates/skip" to (200 to """{"finished":true,"gates":[]}"""),
+                "POST /v0/onboarding/complete" to (409 to """{"code":"onboarding_incomplete","blocking":["paymentMethod"]}"""),
+            ),
+        )
+        val client = AgentClient(server, "t")
+        assertTrue(OnboardingApi.skip(client, "teammates").finished)
+        try {
+            OnboardingApi.complete(client)
+            fail()
+        } catch (e: OnboardingIncomplete) {
+            assertEquals(listOf("paymentMethod"), e.blocking)
+        }
+        assertEquals(listOf("POST /v0/onboarding/gates/teammates/skip", "POST /v0/onboarding/complete"), server.asked)
+    }
+}

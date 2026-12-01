@@ -1,11 +1,8 @@
 packages:
-  - "packages/happy-app"
-  - "packages/happy-agent"
   - "packages/happy-cli"
   - "packages/happy-server"
   - "packages/happy-server-self-host"
   - "packages/happy-wire"
+  - "packages/happy-push-server"
+  - "packages/happy-agent"
   - "packages/pi-happy"
-  - "packages/happy-app-logs"
-  - "packages/happy-mobile-gym"
-  - "packages/expo-tailcat"

@@ -70,6 +70,8 @@ sealed interface AgentEvent {
     data class Message(val message: String) : AgentEvent
     data class LimitReached(val endsAt: Long) : AgentEvent
     data object Ready : AgentEvent
+    /** A turn that ended in an error: its [Ready], and the turn it ended stays marked failed. Never rendered. */
+    data object TurnFailed : AgentEvent
     /** The agent took the message with server id [ref] into context. Never rendered. */
     data class UserMessageAccepted(val ref: String) : AgentEvent
     data class UserMessageRejected(val ref: String, val reason: String) : AgentEvent
@@ -161,7 +163,7 @@ sealed interface ChatMessage {
         val codexItemId: String? = null,
         /** Sent, but the agent has not taken it into context yet; pinned to the bottom. */
         val pending: Boolean = false,
-        /** Terminal refusal from the daemon; this message never started a turn. */
+        /** Terminal refusal from the daemon (empty when nothing said why); this message never started a turn. */
         val sendError: String? = null,
         /** Position in the chat when that differs from [createdAt]. */
         val sortAt: Long? = null,

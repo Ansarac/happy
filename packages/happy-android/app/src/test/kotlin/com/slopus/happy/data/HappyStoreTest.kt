@@ -1,12 +1,21 @@
 package com.slopus.happy.data
 
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +33,55 @@ class HappyStoreTest {
 
     @After
     fun tearDown() = database.close()
+
+    /** Logout moves the store to another database and closes the old one while a read may still be on it. */
+    @Test
+    fun theAccountsKeptIntentsStayUntilTakenAndGoWithASignOut() {
+        assertNull(store.intents())
+        store.saveIntents("""[{"id":"i1","kind":"archive","target":"s1","createdAt":1}]""")
+        assertEquals("""[{"id":"i1","kind":"archive","target":"s1","createdAt":1}]""", store.intents())
+        store.saveIntents(null)
+        assertNull(store.intents())
+        store.saveIntents("[]")
+        store.clearAll()
+        assertNull(store.intents())
+    }
+
+    @Test
+    fun retiringADatabaseWaitsForTheReadOnIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val old = HappyDatabase(context, name = null)
+        val opened = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        // Stops a read just after it has taken the old database, before its query.
+        val pausing = object : SQLiteOpenHelper(context, null, null, 1) {
+            override fun onCreate(db: SQLiteDatabase) = Unit
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            override fun getWritableDatabase(): SQLiteDatabase = old.writableDatabase.also {
+                opened.countDown()
+                proceed.await()
+            }
+            override fun close() = old.close()
+        }
+        store.use(pausing)
+        val read = Executors.newSingleThreadExecutor().submit<Any?> { store.settings() }
+        assertTrue(opened.await(5, TimeUnit.SECONDS))
+
+        store.use(database)
+        val retired = Executors.newSingleThreadExecutor().submit { store.retire(pausing) }
+        try {
+            retired.get(200, TimeUnit.MILLISECONDS)
+            fail("closed under the read")
+        } catch (_: TimeoutException) {
+        }
+        proceed.countDown()
+
+        // The read finishes on the old database, which closes after it.
+        assertNull(read.get(5, TimeUnit.SECONDS))
+        retired.get(5, TimeUnit.SECONDS)
+        store.saveSettings(JsonObject(emptyMap()), 1)
+        assertEquals(1L, store.settings()?.version)
+    }
 
     @Test
     fun upsertKeepsTheNewerCopyAndTheMessageWatermark() {
@@ -65,6 +123,33 @@ class HappyStoreTest {
         store.retainSessions(setOf("b"))
         assertEquals(setOf("b"), store.sessionIds())
         assertEquals(emptyList<MessageRecord>(), store.messages("a"))
+    }
+
+    /**
+     * Build 167 stored whatever it decrypted: a row past the 2 MB cursor
+     * window threw SQLiteBlobTooBigException on every read of the chat, and
+     * the home list ran out of memory on agent states. Such a column reads
+     * as null; the rest of the session reads on, and the next write replaces it.
+     */
+    @Test
+    fun aColumnStoredPastTheCursorWindowReadsAsNullAndTheRestReadsOn() {
+        store.upsertSessions(listOf(session("a")))
+        store.insertMessages("a", listOf(message("a", 1), message("a", 3)))
+        val huge = """{"output":"${"x".repeat(3 * 1024 * 1024)}"}"""
+        database.writableDatabase.execSQL(
+            "INSERT INTO messages (session_id, seq, id, local_id, content, created_at, updated_at) VALUES ('a', 2, 'm2', NULL, ?, 2, 2)",
+            arrayOf(huge),
+        )
+        database.writableDatabase.execSQL("UPDATE sessions SET agent_state = ?, metadata = ? WHERE id = 'a'", arrayOf(huge, huge))
+
+        assertEquals(listOf("{}", null, "{}"), store.messages("a").map { it.contentJson })
+        val stored = store.sessions().single()
+        assertNull(stored.agentStateJson)
+        assertNull(stored.metadataJson)
+        assertEquals("key", stored.wrappedDataKey)
+
+        store.insertMessages("a", listOf(message("a", 2)))
+        assertEquals(listOf("{}", "{}", "{}"), store.messages("a").map { it.contentJson })
     }
 
     @Test

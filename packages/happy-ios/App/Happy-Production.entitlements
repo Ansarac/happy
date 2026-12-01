@@ -7,6 +7,10 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:app.happy.engineering</string>
+		<!-- Happy Cloud's invite links, https://happybases.com/join#<token>, in every variant: an
+		     invite opens in the installed app. The host's site association lists /join only. -->
+		<string>applinks:happybases.com</string>
+		<string>applinks:link.happy.page</string>
 	</array>
 </dict>
 </plist>

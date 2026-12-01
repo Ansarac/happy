@@ -8,7 +8,7 @@ import HappyWire
 /// info.tsx off the main thread: the session's own snapshot (never home's),
 /// and exactly which groups and rows each change touches.
 final class SessionInfoDerivationTests: XCTestCase {
-    typealias Fixture = TabletGroupedListTests
+    typealias Fixture = LegacyHomeFixtures
 
     static func detail(_ session: SessionRecord?, dataReady: Bool = true, composer: JSONValue = .object([:])) -> SessionDetailSnapshot {
         SessionDetailSnapshot(
@@ -40,7 +40,7 @@ final class SessionInfoDerivationTests: XCTestCase {
         let first = try XCTUnwrap(derive(Self.detail(Self.record)))
         XCTAssertEqual(first.output.frame.sections, [.quickActions, .details, .metadata, .activity, .raw])
         XCTAssertEqual(first.output.changes, SessionInfoChanges(
-            state: true, rebuilt: [.quickActions, .details, .metadata, .activity, .raw], title: true
+            state: true, rebuilt: [.quickActions, .details, .metadata, .activity, .raw], title: true, header: true
         ))
         XCTAssertEqual(first.output.frame.raw.map(\.kind), [.metadata, .session])
         // Release builds have no raw group.
@@ -68,7 +68,8 @@ final class SessionInfoDerivationTests: XCTestCase {
     }
 
     func testTheCheckoutStatusRebuildsOnlyTheQuickActions() throws {
-        let first = try XCTUnwrap(derive(Self.detail(Self.record)))
+        let clean = GitStatusParser.parse(status: "# branch.head main", unstagedNumstat: "")
+        let first = try XCTUnwrap(derive(Self.detail(Self.record), git: clean))
         var status = GitStatusParser.parse(status: "# branch.head main\n1 .M N... 100644 100644 100644 abc def a.swift", unstagedNumstat: "4\t2\ta.swift")
         status.lastUpdatedAt = 1
         let update = try XCTUnwrap(derive(Self.detail(Self.record), git: status, after: first.state))
@@ -78,11 +79,19 @@ final class SessionInfoDerivationTests: XCTestCase {
         XCTAssertNil(derive(Self.detail(Self.record), git: status, after: update.state))
     }
 
+    func testALiveBranchAlsoRebuildsTheMetadata() throws {
+        let first = try XCTUnwrap(derive(Self.detail(Self.record)))
+        let status = GitStatusParser.parse(status: "# branch.head main", unstagedNumstat: "")
+        let update = try XCTUnwrap(derive(Self.detail(Self.record), git: status, after: first.state))
+        XCTAssertEqual(update.output.changes, SessionInfoChanges(rebuilt: [.quickActions, .metadata]))
+        XCTAssertEqual(update.output.frame.model?.branch, "main")
+    }
+
     /// Home's record gives the title the first frame shows, so the screen's
     /// own snapshot, holding the same record, changes no title.
     func testHomesRecordSeedsTheTitleTheFirstFrameShows() throws {
         let untitled = Fixture.session("s2", machine: "m1", path: "/work/other")
-        let home = HomeSnapshot(machines: MachinesSnapshot(synced: true, machines: []), sessions: [untitled, Self.record])
+        let home = LegacyHomeSnapshot(machines: MachinesSnapshot(synced: true, machines: []), sessions: [untitled, Self.record])
         for record in [Self.record, untitled] {
             let seed = try XCTUnwrap(SessionInfoSeed(home, sessionId: record.id))
             let first = try XCTUnwrap(derive(Self.detail(record)))
@@ -140,7 +149,7 @@ final class SessionInfoDerivationTests: XCTestCase {
 /// the list cursor and its composer, fetched and compared off the main
 /// thread.
 final class SessionDetailSnapshotTests: XCTestCase {
-    typealias Fixture = TabletGroupedListTests
+    typealias Fixture = LegacyHomeFixtures
 
     private func store() throws -> LocalStore {
         let store = try LocalStore.inMemory()

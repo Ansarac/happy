@@ -25,7 +25,7 @@ public enum ChatFace: Hashable, Sendable {
     case menloBold
     /// Menlo with `fontStyle: 'italic'`.
     case menloItalic
-    /// Desktop's UI face (Stem Cells), at a weight.
+    /// Desktop's UI face (V2), at a weight.
     case figtree(ChatWeight)
     /// Figtree slanted, as a browser draws `em` in a face with no italic.
     case figtreeOblique(ChatWeight)
@@ -221,11 +221,11 @@ public enum ChatTextStyles {
         default: ChatTextStyle(.plex(.semiBold), size: 16, lineHeight: 24)
         }
     }
-    /// Stem Cells' agent text, as desktop's Message sets it: Figtree 16/24.
-    public static let stemCellsText = ChatTextStyle(.figtree(.regular), size: 16, lineHeight: 24)
+    /// V2' agent text, as desktop's Message sets it: Figtree 16/24.
+    public static let text = ChatTextStyle(.figtree(.regular), size: 16, lineHeight: 24)
     /// Desktop's heading ramp: all 600 on 24 but h1's 900 (Figtree Bold
     /// here, its heaviest bundled), h2 at 20, h3 on 28.
-    public static func stemCellsHeader(_ level: Int) -> ChatTextStyle {
+    public static func header(_ level: Int) -> ChatTextStyle {
         switch level {
         case 1: ChatTextStyle(.figtree(.bold), size: 16, lineHeight: 24)
         case 2: ChatTextStyle(.figtree(.semibold), size: 20, lineHeight: 24)
@@ -239,6 +239,8 @@ public enum ChatTextStyles {
     public static let tableHeader = ChatTextStyle(.plex(.semiBold), size: 16, lineHeight: 24)
     public static let tableCell = ChatTextStyle(.plex(.regular), size: 16, lineHeight: 24)
     public static let option = ChatTextStyle(.plex(.regular), size: 16, lineHeight: 24)
+    /// A Happy link shown as a button: a normal RoundButton's title.
+    public static let linkButton = ChatTextStyle(TextStyles.roundButton(.normal, display: .filled))
     public static let imageCaption = ChatTextStyle(.plex(.regular), size: 14, lineHeight: 20)
 
     // MessageView.tsx
@@ -301,8 +303,6 @@ public enum ChatTextStyles {
     // ChatHeaderView.tsx, in the glass capsule (mobileSubtitle: 14 high)
     public static let headerTitle = ChatTextStyle(.plex(.semiBold), size: 16, lineHeight: 20)
     public static let headerSubtitle = ChatTextStyle(.plex(.regular), size: 12, lineHeight: 14)
-    /// Without glass (a tablet) the subtitle keeps its own 16.
-    public static let headerPlainSubtitle = ChatTextStyle(.plex(.regular), size: 12, lineHeight: 16)
 
     // EmptyMessages.tsx
     public static let emptyHost = ChatTextStyle(.plex(.semiBold), size: 18)

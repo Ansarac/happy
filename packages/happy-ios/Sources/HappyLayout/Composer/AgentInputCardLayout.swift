@@ -7,16 +7,32 @@ import CoreGraphics
 /// and HomeDock.tsx's focused composer, which share every metric):
 ///
 ///     ┌ hairline ──────────────────────────────────────── r 30 ┐
-///     │ 10 [attachments 64, 8 below, 8 in]                  10 │ 8 top
+///     │ 18 [photos 64, 8 apart, 8 below] 18                    │ 18 top
 ///     │    8 text (30…120 with its 4 + 4, then scrolls)  8     │ input 44+
 ///     │    [+42] 2 [ permission ··· model · effort ] 2 8 [42]  │ row 42
 ///     └────────────────────────────────────────────────────────┘ 8 bottom
+///
+/// The photos start where the text does, and are as far down from the
+/// card's top as that is in from its side; each remove button hangs over
+/// its photo's corner inside the strip, so none is cut.
+///
+/// `compact` puts the text in the action row, for a screen too short for
+/// the card (the chat on a phone held sideways, keyboard up):
+///
+///     │ 8 [+42] 2 [ text (two lines, then scrolls) ] 2 [opt 42] 8 [42] 8 │ row 44+
+///
+/// The chips go behind the options button (`options`), which opens them;
+/// the buttons keep to the row's foot as the text grows. `compactLines`
+/// lets the text grow further before it scrolls (the "+" sheet's caption
+/// shows five, as the full card does).
 ///
 /// Frames are in the card's bounds. `middleContent` is in `middle`'s.
 public struct AgentInputCardLayout: Equatable, Sendable {
     public enum Metrics {
         // AgentInputAttachmentStrip
         public static let attachmentSize: CGFloat = 64
+        /// Between dictated words and the recording circle over send.
+        public static let recordingTextGap: CGFloat = 8
         public static let attachmentGap: CGFloat = 8
         public static let attachmentStripPaddingH: CGFloat = 4
         public static let attachmentStripMarginH: CGFloat = 8
@@ -40,6 +56,28 @@ public struct AgentInputCardLayout: Equatable, Sendable {
         public static let disabledChipOpacity: CGFloat = 0.58
         /// `MultiTextInput`'s `opacity: editable ? 1 : 0.58`.
         public static let readOnlyTextOpacity: CGFloat = 0.58
+        /// The full-screen editor's button's glyph, once the text is past
+        /// the lines the card shows (Telegram's expand). The button is
+        /// send's size, in send's column.
+        public static let expandIconSize: CGFloat = 18
+    }
+
+    /// Where the thumbnails sit in the strip's scrolling content: the first
+    /// `leading` in and `top` down, and the content ending `trailing` past
+    /// the last.
+    public struct AttachmentInsets: Equatable, Sendable {
+        public var leading: CGFloat
+        public var top: CGFloat
+        public var trailing: CGFloat
+
+        public init(leading: CGFloat, top: CGFloat, trailing: CGFloat) {
+            self.leading = leading
+            self.top = top
+            self.trailing = trailing
+        }
+
+        /// The desktop panel's strip: 4 in at both ends, flush with its top.
+        public static let panel = AttachmentInsets(leading: Metrics.attachmentStripPaddingH, top: 0, trailing: Metrics.attachmentStripPaddingH)
     }
 
     /// A chip's label (or glyph), measured on one line.
@@ -80,6 +118,22 @@ public struct AgentInputCardLayout: Equatable, Sendable {
         /// the rest says; the middle box stays, empty, and send keeps its
         /// place.
         public var zenMode: Bool
+        /// The full-screen editor's button, shown once the text scrolls.
+        public var offersExpand: Bool
+        /// One row: the text between add and the options button
+        /// (`compactTextCap`), the chips behind that button.
+        public var compact: Bool
+        /// The lines the compact row shows before its text scrolls.
+        public var compactLines: Int
+        /// Dictation is writing into the text while the recording circle
+        /// (`RecordMotion.Metrics.innerDiameter`) stands centred on send:
+        /// the text wraps clear of the circle, so the newest words show.
+        public var recording: Bool
+
+        /// The compact card's options button: there whenever a chip is.
+        public var showsOptions: Bool {
+            !zenMode && (permission != nil || model != nil || effort != nil)
+        }
 
         public init(
             width: CGFloat,
@@ -96,7 +150,11 @@ public struct AgentInputCardLayout: Equatable, Sendable {
             modelIsMenu: Bool = true,
             effort: Chip? = nil,
             separator: CGSize = .zero,
-            zenMode: Bool = false
+            zenMode: Bool = false,
+            offersExpand: Bool = false,
+            compact: Bool = false,
+            compactLines: Int = 2,
+            recording: Bool = false
         ) {
             self.width = width
             self.metrics = metrics
@@ -113,6 +171,10 @@ public struct AgentInputCardLayout: Equatable, Sendable {
             self.effort = effort
             self.separator = separator
             self.zenMode = zenMode
+            self.offersExpand = offersExpand
+            self.compact = compact
+            self.compactLines = compactLines
+            self.recording = recording
         }
     }
 
@@ -138,19 +200,33 @@ public struct AgentInputCardLayout: Equatable, Sendable {
     }
 
     public var size: CGSize
-    /// The horizontal strip (a scroll view); its thumbnails come from
-    /// `attachmentThumbnails(count:)`.
+    /// The horizontal strip (a scroll view) across the card; its thumbnails
+    /// come from `attachmentThumbnails(count:insets:)` with `attachmentInsets`.
     public var attachments: CGRect?
+    public var attachmentInsets: AttachmentInsets
     public var inputContainer: CGRect
-    /// The text view, its 4 + 4 padding included.
+    /// The text view, its padding (`textPaddingTop`, `textPaddingBottom`)
+    /// included.
     public var text: CGRect
     public var textScrolls: Bool
+    /// The text view's own padding above and below its text: 4 + 4, but
+    /// none on the compact card once its text scrolls, where `text` is
+    /// just its two lines.
+    public var textPaddingTop: CGFloat
+    public var textPaddingBottom: CGFloat
+    /// The full-screen editor's button, over the text's top right corner;
+    /// nil until the text is taller than the card shows.
+    public var expand: CGRect?
+    /// Room the text keeps clear at its right for `expand`, inside its frame.
+    public var textTrailingInset: CGFloat
     public var actionRow: CGRect
     public var add: CGRect?
     /// The box between add and send. It clips what it holds.
     public var middle: CGRect
     public var middleContent: MiddleContent
     public var primary: CGRect
+    /// The compact card's options button; nil on the full card.
+    public var options: CGRect?
 
     public init(_ input: Input) {
         typealias M = Metrics
@@ -160,21 +236,91 @@ public struct AgentInputCardLayout: Equatable, Sendable {
         let contentX = border + metrics.shellInset
         let contentWidth = max(0, width - 2 * border - 2 * metrics.shellInset)
         var y = border + metrics.shellPaddingTop
+        let insets = AgentInputInsets(shellInset: metrics.shellInset, actionSize: metrics.actionSize, addIconSize: metrics.addIconSize)
 
+        // The strip runs edge to edge, so photos scroll under the card's
+        // side; it starts the overhang above the photos for their buttons.
+        let textLeft = contentX + insets.inputContainerPaddingLeft
+        let inside = textLeft - border
         if input.attachmentCount > 0 {
+            let photoTop = textLeft
             attachments = CGRect(
-                x: contentX + M.attachmentStripMarginH,
-                y: y,
-                width: max(0, contentWidth - 2 * M.attachmentStripMarginH),
-                height: M.attachmentSize
+                x: border,
+                y: photoTop - M.attachmentRemoveOverhang,
+                width: max(0, width - 2 * border),
+                height: M.attachmentRemoveOverhang + M.attachmentSize
             )
-            y += M.attachmentSize + M.attachmentStripMarginBottom
+            y = photoTop + M.attachmentSize + M.attachmentStripMarginBottom
         } else {
             attachments = nil
         }
+        attachmentInsets = AttachmentInsets(leading: inside, top: M.attachmentRemoveOverhang, trailing: inside)
+
+        if input.compact {
+            let columns = Self.compactColumns(width: width, borderWidth: border, metrics: metrics, input: input)
+            let lineHeight = input.lineHeight ?? metrics.inputLineHeight
+            let text = MultiTextInputLayout(
+                contentHeight: input.textContentHeight,
+                hasText: input.hasText,
+                maxHeight: Self.compactTextCap(lineHeight: lineHeight, lines: input.compactLines, metrics: metrics),
+                lineHeight: lineHeight,
+                paddingTop: metrics.inputPaddingTop,
+                paddingBottom: metrics.inputPaddingBottom
+            )
+            let minimum = input.inputMinHeight ?? metrics.inputMinHeight
+            let containerHeight = max(minimum, text.height + metrics.inputPaddingTop + metrics.inputPaddingBottom)
+            inputContainer = CGRect(x: columns.containerX, y: y, width: columns.containerWidth, height: containerHeight)
+            var textFrame = CGRect(
+                x: columns.containerX + insets.inputContainerPaddingLeft,
+                y: y + metrics.inputPaddingTop + (containerHeight - metrics.inputPaddingTop - metrics.inputPaddingBottom - text.height) / 2,
+                width: Self.textWidth(input),
+                height: text.height
+            )
+            textScrolls = text.scrollEnabled
+            if textScrolls {
+                // Scrolled, the text shows its lines and nothing else: no
+                // padding inside to scroll away and bare part of a line at
+                // the top. Following the caret then rests on whole lines.
+                let lines = CGFloat(max(1, input.compactLines)) * lineHeight
+                textFrame.origin.y += metrics.inputPaddingTop + (textFrame.height - metrics.inputPaddingTop - metrics.inputPaddingBottom - lines) / 2
+                textFrame.size.height = lines
+                textPaddingTop = 0
+                textPaddingBottom = 0
+            } else {
+                textPaddingTop = metrics.inputPaddingTop
+                textPaddingBottom = metrics.inputPaddingBottom
+            }
+            self.text = textFrame
+            if input.offersExpand, textScrolls {
+                let size = metrics.primaryActionSize
+                let expand = CGRect(x: inputContainer.maxX - size, y: inputContainer.minY, width: size, height: size)
+                self.expand = expand
+                textTrailingInset = max(0, self.text.maxX - expand.minX)
+            } else {
+                expand = nil
+                textTrailingInset = 0
+            }
+            // The buttons stand where they do beside one line, however
+            // many the text grows to.
+            let centreY = y + containerHeight - minimum / 2
+            func button(_ x: CGFloat, _ size: CGFloat) -> CGRect {
+                CGRect(x: x, y: centreY - size / 2, width: size, height: size)
+            }
+            actionRow = CGRect(x: contentX, y: y, width: contentWidth, height: containerHeight)
+            add = columns.add.map { button($0, metrics.actionSize) }
+            options = columns.options.map { button($0, metrics.actionSize) }
+            primary = button(columns.primary, metrics.primaryActionSize)
+            middle = CGRect(x: inputContainer.maxX, y: y, width: 0, height: containerHeight)
+            middleContent = MiddleContent()
+            y += containerHeight + metrics.shellPaddingBottom + border
+            size = CGSize(width: width, height: y)
+            return
+        }
+        options = nil
+        textPaddingTop = metrics.inputPaddingTop
+        textPaddingBottom = metrics.inputPaddingBottom
 
         // The input container centres the text view in its padding box.
-        let insets = AgentInputInsets(shellInset: metrics.shellInset, actionSize: metrics.actionSize, addIconSize: metrics.addIconSize)
         let text = MultiTextInputLayout(
             contentHeight: input.textContentHeight,
             hasText: input.hasText,
@@ -192,10 +338,23 @@ public struct AgentInputCardLayout: Equatable, Sendable {
         self.text = CGRect(
             x: contentX + insets.inputContainerPaddingLeft,
             y: y + metrics.inputPaddingTop + (innerHeight - text.height) / 2,
-            width: max(0, contentWidth - insets.inputContainerPaddingLeft - insets.inputContainerPaddingRight),
+            width: Self.textWidth(input),
             height: text.height
         )
         textScrolls = text.scrollEnabled
+        // Past the lines the card shows (the sixth on): send's size, over
+        // send in its column, at the input's top (the card's top, 8 in, as
+        // send is 8 in from its foot, unless photos are above); the lines
+        // wrap clear of it.
+        if input.offersExpand, textScrolls {
+            let size = metrics.primaryActionSize
+            let expand = CGRect(x: contentX + contentWidth - size, y: inputContainer.minY, width: size, height: size)
+            self.expand = expand
+            textTrailingInset = max(0, self.text.maxX - expand.minX)
+        } else {
+            expand = nil
+            textTrailingInset = 0
+        }
         y += containerHeight
 
         // [+] [middle, flex 1] [send, 8 margin], 2 apart.
@@ -257,7 +416,7 @@ public struct AgentInputCardLayout: Equatable, Sendable {
             modelStyle.resolvedPaddingLeft + $0.labelSize.width + modelStyle.resolvedPaddingRight
         } ?? 0
         let effortWidth = input.effort.map {
-            max(effort.frame.minWidth ?? 0, effort.content.resolvedPaddingLeft + $0.labelSize.width + effort.content.resolvedPaddingRight)
+            effort.content.resolvedPaddingLeft + $0.labelSize.width + effort.content.resolvedPaddingRight
         }
 
         // The spacer is always there; so is the model's slot.
@@ -310,24 +469,81 @@ public struct AgentInputCardLayout: Equatable, Sendable {
         return content
     }
 
+    /// The compact card's text cap, its padding included: `lines` show
+    /// (two by default), and the next scrolls, as the full card's 120 shows
+    /// five (and 2).
+    public static func compactTextCap(lineHeight: CGFloat, lines: Int = 2, metrics: MobileComposerMetrics = .mobile) -> CGFloat {
+        CGFloat(max(1, lines)) * lineHeight + metrics.inputPaddingTop + metrics.inputPaddingBottom + 2
+    }
+
+    /// Where the compact card's columns start: add, the text's container
+    /// and how wide it is, the options button and send.
+    public struct CompactColumns: Equatable, Sendable {
+        public var add: CGFloat?
+        public var containerX: CGFloat
+        public var containerWidth: CGFloat
+        public var options: CGFloat?
+        public var primary: CGFloat
+    }
+
+    public static func compactColumns(width: CGFloat, borderWidth: CGFloat, metrics: MobileComposerMetrics, input: Input) -> CompactColumns {
+        let border = max(0, borderWidth)
+        let contentX = border + metrics.shellInset
+        let contentMaxX = max(contentX, width - border - metrics.shellInset)
+        let gap = metrics.actionRowGeometry.gap ?? 0
+        let primary = contentMaxX - metrics.primaryActionSize
+        let options = input.showsOptions ? primary - metrics.primaryActionMarginLeft - metrics.actionSize : nil
+        let containerMaxX = (options ?? primary - metrics.primaryActionMarginLeft) - gap
+        let add = input.showsAdd && !input.zenMode ? contentX : nil
+        let containerX = add.map { $0 + metrics.actionSize + gap } ?? contentX
+        return CompactColumns(add: add, containerX: containerX, containerWidth: max(0, containerMaxX - containerX), options: options, primary: primary)
+    }
+
+    /// The width the text wraps at, inside its container: what its height
+    /// is measured at.
+    public static func textWidth(_ input: Input) -> CGFloat {
+        let metrics = input.metrics
+        let border = max(0, input.borderWidth)
+        let insets = AgentInputInsets(shellInset: metrics.shellInset, actionSize: metrics.actionSize, addIconSize: metrics.addIconSize)
+        let contentX = border + metrics.shellInset
+        let containerX: CGFloat
+        let containerWidth: CGFloat
+        let primaryX: CGFloat
+        if input.compact {
+            let columns = compactColumns(width: max(0, input.width), borderWidth: border, metrics: metrics, input: input)
+            (containerX, containerWidth, primaryX) = (columns.containerX, columns.containerWidth, columns.primary)
+        } else {
+            containerWidth = max(0, input.width - 2 * border - 2 * metrics.shellInset)
+            (containerX, primaryX) = (contentX, contentX + containerWidth - metrics.primaryActionSize)
+        }
+        let width = max(0, containerWidth - insets.inputContainerPaddingLeft - insets.inputContainerPaddingRight)
+        guard input.recording else { return width }
+        // Send is the circle's centre; the words stop a gap short of it.
+        let circleMinX = primaryX + metrics.primaryActionSize / 2 - RecordMotion.Metrics.innerDiameter / 2
+        let textX = containerX + insets.inputContainerPaddingLeft
+        return max(0, min(width, circleMinX - Metrics.recordingTextGap - textX))
+    }
+
     /// The thumbnails in the attachment strip's scrolling content, and that
-    /// content's width: 4 in, 64pt squares 8 apart.
-    public static func attachmentThumbnails(count: Int) -> (frames: [CGRect], contentWidth: CGFloat) {
+    /// content's width: 64pt squares 8 apart, placed by `insets`.
+    public static func attachmentThumbnails(count: Int, insets: AttachmentInsets = .panel) -> (frames: [CGRect], contentWidth: CGFloat) {
         typealias M = Metrics
         let count = max(0, count)
         let frames = (0..<count).map { index in
             CGRect(
-                x: M.attachmentStripPaddingH + CGFloat(index) * (M.attachmentSize + M.attachmentGap),
-                y: 0,
+                x: insets.leading + CGFloat(index) * (M.attachmentSize + M.attachmentGap),
+                y: insets.top,
                 width: M.attachmentSize,
                 height: M.attachmentSize
             )
         }
-        let contentWidth = count > 0
-            ? 2 * M.attachmentStripPaddingH + CGFloat(count) * M.attachmentSize + CGFloat(count - 1) * M.attachmentGap
-            : 0
+        let contentWidth = frames.last.map { $0.maxX + insets.trailing } ?? 0
         return (frames, contentWidth)
     }
+
+    /// The ring over a thumbnail still being read, in the thumbnail:
+    /// Telegram's small disc, centred (`UploadRingLayout`).
+    public static let attachmentProgress = UploadRingLayout.disc(in: CGSize(width: Metrics.attachmentSize, height: Metrics.attachmentSize))
 
     /// A thumbnail's remove button, in the thumbnail: 18pt, 6 over its
     /// top-right corner.

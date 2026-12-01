@@ -1,11 +1,8 @@
 package com.slopus.happy.journeys
 
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -14,21 +11,20 @@ import com.slopus.happy.ui.HappyApp
 import com.slopus.happy.ui.PHONE
 import com.slopus.happy.ui.assertActionsLabelled
 import com.slopus.happy.ui.chat.ChatScreenTags
-import com.slopus.happy.ui.home.BotFaceTags
+import com.slopus.happy.ui.connect.DeepLinks
+import com.slopus.happy.ui.connect.parseDeepLink
+import com.slopus.happy.ui.home.BotKindTags
 import com.slopus.happy.ui.home.FlatRowTags
 import com.slopus.happy.ui.home.HomeDockTags
 import com.slopus.happy.ui.node
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,11 +32,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Bots in the dock: on a Happy Agent that publishes `capabilities.bots` the
- * dock offers Session | Bot; a named bot with a picked face is created on
- * it. Its face upload fails, so "Picture not set" offers to try again on the
- * bot already made, which uploads the face and has the bot wear it, and the
- * bot's chat opens; no second bot is made.
+ * Bots: no bot is made from the phone for now (Kirill). On a Happy Agent
+ * that publishes `capabilities.bots` the new-session screen (`/new`)
+ * offers no Session | Bot, and its send starts a session with the text.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -55,10 +49,8 @@ class BotJourneyTest {
     @After
     fun tearDown() = journey.close()
 
-    private fun dialogButton(text: String) = rule.onNode(hasText(text) and hasClickAction() and hasAnyAncestor(isDialog()))
-
     @Test
-    fun createABotAndRetryItsFace() {
+    fun newOffersNoBot() {
         server.addMachine(
             AGENT,
             buildJsonObject {
@@ -82,50 +74,32 @@ class BotJourneyTest {
         )
         journey.session("s0", updatedAt = 100, title = "Existing chat")
         val spawns = journey.rpc(AGENT, "spawn-happy-session") {
-            server.addSession(BOT, updatedAt = 90_000, metadata = Journey.sessionMetadata("/h", "Release Bot", machineId = AGENT))
-            buildJsonObject { put("type", "success"); put("sessionId", BOT) }
+            server.addSession(NEW, updatedAt = 90_000, metadata = Journey.sessionMetadata("/h", "Ship it", machineId = AGENT))
+            buildJsonObject { put("type", "success"); put("sessionId", NEW) }
         }
-        val avatars = journey.rpc(BOT, "setAvatar") { buildJsonObject { put("success", true) } }
-        // The first upload of the face is refused.
-        synchronized(server) { server.failAttachmentUploads += 413 }
 
         val graph = journey.graph()
         journey.signIn(graph)
         rule.setContent { HappyApp(graph) }
         rule.waitFor(FlatRowTags.ROW)
 
-        // Session | Bot: a bot, named, wearing the third face.
-        rule.node(HomeDockTags.CAPSULE).performClick()
-        rule.waitFor(BotFaceTags.kind(true))
-        rule.node(BotFaceTags.kind(true)).performClick()
-        rule.waitFor(BotFaceTags.PICKER)
-        rule.node(BotFaceTags.face(2)).performClick()
-        rule.node(HomeDockTags.INPUT).performTextInput("Release Bot")
+        DeepLinks.offer(parseDeepLink("happy://new")!!)
+        rule.waitFor(HomeDockTags.INPUT)
+        rule.waitForIdle()
+        rule.node(BotKindTags.KIND).assertDoesNotExist()
+        rule.node(HomeDockTags.INPUT).performTextInput("Ship it")
         rule.assertActionsLabelled()
-        rule.onNode(hasContentDescription("Create bot") and hasClickAction(), useUnmergedTree = true).performClick()
+        rule.onNode(hasContentDescription("Create bot"), useUnmergedTree = true).assertDoesNotExist()
+        rule.onNode(hasContentDescription("Send") and hasClickAction(), useUnmergedTree = true).performClick()
 
-        // Made, but without its face: try again on the same bot.
-        rule.waitForText("Picture not set")
-        rule.waitForText("Release Bot is ready, but its picture couldn’t be uploaded", substring = true)
-        rule.assertActionsLabelled()
-        assertTrue(avatars.isEmpty())
-        dialogButton("Try again").performClick()
-        rule.waitUntil(10_000) { avatars.isNotEmpty() }
         rule.waitFor(ChatScreenTags.SCREEN)
 
-        assertEquals(1, spawns.size)
         val spawn = spawns.single()
-        assertEquals("happy-agent-spawn", spawn["type"]!!.jsonPrimitive.content)
-        assertTrue(spawn.toString(), "Release Bot" in spawn["target"]!!.jsonObject.toString())
-        val avatar = avatars.single()
-        assertEquals("image/png", avatar["mimeType"]!!.jsonPrimitive.content)
-        assertTrue(avatar["ref"]!!.jsonPrimitive.content in server.attachments)
-        // No first message: a bot is made, not asked.
-        assertTrue(server.sentRecords(BOT).isEmpty())
+        assertFalse(spawn.toString(), "\"bot\"" in spawn.toString())
     }
 
     private companion object {
         const val AGENT = "agent1"
-        const val BOT = "bot1"
+        const val NEW = "s1"
     }
 }

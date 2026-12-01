@@ -1,0 +1,394 @@
+package com.slopus.happy.agent
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Everything an agent connection's home is drawn from, kept as the agent
+ * sent it so the journal's `changes` merge straight in (API.md, "Event
+ * types"): projects, workspaces, bots, tasks, the caller's task
+ * memberships, Surfaces, and every conversation by id. Immutable; each change is a
+ * new copy. Agents embedded in their owners are also indexed in [agents],
+ * where the copy with the greater `version` wins, so a delayed owner
+ * snapshot never undoes a newer `agent.updated`.
+ */
+@Serializable
+data class AgentCatalog(
+    val projects: Map<String, JsonObject> = emptyMap(),
+    val workspaces: Map<String, JsonObject> = emptyMap(),
+    val bots: Map<String, JsonObject> = emptyMap(),
+    val tasks: Map<String, JsonObject> = emptyMap(),
+    /** By task id: the caller's memberships, which say which tasks are in their list and where. */
+    val memberships: Map<String, JsonObject> = emptyMap(),
+    val agents: Map<String, JsonObject> = emptyMap(),
+    /** Every Surface, each with its `members` (`userId`, `orderKey`); the person's own are the ones they joined. */
+    val surfaces: Map<String, JsonObject> = emptyMap(),
+    /** The person this phone is paired for (`profile.userId`). */
+    val userId: String? = null,
+    /** Their profile photo's ThumbHash, the bytes at `/v0/profile/photo`; null without one. */
+    val profilePhoto: String? = null,
+    /**
+     * The person's user settings by key, each the whole setting object as
+     * the agent confirmed it (`key`, `value`, `updatedAt`, `version`); the
+     * copy with the greater `version` wins (API.md, "Keeping a copy").
+     */
+    val settings: Map<String, JsonObject> = emptyMap(),
+    /** Settings changed on this phone and not yet answered, by key: shown over [settings] until they are. */
+    val pendingSettings: Map<String, PendingSetting> = emptyMap(),
+    /** The journal position everything here is current to. */
+    val cursor: String? = null,
+    /** A snapshot has been read (or the cached one restored). */
+    val loaded: Boolean = false,
+    /** Whether this daemon's bootstrap provides the person's user settings. */
+    val userSettingsSupported: Boolean = false,
+) {
+    /** A change to one setting made here: what it sets, its `mutationId`, and when the person made it. */
+    @Serializable
+    data class PendingSetting(val value: JsonElement, val mutationId: String, val updatedAt: Long)
+
+    /** Every setting's value, a change made here over the agent's. A cleared setting is [JsonNull]. */
+    val settingValues: Map<String, JsonElement>
+        get() = settings.mapValues { it.value["value"] ?: JsonNull } + pendingSettings.mapValues { it.value.value }
+
+    /** Desktop's Hide projects (iOS's `DesktopSettingKeys.projectsHidden`): home leaves the projects out. */
+    val projectsHidden: Boolean get() = DesktopSettings.projectsHidden(settingValues)
+
+    /** [setting] (a setting object) kept unless the copy here has a greater `version`. */
+    fun withSetting(setting: JsonObject): AgentCatalog {
+        val merged = mergeSettings(settings, listOf(setting))
+        return if (merged == settings) this else copy(settings = merged)
+    }
+
+    /** A change made here to [key], shown at once and sent when the link is up. */
+    fun withPendingSetting(key: String, value: JsonElement, mutationId: String, updatedAt: Long): AgentCatalog =
+        copy(pendingSettings = pendingSettings + (key to PendingSetting(value, mutationId, updatedAt)))
+
+    /**
+     * The agent answered [mutationId]'s write to [key] with [setting]: kept,
+     * and the change made here goes unless a later one for the key replaced it.
+     */
+    fun settingAcknowledged(key: String, mutationId: String, setting: JsonObject?): AgentCatalog {
+        val kept = setting?.let { withSetting(it) } ?: this
+        return if (kept.pendingSettings[key]?.mutationId == mutationId) kept.copy(pendingSettings = kept.pendingSettings - key) else kept
+    }
+
+    /**
+     * The resources a broken version chain left behind, to read again;
+     * [SNAPSHOT], the whole snapshot (what a Surface event changed).
+     */
+    data class Stale(val kind: String, val id: String) {
+        companion object {
+            const val SNAPSHOT = "snapshot"
+        }
+    }
+
+    /** The result of applying one event: the new catalog and what must be refetched. */
+    data class Applied(val catalog: AgentCatalog, val stale: List<Stale> = emptyList())
+
+    fun agent(id: String): WireAgent? = agents[id]?.let(::decodeAgent)
+
+    /** The person's profile as read again: its photo. */
+    fun withProfile(profile: JsonObject): AgentCatalog = photoOf(profile).let { if (it == profilePhoto) this else copy(profilePhoto = it) }
+
+    private fun photoOf(profile: JsonObject?): String? = (profile?.get("photo") as? JsonObject)?.string("thumbhash")
+
+    /** The whole snapshot from `GET /v0/bootstrap/desktop`, replacing what was here. */
+    fun withBootstrap(bootstrap: WireDesktopBootstrap): AgentCatalog {
+        val index = HashMap<String, JsonObject>()
+        fun owners(list: List<JsonObject>) = list.mapNotNull { owner -> owner.string("id")?.let { it to indexOwner(owner, index) } }.toMap()
+        // Agents read anew win over older cached copies, never over newer ones a live event left.
+        agents.forEach { (id, agent) -> index[id] = agent }
+        return AgentCatalog(
+            projects = owners(bootstrap.projects),
+            workspaces = owners(bootstrap.workspaces),
+            bots = owners(bootstrap.bots),
+            tasks = owners(bootstrap.tasks),
+            memberships = bootstrap.taskMemberships.mapNotNull { m -> m.string("taskId")?.let { it to m } }.toMap(),
+            agents = index,
+            surfaces = bootstrap.surfaces.orEmpty().mapNotNull { s -> s.string("id")?.let { it to s } }.toMap(),
+            userId = bootstrap.profile?.string("userId"),
+            profilePhoto = photoOf(bootstrap.profile),
+            // Merged by version rather than replaced: a snapshot read while a
+            // write was answered never undoes the newer copy. Nothing is lost
+            // that way, as a cleared setting stays a setting with a null value.
+            settings = bootstrap.userSettings?.let { mergeSettings(settings, it) } ?: settings,
+            pendingSettings = pendingSettings,
+            // The snapshot's cursor is taken whatever it sorts against the one held ([withHello]);
+            // an empty one (the cluster's event Redis unreachable) names no place, so the stream's stays.
+            cursor = bootstrap.cursor?.takeIf { it.isNotEmpty() } ?: cursor,
+            loaded = true,
+            userSettingsSupported = bootstrap.userSettings != null,
+        )
+    }
+
+    /**
+     * The snapshot, and then again every event in [since] (those applied while it was read) past
+     * its cursor: the snapshot already holds those at or below it, and replaces the copies the
+     * newer ones left, so without them a newer change would be undone until its resource changed
+     * again. Replaying is free for the rest, which versions decide. An empty cursor covers nothing.
+     */
+    fun withBootstrap(bootstrap: WireDesktopBootstrap, since: List<AgentEvent>): AgentCatalog {
+        val covered = bootstrap.cursor?.takeIf { it.isNotEmpty() }
+        return since.fold(withBootstrap(bootstrap)) { catalog, event ->
+            val at = event.cursor
+            if (covered != null && at != null && at.isNotEmpty() && at <= covered) catalog else catalog.apply(event).catalog
+        }
+    }
+
+    /** A task as `POST /v0/tasks` or `GET /v0/tasks/:id` answered it, with the caller's membership. */
+    fun withTask(task: JsonObject, membership: JsonObject? = null): AgentCatalog {
+        val id = task.string("id") ?: return this
+        val index = HashMap(agents)
+        if (!newer(task, tasks[id])) return this
+        val kept = indexOwner(task, index)
+        val joined = membership ?: memberships[id]
+            ?: JsonObject(mapOf("taskId" to JsonPrimitive(id), "orderKey" to JsonPrimitive(topOrderKey())))
+        return copy(tasks = tasks + (id to kept), memberships = memberships + (id to joined), agents = index)
+    }
+
+    /** One conversation as read on its own (bootstrap, `GET /v0/agents/:id`); the newer copy wins. */
+    fun withAgent(agent: JsonObject): AgentCatalog {
+        val index = HashMap(agents)
+        putAgent(agent, index)
+        return if (index == agents) this else copy(agents = index)
+    }
+
+    /** The person left [surfaceId]: out of their list until a snapshot says otherwise; still in the catalog. */
+    fun withoutSurface(surfaceId: String): AgentCatalog {
+        val surface = surfaces[surfaceId] ?: return this
+        val members = (surface["members"] as? JsonArray).orEmpty()
+        val left = members.filterNot { it is JsonObject && it.string("userId") == userId }
+        if (left.size == members.size) return this
+        return copy(surfaces = surfaces + (surfaceId to JsonObject(surface + ("members" to JsonArray(left)))))
+    }
+
+    /**
+     * The person joined [surfaceId] (desktop's optimistic `surfaceJoin`): it
+     * goes last in their list until the computer's answer or a snapshot
+     * places it.
+     */
+    fun withJoinedSurface(surfaceId: String): AgentCatalog {
+        val surface = surfaces[surfaceId] ?: return this
+        val user = userId
+        val members = (surface["members"] as? JsonArray).orEmpty()
+        if (members.any { (it as? JsonObject)?.string("userId") == user }) return this
+        // Decimal fractional keys sort as text, so the last key with a 1 after it sorts after every other.
+        val last = surfaces.values.flatMap { s -> (s["members"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>() }
+            .filter { it.string("userId") == user }.mapNotNull { it.string("orderKey") }.maxOrNull()
+        val member = JsonObject(mapOf("userId" to JsonPrimitive(user), "orderKey" to JsonPrimitive((last ?: "") + "1")))
+        return copy(surfaces = surfaces + (surfaceId to JsonObject(surface + ("members" to JsonArray(members + member)))))
+    }
+
+    /** A Surface as the computer answered a write (`{surface}`); the higher `version` wins. */
+    fun withSurface(surface: JsonObject): AgentCatalog {
+        val id = surface.string("id") ?: return this
+        if (!newer(surface, surfaces[id])) return this
+        return copy(surfaces = surfaces + (id to surface))
+    }
+
+    /**
+     * A task left or archived, a bot archived or a subtask ([kind] `agent`)
+     * archived here and taken by the computer: out of home until a
+     * snapshot says otherwise, so it doesn't come back between the answer
+     * and the event that says so.
+     */
+    fun withoutListed(kind: String, id: String): AgentCatalog = when (kind) {
+        "task" -> if (id in memberships || id in tasks) copy(tasks = tasks - id, memberships = memberships - id) else this
+        "bot" -> if (id in bots) copy(bots = bots - id) else this
+        "agent" -> if (id in agents) copy(agents = agents - id) else this
+        "surface" -> withoutSurface(id)
+        else -> this
+    }
+
+    /** A task or bot ([kind]) renamed here and taken: it wears [name] until the computer's event brings its own copy. */
+    fun withName(kind: String, id: String, name: String): AgentCatalog {
+        fun renamed(map: Map<String, JsonObject>) = map[id]?.let { map + (id to JsonObject(it + ("name" to JsonPrimitive(name)))) }
+        return when (kind) {
+            "task" -> renamed(tasks)?.let { copy(tasks = it) }
+            "bot" -> renamed(bots)?.let { copy(bots = it) }
+            else -> null
+        } ?: this
+    }
+
+    /**
+     * A stream's `hello`. Cursors are ordered only within one unbroken stream: one that didn't
+     * resume the cursor sent (a fresh stream, or a gap) is live from its own cursor, which is
+     * taken even when it sorts below the one held. After the cluster's cutover a quiet tenant's
+     * head sorts below every cursor from before, and holding on to the greater one would meet a
+     * gap on every connect (`proofs/`, `Cursor.no_gap_loop`).
+     */
+    fun withHello(hello: AgentHello): AgentCatalog {
+        val start = hello.cursor?.takeIf { it.isNotEmpty() } ?: return this
+        return if (hello.resumed && !hello.gap) this else copy(cursor = start)
+    }
+
+    /** [event] applied, for the kinds home shows; anything else leaves the catalog as it is. */
+    fun apply(event: AgentEvent): Applied {
+        val data = event.data
+        // Within the stream the cursor only moves forward: what is at or below it is already here.
+        val moved = event.cursor?.takeIf { it.isNotEmpty() && (cursor == null || it > cursor) }?.let { copy(cursor = it) } ?: this
+        return when (event.type) {
+            "project.created" -> moved.created(data["project"], "project")
+            "workspace.created" -> moved.created(data["workspace"], "workspace")
+            "bot.created" -> moved.created(data["bot"], "bot")
+            "task.created" -> moved.created(data["task"], "task")
+            "agent.created" -> Applied(moved.agentCreated(data["agent"] as? JsonObject ?: return Applied(moved)))
+            "project.updated" -> moved.updated("project", data.string("projectId"), data)
+            "workspace.updated" -> moved.updated("workspace", data.string("workspaceId"), data)
+            "bot.updated" -> moved.updated("bot", data.string("botId"), data)
+            "task.updated" -> moved.updated("task", data.string("taskId"), data)
+            "agent.updated" -> moved.updated("agent", data.string("agentId"), data)
+            "task.joined", "task.reordered" -> {
+                val membership = data["membership"] as? JsonObject
+                val taskId = membership?.string("taskId")
+                if (membership == null || taskId == null) {
+                    Applied(moved)
+                } else {
+                    Applied(moved.copy(memberships = memberships + (taskId to membership)), if (taskId in tasks) emptyList() else listOf(Stale("task", taskId)))
+                }
+            }
+            "task.left" -> {
+                val taskId = (data["membership"] as? JsonObject)?.string("taskId")
+                Applied(if (taskId == null) moved else moved.copy(memberships = memberships - taskId))
+            }
+            // Standalone, the whole profile comes; a team's is only who changed ([withProfile] when read).
+            "profile.updated" -> Applied((data["profile"] as? JsonObject)?.let(moved::withProfile) ?: moved)
+            // A whole setting, not a version-chained diff: the greater version wins.
+            "user_settings.updated" -> Applied((data["setting"] as? JsonObject)?.let(moved::withSetting) ?: moved)
+            // Who is in a Surface and where it sits in their list come only whole, with the snapshot (as iOS reads them),
+            // and so does what a vault lets the person do, which its access rules or their teams change (a role, before teams).
+            else -> if (event.type.startsWith("surface.") || event.type == "vault.settings.updated" || event.type.startsWith("team.") || event.type.startsWith("role.")) Applied(moved, listOf(Stale(Stale.SNAPSHOT, ""))) else Applied(moved)
+        }
+    }
+
+    private fun created(value: JsonElement?, kind: String): Applied {
+        val resource = value as? JsonObject ?: return Applied(this)
+        val id = resource.string("id") ?: return Applied(this)
+        val index = HashMap(agents)
+        val map = map(kind)
+        if (!newer(resource, map[id])) return Applied(this)
+        val kept = indexOwner(resource, index)
+        return Applied(with(kind, map + (id to kept)).copy(agents = index))
+    }
+
+    private fun agentCreated(agent: JsonObject): AgentCatalog {
+        val id = agent.string("id") ?: return this
+        val index = HashMap(agents)
+        putAgent(agent, index)
+        // A new subtask goes first among its siblings (API.md, `subtaskOrderKey`).
+        val parentId = agent.string("parentAgentId")
+        if (parentId != null && agent["subtask"] == JsonPrimitive(true)) {
+            index[parentId]?.let { parent ->
+                val siblings = (parent["subtasks"] as? JsonArray).orEmpty()
+                if (siblings.none { (it as? JsonObject)?.string("id") == id }) {
+                    index[parentId] = JsonObject(parent + ("subtasks" to JsonArray(listOf(agent) + siblings)))
+                }
+            }
+        }
+        return copy(agents = index)
+    }
+
+    /**
+     * A version-chained `*.updated`: merged when the copy here is the one it
+     * replaced; merged and read again when this copy is older but not that
+     * one (an update was missed); ignored when this copy is newer.
+     */
+    private fun updated(kind: String, id: String?, data: JsonObject): Applied {
+        if (id == null) return Applied(this)
+        val version = data.string("version") ?: return Applied(this)
+        val changes = data["changes"] as? JsonObject ?: JsonObject(emptyMap())
+        val current = if (kind == "agent") agents[id] else map(kind)[id]
+        if (current == null) return Applied(this, if (kind == "agent") emptyList() else listOf(Stale(kind, id)))
+        val have = current.string("version")
+        if (have != null && have >= version) return Applied(this)
+        val chained = have == data.string("previousVersion")
+        val merged = JsonObject(current + changes + ("version" to JsonPrimitive(version)))
+        val index = HashMap(agents)
+        val next = if (kind == "agent") {
+            putAgent(merged, index, force = true)
+            copy(agents = index)
+        } else {
+            with(kind, map(kind) + (id to indexOwner(merged, index))).copy(agents = index)
+        }
+        return Applied(next, if (chained) emptyList() else listOf(Stale(kind, id)))
+    }
+
+    private fun map(kind: String): Map<String, JsonObject> = when (kind) {
+        "project" -> projects
+        "workspace" -> workspaces
+        "bot" -> bots
+        "task" -> tasks
+        else -> agents
+    }
+
+    /** [map] in place of the [kind] map; a re-read resource the same as an event one. */
+    fun with(kind: String, map: Map<String, JsonObject>): AgentCatalog = when (kind) {
+        "project" -> copy(projects = map)
+        "workspace" -> copy(workspaces = map)
+        "bot" -> copy(bots = map)
+        "task" -> copy(tasks = map)
+        else -> copy(agents = map)
+    }
+
+    /** A resource read again after a broken chain; the newer copy wins. */
+    fun withResource(kind: String, resource: JsonObject): AgentCatalog {
+        if (kind == "agent") return withAgent(resource)
+        val id = resource.string("id") ?: return this
+        val map = map(kind)
+        if (!newer(resource, map[id])) return this
+        val index = HashMap(agents)
+        return with(kind, map + (id to indexOwner(resource, index))).copy(agents = index)
+    }
+
+    /** An order key before every membership's, for a task made here before its `task.joined` comes. */
+    private fun topOrderKey(): String {
+        val first = memberships.values.mapNotNull { it.string("orderKey") }.minOrNull() ?: return "a"
+        return if (first.isEmpty()) "" else first.substring(0, first.length - 1) + (first.last() - 1)
+    }
+
+    companion object {
+        /** Stores [owner]'s embedded agents (`agents`, `agent`) in [index]; the owner keeps them as sent. */
+        internal fun indexOwner(owner: JsonObject, index: MutableMap<String, JsonObject>): JsonObject {
+            (owner["agents"] as? JsonArray)?.forEach { (it as? JsonObject)?.let { agent -> putAgent(agent, index) } }
+            (owner["agent"] as? JsonObject)?.let { putAgent(it, index) }
+            return owner
+        }
+
+        /** [agent] and its subtask tree into [index], each copy kept only when newer. */
+        internal fun putAgent(agent: JsonObject, index: MutableMap<String, JsonObject>, force: Boolean = false) {
+            val id = agent.string("id") ?: return
+            (agent["subtasks"] as? JsonArray)?.forEach { (it as? JsonObject)?.let { child -> putAgent(child, index) } }
+            if (force || newer(agent, index[id])) index[id] = agent
+        }
+
+        /** Whether [candidate] is at least as new as [current] (UUIDv7 versions compare as text). */
+        internal fun newer(candidate: JsonObject, current: JsonObject?): Boolean {
+            val have = current?.string("version") ?: return true
+            val next = candidate.string("version") ?: return false
+            return next >= have
+        }
+
+        /** [incoming] setting objects over [current], by key; the greater `version` (UUIDv7, as text) wins. */
+        internal fun mergeSettings(current: Map<String, JsonObject>, incoming: List<JsonObject>): Map<String, JsonObject> {
+            var merged = current
+            for (setting in incoming) {
+                val key = setting.string("key") ?: continue
+                val have = merged[key]?.string("version")
+                val next = setting.string("version")
+                if (have != null && (next == null || next <= have)) continue
+                merged = merged + (key to setting)
+            }
+            return merged
+        }
+
+        fun decodeAgent(agent: JsonObject): WireAgent? = try {
+            AgentClient.json.decodeFromJsonElement(WireAgent.serializer(), agent)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

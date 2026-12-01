@@ -27,6 +27,7 @@ import com.slopus.happy.auth.AuthState
 import com.slopus.happy.model.settings.PushPermission
 import com.slopus.happy.model.settings.PushPermissionRequest
 import com.slopus.happy.model.settings.PushPermissionStatus
+import com.slopus.happy.ui.LocalAfterStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +82,8 @@ fun rememberNotificationPermission(): NotificationPermission {
     }
     return remember(context, launcher) {
         object : NotificationPermission {
-            private val prefs = context.getSharedPreferences(RegisteredPushTokenStore.PREFS_NAME, Context.MODE_PRIVATE)
+            // The application's: PushServices opened it off the main thread already, so nothing here reads the disk.
+            private val prefs by lazy { context.applicationContext.getSharedPreferences(RegisteredPushTokenStore.PREFS_NAME, Context.MODE_PRIVATE) }
 
             override fun info(): PushPermission {
                 if (NotificationManagerCompat.from(context).areNotificationsEnabled()) {
@@ -130,6 +132,8 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
  * sync.ts `pushTokenSync`: while signed in, every time the app comes to the
  * foreground, ask for notifications if they can still be asked for, then
  * register this device's push token. Signing out forgets the registration.
+ * It all waits for the cold start to end ([LocalAfterStart]): the first
+ * registration starts Firebase ([FirebaseStart]).
  * Builds without Firebase, and devices without an FCM token, skip it all
  * and never prompt (happy-app prompts first and then finds no project id;
  * here there is nothing to prompt for).
@@ -137,6 +141,11 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 fun PushRegistrationEffect(graph: AppGraph) {
     val context = LocalContext.current
+    val afterStart = LocalAfterStart.current
+    LaunchedEffect(graph) {
+        afterStart.await()
+        withContext(Dispatchers.IO) { graph.cloudPush.start() }
+    }
     val services = remember(context) { PushServices.get(context) }
     val auth by graph.auth.state.collectAsStateWithLifecycle()
     PushRegistrationEffect(
@@ -160,12 +169,17 @@ fun PushRegistrationEffect(
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentSync by rememberUpdatedState(sync)
-    LaunchedEffect(Unit) { NotificationChannels.create(context) }
+    val afterStart = LocalAfterStart.current
+    LaunchedEffect(Unit) {
+        afterStart.await()
+        NotificationChannels.create(context)
+    }
     LaunchedEffect(authToken, lifecycle) {
         if (authToken == null) {
             forget()
             return@LaunchedEffect
         }
+        afterStart.await()
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (!withContext(Dispatchers.IO) { supported() }) return@repeatOnLifecycle
             var info = permission.info()

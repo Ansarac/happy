@@ -33,6 +33,9 @@ public enum Alerts {
         _ title: String,
         _ message: String? = nil,
         placeholder: String? = nil,
+        text: String? = nil,
+        keyboard: UIKeyboardType = .URL,
+        capitalization: UITextAutocapitalizationType = .none,
         confirmTitle: String,
         on controller: UIViewController
     ) async -> String? {
@@ -40,9 +43,10 @@ public enum Alerts {
             let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
             alert.addTextField { field in
                 field.placeholder = placeholder
-                field.autocapitalizationType = .none
+                field.text = text
+                field.autocapitalizationType = capitalization
                 field.autocorrectionType = .no
-                field.keyboardType = .URL
+                field.keyboardType = keyboard
             }
             alert.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel) { _ in continuation.resume(returning: nil) })
             alert.addAction(UIAlertAction(title: confirmTitle, style: .default) { [weak alert] _ in
@@ -57,7 +61,7 @@ public enum Alerts {
         let sheet = UIAlertController(title: Strings.Onboarding.getHelp, message: Strings.Onboarding.helpMessage, preferredStyle: .alert)
         for link in Strings.helpLinks {
             sheet.addAction(UIAlertAction(title: link.title, style: .default) { _ in
-                UIApplication.shared.open(link.url)
+                controller.openBrowser(link.url)
             })
         }
         sheet.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel))

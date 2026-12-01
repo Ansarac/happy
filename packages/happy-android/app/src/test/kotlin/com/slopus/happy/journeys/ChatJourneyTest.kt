@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasParent
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -33,6 +34,7 @@ import com.slopus.happy.ui.components.OptionMenuTags
 import com.slopus.happy.ui.files.MessageDetailTags
 import com.slopus.happy.ui.home.FlatRowTags
 import com.slopus.happy.ui.node
+import com.slopus.happy.ui.isOnActivePage
 import com.slopus.happy.ui.usage.UsageRowTags
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -87,7 +89,7 @@ class ChatJourneyTest {
 
     private fun text(text: String) = buildJsonObject { put("t", "text"); put("text", text) }
 
-    private fun back() = rule.onAllNodesWithTag(HeaderTags.LEFT, useUnmergedTree = true).onFirst().performClick()
+    private fun back() = rule.onAllNodes(hasTestTag(HeaderTags.LEFT) and isOnActivePage, useUnmergedTree = true).onFirst().performClick()
 
     private fun shown(tag: String) = rule.node(tag).bounds.left > (-1000).dp
 
@@ -132,6 +134,7 @@ class ChatJourneyTest {
         rule.assertActionsLabelled()
         back()
         rule.waitFor(ChatScreenTags.SCREEN)
+        rule.waitFor(ToolTags.FILE_HEADER)
 
         // The patch opened on one of its files.
         rule.onAllNodesWithTag(ToolTags.FILE_HEADER, useUnmergedTree = true).onFirst().performClick()
@@ -197,9 +200,10 @@ class ChatJourneyTest {
         )
         journey.agentState("s1", buildJsonObject { putJsonObject("requests") {} })
         journey.agent("s1", toolEnd("c4", "Settings"), turn = "t3")
-        // The pending question also shows Stop. The empty online composer returns to Voice
-        // once it clears, so the Stop below belongs to the next turn.
-        rule.waitUntilAtLeastOneExists(hasTestTag(ComposerTags.PRIMARY) and hasContentDescription("Voice"), 10_000)
+        // The pending question also shows Stop. The empty online composer returns to its
+        // idle Send (no Voice: the relay's voice is off) once it clears, so the Stop below
+        // belongs to the next turn.
+        rule.waitUntilAtLeastOneExists(hasTestTag(ComposerTags.PRIMARY) and hasContentDescription("Send"), 10_000)
 
         // Thinking: the composer's button is Stop, and it aborts.
         val aborts = journey.rpc("s1", "abort") { JsonPrimitive(true) }

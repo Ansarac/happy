@@ -39,17 +39,6 @@ public enum ThemePreference: String, CaseIterable, Sendable {
     }
 }
 
-/// The local Home renderer. Older installations and unknown future values
-/// keep the established table renderer.
-public enum HomeListRenderer: String, CaseIterable, Sendable {
-    case tableView = "UITableView"
-    case ultraList = "UltraList"
-}
-
-public enum ChatListRenderer: String, CaseIterable, Sendable {
-    case collectionView = "UICollectionView"
-    case ultraList = "UltraList"
-}
 
 /// Device-only settings that belong to the signed-in account, like
 /// happy-app's `local-settings`. Logout clears them, as happy-app's
@@ -66,6 +55,11 @@ public final class LocalSettings: Sendable {
 
     public init(storage: KeyValueStore) {
         self.storage = storage
+        // Choices the app no longer offers: whatever was picked, the one
+        // way left is used, and the stored pick goes.
+        for key in Keys.retired where storage.string(forKey: key) != nil {
+            storage.set(nil, forKey: key)
+        }
     }
 
     public var linkComputerChecklist: LinkChecklist {
@@ -87,15 +81,6 @@ public final class LocalSettings: Sendable {
         set { storage.set(newValue.rawValue, forKey: Keys.themePreference) }
     }
 
-    public var homeListRenderer: HomeListRenderer {
-        get { storage.string(forKey: Keys.homeListRenderer).flatMap(HomeListRenderer.init(rawValue:)) ?? .tableView }
-        set { storage.set(newValue.rawValue, forKey: Keys.homeListRenderer) }
-    }
-
-    public var chatListRenderer: ChatListRenderer {
-        get { storage.string(forKey: Keys.chatListRenderer).flatMap(ChatListRenderer.init(rawValue:)) ?? .collectionView }
-        set { storage.set(newValue.rawValue, forKey: Keys.chatListRenderer) }
-    }
 
     /// Ten taps on Settings › Version.
     public var devModeEnabled: Bool {
@@ -116,6 +101,29 @@ public final class LocalSettings: Sendable {
     public var zenMode: Bool {
         get { storage.string(forKey: Keys.zenMode) == "true" }
         set { storage.set(newValue ? "true" : nil, forKey: Keys.zenMode) }
+    }
+
+    /// Settings › Agents › Open task after dictating: a task started from
+    /// home's microphone opens (the default), or starts while home stays.
+    public var dictationOpensTask: Bool {
+        get { storage.string(forKey: Keys.dictationStaysHome) != "true" }
+        set { storage.set(newValue ? nil : "true", forKey: Keys.dictationStaysHome) }
+    }
+
+    /// Settings › Agents › Multilingual dictation: a recording listens in
+    /// the person's two most likely languages and keeps the one spoken
+    /// (the default), or only in the most likely one.
+    public var multilingualDictation: Bool {
+        get { storage.string(forKey: Keys.dictationOneLanguage) != "true" }
+        set { storage.set(newValue ? nil : "true", forKey: Keys.dictationOneLanguage) }
+    }
+
+    /// Settings › Appearance › Group tool calls: in an agent's chat each
+    /// run of tool calls is one grey line (the default), or every call is
+    /// a row of its own.
+    public var groupsToolCalls: Bool {
+        get { storage.string(forKey: Keys.toolCallsUngrouped) != "true" }
+        set { storage.set(newValue ? nil : "true", forKey: Keys.toolCallsUngrouped) }
     }
 
     /// The projects showing every worktree on the grouped home list
@@ -163,7 +171,7 @@ public final class LocalSettings: Sendable {
     }
 
     public func clear() {
-        for key in [Keys.linkComputerChecklist, Keys.themePreference, Keys.homeListRenderer, Keys.chatListRenderer, Keys.devModeEnabled, Keys.markdownCopyV2, Keys.expandedProjects, Keys.acknowledgedCliVersions, Keys.registeredPushToken, Keys.zenMode, NewSessionDraft.storageKey] {
+        for key in [Keys.linkComputerChecklist, Keys.themePreference, Keys.devModeEnabled, Keys.markdownCopyV2, Keys.expandedProjects, Keys.acknowledgedCliVersions, Keys.registeredPushToken, Keys.zenMode, Keys.dictationStaysHome, Keys.toolCallsUngrouped, NewSessionDraft.storageKey] {
             storage.set(nil, forKey: key)
         }
     }
@@ -178,13 +186,19 @@ public final class LocalSettings: Sendable {
     private enum Keys {
         static let linkComputerChecklist = "linkComputerChecklist"
         static let themePreference = "themePreference"
-        static let homeListRenderer = "homeListRenderer"
-        static let chatListRenderer = "chatListRenderer"
+        /// The chat's and Home's renderer picks, from when Appearance
+        /// offered UICollectionView and UITableView beside UltraList.
+        /// The migration card's flag answer, kept per account before; now in memory only.
+        static let retired = ["chatListRenderer", "homeListRenderer", "posthog.direct-connection-migration-note"]
+
         static let devModeEnabled = "devModeEnabled"
         static let markdownCopyV2 = "markdownCopyV2"
         static let expandedProjects = "expandedProjects"
         static let acknowledgedCliVersions = "acknowledgedCliVersions"
         static let registeredPushToken = "registered-push-token-v1"
         static let zenMode = "zenMode"
+        static let dictationStaysHome = "dictationStaysHome"
+        static let dictationOneLanguage = "dictationOneLanguage"
+        static let toolCallsUngrouped = "toolCallsUngrouped"
     }
 }

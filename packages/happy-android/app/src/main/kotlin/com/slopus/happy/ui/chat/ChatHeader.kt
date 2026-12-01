@@ -3,12 +3,12 @@ package com.slopus.happy.ui.chat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -19,16 +19,19 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.chat.ChatSessionInfo
 import com.slopus.happy.chat.resolveChatHeaderGit
+import com.slopus.happy.connection.LinkState
 import com.slopus.happy.model.GitStatus
-import com.slopus.happy.model.avatarId
 import com.slopus.happy.model.compactCount
-import com.slopus.happy.ui.components.Avatar
-import com.slopus.happy.ui.components.AvatarBadgeLocation
 import com.slopus.happy.ui.components.HeaderSpec
 import com.slopus.happy.ui.components.HeaderTags
+import com.slopus.happy.ui.components.Icon
+import com.slopus.happy.ui.components.Ionicon
+import com.slopus.happy.ui.components.ShimmerSpec
+import com.slopus.happy.ui.components.ShimmerText
 import com.slopus.happy.ui.theme.HappyTheme
 import com.slopus.happy.ui.theme.happyTextStyle
 
@@ -39,11 +42,16 @@ internal fun ChatHeaderTitle(
     gitStatus: GitStatus?,
     onClick: (() -> Unit)?,
     subtitleOverride: String? = null,
+    /** The agent is working: the title shimmers, desktop's busy tab. */
+    working: Boolean = false,
+    /** The account's link as headers show it: on its way, it takes the subtitle's place with a spinner (iOS 7aee3a9b8). */
+    link: LinkState = LinkState.Online,
 ) {
     val colors = HappyTheme.colors
     val header = remember(session?.metadata, gitStatus) { resolveChatHeaderGit(session?.metadata, gitStatus) }
-    val subtitle = subtitleOverride ?: header.subtitle
-    val git = header.changes
+    val linkWords = linkStatusWords(link)
+    val subtitle = linkWords ?: subtitleOverride ?: header.subtitle
+    val git = header.changes.takeIf { linkWords == null }
     Column(
         modifier = Modifier
             .testTag(ChatScreenTags.TITLE_BUTTON)
@@ -57,16 +65,17 @@ internal fun ChatHeaderTitle(
             ),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
+        ShimmerText(
             text = title.ifEmpty { subtitle.orEmpty() },
             style = HeaderSpec.title,
-            color = colors.header.tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            baseColor = colors.header.tint,
+            highlightColor = ShimmerSpec.sheen(colors.header.tint, colors.header.background),
+            shimmering = working,
             modifier = Modifier.testTag(HeaderTags.TITLE),
         )
         if (subtitle != null || git != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ChatScreenSpec.gitGap)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (linkWords != null) LinkStatusSpec.gap else ChatScreenSpec.gitGap)) {
+                if (linkWords != null) LinkSpinner(colors.textSecondary)
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
@@ -92,27 +101,15 @@ internal fun ChatHeaderTitle(
     }
 }
 
+/**
+ * The header's one action, compose, 48 dp. The More menu is gone, as iOS
+ * da5fda505 took it: the details open from the name, and the permission
+ * mode is their first row ([com.slopus.happy.ui.session.SessionInfoScreen]).
+ */
 @Composable
-internal fun HeaderAvatar(session: ChatSessionInfo, online: Boolean, onClick: () -> Unit) {
-    val metadata = session.metadata
-    // Unnamed in happy-app; it opens what the home menu calls Details.
-    val details = stringResource(R.string.profile_details)
-    Box(
-        modifier = Modifier
-            .testTag(ChatScreenTags.AVATAR)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = details },
-    ) {
-        Avatar(
-            id = session.session.avatarId(),
-            size = ChatScreenSpec.avatar,
-            bot = metadata?.bot != null,
-            monochrome = !online,
-            flavor = metadata?.flavor,
-            clientId = metadata?.client?.id,
-            badgeLocation = AvatarBadgeLocation.SessionHeader,
-            imageUri = session.session.avatar?.uri,
-            thumbhash = session.session.avatar?.thumbhash,
-        )
+internal fun ChatHeaderActions(actions: ChatScreenActions) {
+    val compose = stringResource(R.string.session_new_chat)
+    IconButton(onClick = actions.onCompose, modifier = Modifier.testTag(ChatScreenTags.COMPOSE).size(48.dp).semantics { contentDescription = compose }) {
+        Icon(Ionicon.CreateOutline, 24.dp, HappyTheme.colors.header.tint)
     }
 }

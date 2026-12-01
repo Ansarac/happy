@@ -2,8 +2,13 @@ package com.slopus.happy.push
 
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.slopus.happy.AppGraph
 import com.slopus.happy.auth.AuthState
 import com.slopus.happy.model.settings.PushPermission
@@ -23,6 +28,7 @@ import kotlinx.coroutines.withContext
  */
 class AppPushRegistration(
     private val permission: NotificationPermission,
+    /** Starts Firebase ([FirebaseStart]), so it is asked on Dispatchers.IO. */
     private val supported: () -> Boolean,
     private val registrar: PushRegistrar,
     private val store: RegisteredPushTokenStore,
@@ -33,7 +39,7 @@ class AppPushRegistration(
     override suspend fun requestPermissionOrOpenSettings() = permission.requestOrOpenSettings()
 
     override suspend fun currentToken(): String? {
-        if (!permission.info().granted || !supported()) return store.load()
+        if (!permission.info().granted || !withContext(Dispatchers.IO) { supported() }) return store.load()
         return try {
             withContext(Dispatchers.IO) { registrar.currentExpoToken() } ?: store.load()
         } catch (e: CancellationException) {
@@ -52,7 +58,7 @@ class AppPushRegistration(
             if (!info.granted) return PushTokenSync(registered = false, token = store.load(), permission = info)
         }
         val token = authToken()
-        if (token == null || !supported()) return PushTokenSync(registered = false, token = store.load(), permission = info)
+        if (token == null || !withContext(Dispatchers.IO) { supported() }) return PushTokenSync(registered = false, token = store.load(), permission = info)
         return when (val result = withContext(Dispatchers.IO) { registrar.sync(token) }) {
             is PushSyncResult.Registered -> PushTokenSync(registered = true, token = result.token, permission = info)
             PushSyncResult.Unsupported -> PushTokenSync(registered = false, token = store.load(), permission = info)
@@ -62,6 +68,18 @@ class AppPushRegistration(
     override suspend fun removeToken(token: String) {
         val auth = checkNotNull(authToken()) { "Not signed in" }
         registrar.remove(auth, token)
+    }
+}
+
+/** Account's permission row follows system Settings changes on every return (iOS viewWillAppear). */
+@Composable
+internal fun RefreshPushPermissionOnResume(registration: PushRegistration, onPermission: (PushPermission) -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val update = rememberUpdatedState(onPermission)
+    LaunchedEffect(lifecycle, registration) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            update.value(registration.permission())
+        }
     }
 }
 
