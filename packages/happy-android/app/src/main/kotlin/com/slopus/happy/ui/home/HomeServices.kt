@@ -262,7 +262,7 @@ class HomeServices private constructor(private val graph: AppGraph) {
             pendingChats,
             pendingChatHandover,
             scope,
-            start = { request -> starter.start(request.draft, target = request.target) { false } },
+            start = { request -> starter.start(request.draft, target = request.target, sameHarness = request.sameHarness) { false } },
             failed = { pendingFailures.value = it },
         )
     }.also { pendingChatStarter = it }

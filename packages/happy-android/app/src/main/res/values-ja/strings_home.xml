@@ -83,6 +83,7 @@
     <string name="home_start_happy_cli_missing">コンピューターで Happy CLI を利用できません。コンピューターで `happy daemon start` を実行してから、もう一度お試しください。</string>
     <string name="home_start_happy_cli_offline">コンピューターの Happy CLI はオフラインです。コンピューターで `happy daemon start` を実行してから、もう一度お試しください。</string>
     <string name="home_start_cannot_start_happy_agent">このマシンでは Happy Agent のセッションを開始できません</string>
+    <string name="home_start_harness_unavailable">このチャットのハーネスは現在そのコンピューターで利用できないため、隣に新しいチャットは開かれませんでした。</string>
     <string name="home_start_project_needs_happy_agent">このプロジェクトの場所を知っているのは Happy Agent だけなので、ほかのハーネスでは開けません。ハーネスを Happy Agent に戻すか、プロジェクトのフォルダを選んでください。</string>
     <string name="home_start_workspace_unavailable">選択した Happy Agent のワークスペースはもう利用できません。</string>
     <string name="home_start_bots_unsupported">このコンピューターの Happy Agent はまだボットを作成できません。アップデートしてからもう一度お試しください。</string>

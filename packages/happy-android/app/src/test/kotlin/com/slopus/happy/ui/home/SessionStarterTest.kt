@@ -521,6 +521,27 @@ class SessionStarterTest {
         assertEquals("claude", h.machines.spawns.single().agent)
     }
 
+    /** A chat opened beside another keeps its harness: refused where the computer cannot run it, never swapped. */
+    @Test fun aSameHarnessStartIsRefusedRatherThanSwapped() = runTest {
+        val piDraft = NewSessionDraft(selectedMachineId = "m1", selectedPath = "~/code", agentType = AgentType.Pi, pickedAgentType = AgentType.Pi)
+        val h = harness(draft = piDraft)
+        assertEquals(
+            StartResult.Refused(StartRefusal.HarnessUnavailable),
+            h.starter.start(piDraft, sameHarness = true, confirmDirectory = yes),
+        )
+        assertTrue(h.machines.spawns.isEmpty())
+    }
+
+    /** A picked Codex stays Codex on a computer that also has Happy Agent (an unpicked draft goes to Happy first). */
+    @Test fun aPickedHarnessIsNotTakenByHappyAgent() = runTest {
+        val pairedRig = machine("r1", machineMetadata { put("machineKind", "rig"); put("siblingMachineId", "m1"); putJsonObject("capabilities") { put("newSession", true) } })
+        val codex = NewSessionDraft(selectedMachineId = "m1", selectedPath = "~/code", agentType = AgentType.Codex, pickedAgentType = AgentType.Codex)
+        val h = harness(listOf(cli, pairedRig), codex)
+        assertEquals(StartResult.Started("s1"), h.starter.start(codex, sameHarness = true, confirmDirectory = yes))
+        assertEquals("m1", h.machines.spawns.single().machineId)
+        assertEquals("codex", h.machines.spawns.single().agent)
+    }
+
     @Test fun piCanBeStartedInANewWorktree() = runTest {
         val h = harness(
             listOf(piCli),

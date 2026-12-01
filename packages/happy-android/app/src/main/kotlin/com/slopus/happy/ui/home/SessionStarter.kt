@@ -75,6 +75,10 @@ enum class StartRefusal(val message: String, @StringRes val text: Int) {
     WorkspaceUnavailable("The selected Happy Agent workspace is no longer available.", R.string.home_start_workspace_unavailable),
     BotsUnsupported("Happy Agent on this computer cannot create bots yet. Update it and try again.", R.string.home_start_bots_unsupported),
     TasksUnsupported("Happy Agent on this computer cannot create tasks yet. Update it and try again.", R.string.compose_tasks_unsupported),
+    HarnessUnavailable(
+        "This chat’s harness is not available on its computer right now, so no chat was opened beside it.",
+        R.string.home_start_harness_unavailable,
+    ),
 }
 
 sealed interface StartResult {
@@ -146,6 +150,8 @@ class SessionStarter(
      * the face, and only with [botMessage] the draft's text and attachments
      * as its first message (a compose chat's; the dock's bot takes none).
      * [task] makes an unnamed task there, the text its first message.
+     * [sameHarness] refuses a start whose harness this computer cannot run
+     * instead of swapping in another (a chat opened beside another).
      * [confirmDirectory] asks whether to create a missing directory.
      */
     suspend fun start(
@@ -155,11 +161,12 @@ class SessionStarter(
         bot: BotRequest? = null,
         botMessage: Boolean = false,
         task: Boolean = false,
+        sameHarness: Boolean = false,
         confirmDirectory: suspend (String) -> Boolean,
     ): StartResult {
         if (run != null) return StartResult.Abandoned
         bot?.let { request -> describeBotNameProblem(request.name)?.let { return StartResult.Failed(it) } }
-        val prepared = when (val result = prepare(draft, target, bot, task = task && bot == null, botMessage = botMessage)) {
+        val prepared = when (val result = prepare(draft, target, bot, task = task && bot == null, botMessage = botMessage, sameHarness = sameHarness)) {
             is Prepared.Refused -> return StartResult.Refused(result.refusal)
             is Prepared.Unavailable -> return StartResult.Failed(result.message)
             is Prepared.Ready -> result
@@ -218,6 +225,7 @@ class SessionStarter(
         bot: BotRequest? = null,
         task: Boolean = false,
         botMessage: Boolean = false,
+        sameHarness: Boolean = false,
     ): Prepared {
         val machines = machines()
         val choice = findMachineChoice(collectMachineChoices(machines), draft.selectedMachineId)
@@ -225,6 +233,7 @@ class SessionStarter(
         // A bot or a task is Happy Agent's to make, whatever harness the draft last chose.
         val agent = if (bot != null || task) AgentType.Rig else resolveNewSessionAgent(choice, draft.agentType, draft.pickedAgentType)
         val agentChanged = agent != draft.agentType
+        if (sameHarness && agentChanged) return Prepared.Refused(StartRefusal.HarnessUnavailable)
         val rig = agent == AgentType.Rig
         val machine = resolveAgentMachine(choice, agent)
             ?: return Prepared.Refused(if (rig) StartRefusal.HappyAgentMissing else StartRefusal.HappyCliMissing)

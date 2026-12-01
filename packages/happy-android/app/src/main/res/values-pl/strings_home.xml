@@ -83,6 +83,7 @@
     <string name="home_start_happy_cli_missing">Happy CLI nie jest dostępny na twoim komputerze. Uruchom `happy daemon start` na komputerze i spróbuj ponownie.</string>
     <string name="home_start_happy_cli_offline">Happy CLI na twoim komputerze jest offline. Uruchom `happy daemon start` na komputerze i spróbuj ponownie.</string>
     <string name="home_start_cannot_start_happy_agent">Ta maszyna nie może uruchamiać sesji Happy Agent</string>
+    <string name="home_start_harness_unavailable">Agent tego czatu nie jest teraz dostępny na jego komputerze, więc nie otwarto obok nowego czatu.</string>
     <string name="home_start_project_needs_happy_agent">Tylko Happy Agent wie, gdzie jest ten projekt, więc żadne inne środowisko go nie otworzy. Przełącz środowisko z powrotem na Happy Agent albo wybierz folder projektu.</string>
     <string name="home_start_workspace_unavailable">Wybrana przestrzeń robocza Happy Agent nie jest już dostępna.</string>
     <string name="home_start_bots_unsupported">Happy Agent na tym komputerze nie umie jeszcze tworzyć botów. Zaktualizuj go i spróbuj ponownie.</string>
