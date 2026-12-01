@@ -13,7 +13,6 @@ final class MachineViewController: UIViewController {
     private let session: AccountSession
     private let machineId: String
     private let list = GroupedListView()
-    private let refresh = UIRefreshControl()
     /// What the screen shows, worked out off the main thread by the
     /// account's machine feed; nil until the first one.
     private var content: MachineScreenContent?
@@ -45,12 +44,8 @@ final class MachineViewController: UIViewController {
         // Header.tsx's title and every row's Text scale; the rows are
         // measured from their labels as drawn, as Settings' are.
         followsTextSize()
-        // headerBackTitle: machine.back, for screens pushed from here.
-        navigationItem.backButtonDisplayMode = .default
-        navigationItem.backButtonTitle = Strings.MachineDetail.back
-        dropsBackButtonOnTablet() // Tablet (HappyUI/Tablet): navigation/Header.tsx
-        refresh.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
-        list.refreshControl = refresh
+        // Screens pushed from here go back with the chevron alone.
+        minimalBackButton()
     }
 
     /// The machine and its recent sessions, read only while this screen is
@@ -243,14 +238,6 @@ final class MachineViewController: UIViewController {
     }
 
     // MARK: Actions
-
-    @objc private func pulledToRefresh() {
-        let actions = session.detailActions
-        Task { @MainActor [weak self] in
-            await actions.refreshMachines()
-            self?.refresh.endRefreshing()
-        }
-    }
 
     private func confirmStopDaemon() {
         typealias S = Strings.MachineDetail

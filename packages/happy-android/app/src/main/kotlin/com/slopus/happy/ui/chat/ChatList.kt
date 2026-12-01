@@ -9,23 +9,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import com.slopus.happy.ui.components.PageProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,11 +48,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.chat.ChatListItem
 import com.slopus.happy.chat.ChatRow
+import com.slopus.happy.chat.UserDisplay
 import com.slopus.happy.chat.WorkGroupExpansion
 import com.slopus.happy.chat.chatListItems
 import com.slopus.happy.chat.groupChatRowsForDisplay
@@ -63,6 +64,12 @@ import com.slopus.happy.ui.components.Octicon
 import com.slopus.happy.ui.components.RoundButton
 import com.slopus.happy.ui.components.RoundButtonDisplay
 import com.slopus.happy.ui.components.RoundButtonSize
+import com.slopus.happy.ui.components.ShimmerSpec
+import com.slopus.happy.ui.components.rememberReduceMotion
+import com.slopus.happy.ui.components.shimmer
+import com.slopus.happy.ui.conversation.LocalSendFlight
+import com.slopus.happy.ui.conversation.SendFlight
+import com.slopus.happy.ui.conversation.flying
 import com.slopus.happy.ui.layout.LocalWindowLayout
 import com.slopus.happy.ui.theme.HappyTheme
 import com.slopus.happy.ui.theme.happyTextStyle
@@ -78,6 +85,7 @@ object ChatListTags {
     const val FOOTER = "chat.list.footer"
     const val CONTROLLED_WARNING = "chat.list.controlledWarning"
     const val SCROLL_BUTTON = "chat.list.scrollToBottom"
+    const val SCROLL_ARROW = "chat.list.scrollToBottom.arrow"
 }
 
 /** ChatList.tsx / ChatFooter.tsx. */
@@ -97,9 +105,9 @@ object ChatListSpec {
     /** Below the newest row (the inverted list's top padding). */
     val newestPadding = 8.dp
     val olderStatusHeight = 32.dp
-    /** Beyond the older-end slot in landscape on a phone, where the header doesn't overlap the list. */
+    /** Beyond the older-end slot in landscape on a phone, past the bar's room. */
     val olderInsetLandscape = 12.dp
-    /** On a tablet the spacer is a header, the status bar and this more (OlderEnd's default inset). */
+    /** Beyond the older-end slot on a tablet, past the bar's room (OlderEnd's default: the header, the status bar and this). */
     val olderInsetTabletExtra = 32.dp
     const val MAX_INVISIBLE_OLDER_PAGES = 5
     val footerPaddingTop = 4.dp
@@ -182,11 +190,14 @@ fun olderStatus(blocked: OlderBlock?, hasMoreOlder: Boolean, isLoadingOlder: Boo
  * once five pages in a row brought nothing visible (small inverted
  * RoundButtons), with a spacer beyond it ([olderInset]). History is fetched whenever the oldest row is within a
  * viewport of the screen. Past 300 from the newest row a 32 round button
- * (surface at 0.9, 1 divider border, Octicons arrow-down 14), centred,
+ * (surface at 0.9, 1 divider border, Octicons arrow-down 14, the arrow
+ * shimmering while [working], as iOS's jump does), centred,
  * scrolls back down: 16 above the composer card when the dock floats over
  * the list ([scrollButtonInset], the card's distance from the list's
  * bottom), else 4 above the list's end. [bottomInset] (the floating dock)
- * is added under the newest row so it scrolls clear of the dock.
+ * is added under the newest row so it scrolls clear of the dock, and
+ * [topInset] (the glass bar's room) beyond the oldest, so the list starts
+ * under the bar and scrolls on under it.
  * [onNewestVisibleChange] reports whether the reader is at the newest
  * message: false past 48 from it, true again within 16.
  *
@@ -209,12 +220,17 @@ fun ChatList(
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
     bottomInset: Dp = 0.dp,
+    topInset: Dp = 0.dp,
     scrollButtonInset: Dp? = null,
     onNewestVisibleChange: ((Boolean) -> Unit)? = null,
     sessionId: String = "",
     groupToolCalls: Boolean = false,
     currentTurnComplete: Boolean = true,
     foreground: Boolean = true,
+    /** The agent is working: the scroll button's arrow shimmers, as iOS's jump does. */
+    working: Boolean = false,
+    /** A message sent at the newest end flies from the composer to its row. */
+    flight: SendFlight? = null,
 ) {
     val colors = HappyTheme.colors
     val scope = rememberCoroutineScope()
@@ -274,17 +290,31 @@ fun ChatList(
         }
     }
 
+    // Only the newest reply comes out as it arrives (iOS 0a0ff3084, 70c8f6de7).
+    val focus = remember(sessionId) { RevealFocus() }
+    val streamingKey = focus.update(rows, working)
+    val reveal = remember(state) { ListReveal(state, leading = 1) }
+    // Past the footer, with the newest row's foot in view (iOS 3c24acf5c flies within 20 of the end; Android's conversation at it).
+    flight?.atNewest = { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0 }
+
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = state,
             reverseLayout = true,
-            contentPadding = PaddingValues(bottom = ChatListSpec.newestPadding + bottomInset),
-            modifier = Modifier.testTag(ChatListTags.LIST).fillMaxSize(),
+            contentPadding = PaddingValues(top = topInset, bottom = ChatListSpec.newestPadding + bottomInset),
+            modifier = Modifier.testTag(ChatListTags.LIST).fillMaxSize().graphicsLayer { translationY = reveal.lag() },
         ) {
             item(key = "footer", contentType = "footer") { ChatFooter(controlledByUser) }
             items(listItems, key = { it.key }, contentType = { item -> if (item is ChatListItem.Row) item.row::class else WORK_HEADER }) { item ->
                 when (item) {
-                    is ChatListItem.Row -> MessageView(item.row, bubble, callbacks)
+                    is ChatListItem.Row -> CompositionLocalProvider(LocalRevealHost provides reveal, LocalSendFlight provides flight) {
+                        val row = item.row
+                        val textReveal = if (row is ChatRow.AgentText) rememberTextReveal(row.key, streaming = row.key == streamingKey) { true } else null
+                        // Its words are on their way from the composer: it shows once they land.
+                        val sent = (row as? ChatRow.User)?.takeIf { it.display is UserDisplay.Text }?.message?.text
+                        val moves = if (flight != null && flight.claim(row.key, sent)) Modifier.flying(flight, row.key) else Modifier
+                        MessageView(row, bubble, callbacks, moves, reveal = textReveal)
+                    }
                     // Toggled by the group, not the row: both headers of an open group drive one state.
                     is ChatListItem.WorkHeader -> AgentWorkGroupHeader(
                         group = item.group,
@@ -300,6 +330,9 @@ fun ChatList(
         }
         if (showScrollButton) {
             val scrollLabel = stringResource(R.string.chat_scroll_to_bottom)
+            val workingState = stringResource(R.string.conversation_jump_working)
+            // Hidden, it isn't composed, so it doesn't sweep.
+            val sweeps = working && !rememberReduceMotion()
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -311,10 +344,20 @@ fun ChatList(
                     .background(colors.surface)
                     .border(1.dp, colors.divider, CircleShape)
                     .clickable(role = Role.Button) { scope.launch { state.animateScrollToItem(0) } }
-                    .semantics { contentDescription = scrollLabel },
+                    .semantics {
+                        contentDescription = scrollLabel
+                        if (working) stateDescription = workingState
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Octicon.ArrowDown, ChatListSpec.scrollIcon, colors.text)
+                Icon(
+                    Octicon.ArrowDown,
+                    ChatListSpec.scrollIcon,
+                    colors.text,
+                    modifier = Modifier
+                        .testTag(ChatListTags.SCROLL_ARROW)
+                        .then(if (sweeps) Modifier.shimmer(ShimmerSpec.sheen(colors.text, colors.surface)) else Modifier),
+                )
             }
         }
     }
@@ -324,16 +367,17 @@ private const val WORK_HEADER = "workHeader"
 
 /**
  * SessionView's `chatListTopContentInset` as the spacer beyond the oldest
- * row. A phone in portrait runs the list under its 64 header with 52 + 12
- * of inset, which ends where the header does: nothing here, as the list
- * starts below the header. Landscape keeps 12. A tablet passes no inset,
- * so OlderEnd's default holds: the header, the status bar and 32.
+ * row, past the glass bar's room ([ChatList]'s topInset). A phone in
+ * portrait runs the list under its 64 header with 52 + 12 of inset, which
+ * ends where the header does: nothing here. Landscape keeps 12. A tablet
+ * passes no inset, so OlderEnd's default holds: the header and the status
+ * bar (the bar's room), then 32.
  */
 @Composable
 private fun olderInset(): Dp {
     val layout = LocalWindowLayout.current
     return when {
-        layout.isTablet -> layout.headerHeight + WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + ChatListSpec.olderInsetTabletExtra
+        layout.isTablet -> ChatListSpec.olderInsetTabletExtra
         layout.isLandscape -> ChatListSpec.olderInsetLandscape
         else -> 0.dp
     }
@@ -404,11 +448,36 @@ fun ChatFooter(controlledByUser: Boolean, modifier: Modifier = Modifier) {
                 Icon(Ionicon.InformationCircle, ChatListSpec.warningIcon, colors.boxWarning.text)
                 Text(
                     // Literal in happy-app (ChatFooter.tsx).
-                    text = "Permissions shown in terminal only. Reset or send a message to control from app.",
+                    text = stringResource(R.string.chat_permissions_in_terminal),
                     style = ChatListSpec.warningText,
                     color = colors.boxWarning.text,
                 )
             }
         }
+    }
+}
+
+/**
+ * Which reply reveals in the relay chat (iOS's `RevealFocus`): the newest
+ * row, while the agent works, when it arrived alone while the chat was
+ * open. Never the history the chat opens with, nor several rows in one
+ * update (a catch-up); a row that stops being the newest finishes.
+ */
+internal class RevealFocus {
+    private var known: Set<String>? = null
+    private var revealing: String? = null
+
+    /** Takes the rows as composed now (newest first); the key that streams now, if any. */
+    fun update(rows: List<ChatRow>, working: Boolean): String? {
+        val before = known
+        known = rows.mapTo(HashSet(rows.size * 2)) { it.key }
+        val newest = rows.firstOrNull()
+        if (before.isNullOrEmpty()) {
+            revealing = null
+        } else if (newest != null && newest.key !in before) {
+            val added = rows.count { it.key !in before }
+            revealing = newest.key.takeIf { added == 1 && newest is ChatRow.AgentText && working }
+        }
+        return revealing?.takeIf { working && it == newest?.key }
     }
 }

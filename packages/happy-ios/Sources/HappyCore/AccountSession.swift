@@ -13,7 +13,11 @@ public final class AccountSession: Sendable {
     /// The account's own `files/` directory (copied attachments). Accounts
     /// without a store directory (in-memory, tests) get a temporary one.
     public let filesDirectory: URL
-    public let sync: SyncEngine
+    /// What this account's voice calls said, for its next call
+    /// (`FileCallHistoryStore`), beside `files/`; nil for an account with
+    /// no folder of its own, which keeps none.
+    public let callHistoryFile: URL?
+    public let sync: LegacySyncEngine
     public let archiveVisibilityWriter: ArchiveVisibilityWriter
     /// The New Session draft's last height, for reopening it in this account.
     public let newSessionDraftHeight = MeasuredDraftMemo()
@@ -34,7 +38,7 @@ public final class AccountSession: Sendable {
     public let machinesFeed: MachinesFeed
     public let troubleshootingFeed: TroubleshootingFeed
     public let realtime: SocketIOClient
-    public let pairing: PairingService
+    public let pairing: LegacyPairingService
     /// Archive, delete and mark read, for the session list.
     public let actions: SessionActions
     /// The account's machine-scoped operations, sealed with each machine key.
@@ -50,6 +54,8 @@ public final class AccountSession: Sendable {
     public let pendingChats = PendingChats()
     /// The session pictures the chat has decoded, this account's alone.
     public let attachmentPictures = AttachmentPictures()
+    /// Its attachments, kept on this phone for good (`MediaLibrary`).
+    public let media: MediaLibrary
     public let avatarPictures: AvatarPictures
     /// What each file looked like when last read (the store's
     /// `sessionFileCache`), this account's alone. Disk reads stay under the
@@ -57,12 +63,21 @@ public final class AccountSession: Sendable {
     public let fileCache: SessionFileCache
     /// One session's record, computer, settings and composer, for the
     /// session's own screens.
-    public let sessionDetails: SessionDetailFeed
+    public let sessionDetails: LegacySessionDetailFeed
     public let machineDetails: MachineDetailFeed
+    /// This account's traffic, counted in memory while it is signed in.
+    public let metrics = ConnectionMetrics()
+    /// The server it talks to, and the Socket.IO endpoint.
+    public let serverURL: URL
+    public let socketURL: URL
     /// Socket status for the UI (connection dot in settings).
     public let statusUpdates: AsyncStream<RealtimeStatus>
+    /// True from each socket (re)connect until what it pulls for home has
+    /// landed (`LegacySyncEngine.caughtUp`): the header's "updating…".
+    public let catchUpUpdates: AsyncStream<Bool>
 
     private let statusContinuation: AsyncStream<RealtimeStatus>.Continuation
+    private let catchUp: CatchUpSignal
     private let pump = PumpHolder()
 
     public struct Dependencies: Sendable {
@@ -104,17 +119,21 @@ public final class AccountSession: Sendable {
         self.credentials = credentials
         self.keys = try AccountKeys(secret: secret)
         self.store = store
+        self.callHistoryFile = filesDirectory.map { $0.deletingLastPathComponent().appendingPathComponent("call-history.json") }
         self.filesDirectory = filesDirectory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("happy-files-\(keys.anonID)", isDirectory: true)
         self.fileCache = SessionFileCache(directory: fileCacheDirectory)
-        self.api = HappyAPI(serverURL: dependencies.serverURL, clientID: dependencies.clientID, transport: dependencies.transport)
+        self.media = MediaLibrary.legacy(accountID: keys.anonID, filesDirectory: self.filesDirectory)
+        serverURL = dependencies.serverURL
+        let transport = MeteredHTTPTransport(base: dependencies.transport, metrics: metrics, serverURL: dependencies.serverURL)
+        self.api = HappyAPI(serverURL: dependencies.serverURL, clientID: dependencies.clientID, transport: transport)
             .authenticated(token: credentials.token)
         self.avatarPictures = AvatarPictures(owner: keys.anonID,
             directory: filesDirectory.map { $0.deletingLastPathComponent().appendingPathComponent("avatars", isDirectory: true) },
             api: api, keys: keys)
-        var syncOptions = SyncEngine.Options()
+        var syncOptions = LegacySyncEngine.Options()
         syncOptions.deliveryActivity = dependencies.deliveryActivity
-        self.sync = SyncEngine(api: api, store: store, keys: keys, options: syncOptions)
+        self.sync = LegacySyncEngine(api: api, store: store, keys: keys, options: syncOptions)
         let settingsSync = self.sync
         self.archiveVisibilityWriter = ArchiveVisibilityWriter { hidden in
             let baseline = try store.accountSettings()?.version ?? 0
@@ -127,18 +146,19 @@ public final class AccountSession: Sendable {
         self.homeFeed = HomeFeed(store: store)
         self.settingsFeed = SettingsFeed(store: store)
         self.machinesFeed = MachinesFeed(store: store)
-        self.sessionDetails = SessionDetailFeed(store: store)
+        self.sessionDetails = LegacySessionDetailFeed(store: store)
         self.machineDetails = MachineDetailFeed(store: store)
         self.troubleshootingFeed = TroubleshootingFeed(store: store)
-        self.pairing = PairingService(api: api, keys: keys)
+        self.pairing = LegacyPairingService(api: api, keys: keys)
 
         guard let socketURL = SocketIOURL.make(serverURL: dependencies.serverURL) else {
             throw ServerURLError.invalid
         }
+        self.socketURL = socketURL
         let token = credentials.token
         let clientID = dependencies.clientID
         let appState = dependencies.appState
-        self.realtime = SocketIOClient(url: socketURL, connector: dependencies.connector) {
+        self.realtime = SocketIOClient(url: socketURL, connector: MeteredWebSocketConnector(base: dependencies.connector, metrics: metrics)) {
             .object([
                 "token": .string(token),
                 "clientType": .string("user-scoped"),
@@ -147,6 +167,9 @@ public final class AccountSession: Sendable {
             ])
         }
         (statusUpdates, statusContinuation) = AsyncStream.makeStream(of: RealtimeStatus.self, bufferingPolicy: .bufferingNewest(1))
+        let (catchUpUpdates, catchUpContinuation) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(1))
+        self.catchUpUpdates = catchUpUpdates
+        catchUp = CatchUpSignal(catchUpContinuation)
         self.actions = SessionActions(api: api, store: store, sync: sync, rpc: realtime)
         self.machineActions = MachineActions(api: api, store: store, sync: sync, rpc: realtime, metadataTransport: realtime)
         self.gitStatus = GitStatusSync(actions: actions, store: store)
@@ -211,6 +234,8 @@ public final class AccountSession: Sendable {
     public func start() async {
         await rigComposer.configure(transport: realtime)
         await sync.configureSending(filesDirectory: sender.filesDirectory)
+        let actions = actions
+        await sync.intents.setDeliver { try await actions.deliver($0) }
         await sync.syncAll()
         let realtime = self.realtime
         let sync = self.sync
@@ -218,15 +243,17 @@ public final class AccountSession: Sendable {
         let gitStatus = self.gitStatus
         let rigComposer = self.rigComposer
         let fileCache = self.fileCache
+        let catchUp = self.catchUp
         pump.set(Task {
             for await event in realtime.events {
-                await Self.route(event, sync: sync, status: statusContinuation, gitStatus: gitStatus, rigComposer: rigComposer, fileCache: fileCache)
+                await Self.route(event, sync: sync, status: statusContinuation, catchUp: catchUp, gitStatus: gitStatus, rigComposer: rigComposer, fileCache: fileCache)
             }
         })
         await realtime.connect()
     }
 
     public func stop() async {
+        MediaLibrary.forget(namespace: media.namespace)
         await archiveVisibilityWriter.close()
         await avatarPictures.close()
         newSessionDraftHeight.close()
@@ -251,6 +278,14 @@ public final class AccountSession: Sendable {
         await store.stopSnapshotProducers()
         await task?.value
         statusContinuation.finish()
+        catchUp.finish()
+    }
+
+    /// The phone has a way out again (`NetworkPath`): connect now rather
+    /// than when the socket's backoff says, so what waited goes at once.
+    public func networkReturned() async {
+        guard await realtime.status != .connected else { return }
+        await realtime.reconnect()
     }
 
     /// Tells the server whether the app is in the foreground, so it can
@@ -258,18 +293,27 @@ public final class AccountSession: Sendable {
     public func sendAppState(_ state: String) async {
         await sync.setBackgrounded(state != "active")
         if state == "active" { await rigComposer.flushAheadSessions() }
+        await sendPresence(state)
+    }
+
+    /// Desktop focus affects presence, not whether the process may deliver
+    /// accepted writes. The mobile lifecycle still uses sendAppState above.
+    public func sendPresence(_ state: String) async {
         try? await realtime.emit("app-state", .object(["state": .string(state)]))
     }
 
-    static func route(_ event: RealtimeEvent, sync: SyncEngine, status: AsyncStream<RealtimeStatus>.Continuation,
-                      gitStatus: GitStatusSync? = nil, rigComposer: RigComposerSync? = nil,
+    static func route(_ event: RealtimeEvent, sync: LegacySyncEngine, status: AsyncStream<RealtimeStatus>.Continuation,
+                      catchUp: CatchUpSignal? = nil, gitStatus: GitStatusSync? = nil, rigComposer: RigComposerSync? = nil,
                       fileCache: SessionFileCache? = nil) async {
         switch event {
         case .status(let value):
             status.yield(value)
             await rigComposer?.setConnected(value == .connected)
+            await sync.setConnected(value == .connected)
         case .connected:
             await sync.syncAll()
+            catchUp?.begin(sync)
+            await sync.setConnected(true)
             await rigComposer?.setConnected(true)
         case .event("update", let payload?):
             if let update = try? payload.decode(as: UpdateContainer.self) {
@@ -290,6 +334,36 @@ public final class AccountSession: Sendable {
         case .event:
             break
         }
+    }
+}
+
+/// Says when a connect's catch-up starts and ends. Only the latest
+/// connect's end is said: one that ends after a newer connect began says
+/// nothing, so the stream never claims caught up while a newer one runs.
+final class CatchUpSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = 0
+    private let continuation: AsyncStream<Bool>.Continuation
+
+    init(_ continuation: AsyncStream<Bool>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func begin(_ sync: LegacySyncEngine) {
+        let started = lock.withLock {
+            generation += 1
+            continuation.yield(true)
+            return generation
+        }
+        Task { [self] in
+            await sync.caughtUp()
+            lock.withLock { if generation == started { continuation.yield(false) } }
+        }
+    }
+
+    func finish() {
+        lock.withLock { generation += 1 }
+        continuation.finish()
     }
 }
 

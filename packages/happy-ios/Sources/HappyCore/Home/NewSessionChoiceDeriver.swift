@@ -19,6 +19,7 @@ actor NewSessionChoiceDeriver {
         var metadata: JSONValue?
     }
     private struct Catalog: Equatable {
+        var synced: Bool
         var machines: [Machine]
         var places: [JSONValue?]
         var projectNames: [String: String]
@@ -28,10 +29,11 @@ actor NewSessionChoiceDeriver {
         var catalog: UInt64
         var draft: NewSessionDraft
         var createsBot: Bool
+        var createsTask: Bool
         var worktrees: [Worktrees.Entry]
     }
 
-    private let beforeDerivation: @Sendable (HomeSnapshot, NewSessionDraft) async -> Void
+    private let beforeDerivation: @Sendable (LegacyHomeSnapshot, NewSessionDraft) async -> Void
     private var snapshotRevision: UInt64?
     private var catalog: Catalog?
     private var catalogVersion: UInt64 = 0
@@ -47,14 +49,14 @@ actor NewSessionChoiceDeriver {
 
     /// The default `beforeDerivation`, compiled once, here, as
     /// `InvalidateSync.taskSleep` explains.
-    static let noHook: @Sendable (HomeSnapshot, NewSessionDraft) async -> Void = { _, _ in }
+    static let noHook: @Sendable (LegacyHomeSnapshot, NewSessionDraft) async -> Void = { _, _ in }
 
-    init(beforeDerivation: @escaping @Sendable (HomeSnapshot, NewSessionDraft) async -> Void = NewSessionChoiceDeriver.noHook) {
+    init(beforeDerivation: @escaping @Sendable (LegacyHomeSnapshot, NewSessionDraft) async -> Void = NewSessionChoiceDeriver.noHook) {
         self.beforeDerivation = beforeDerivation
     }
 
-    func choices(snapshot: HomeSnapshot, revision: UInt64, generation: UInt64, draft: NewSessionDraft,
-                 createsBot: Bool, worktrees: [Worktrees.Entry]) async -> DerivedChoices? {
+    func choices(snapshot: LegacyHomeSnapshot, revision: UInt64, generation: UInt64, draft: NewSessionDraft,
+                 createsBot: Bool, createsTask: Bool = false, worktrees: [Worktrees.Entry]) async -> DerivedChoices? {
         guard generation >= latestGeneration else { return nil }
         latestGeneration = generation
         await beforeDerivation(snapshot, draft)
@@ -69,6 +71,7 @@ actor NewSessionChoiceDeriver {
             let rows = Self.canonicalPool(snapshot.sessions)
             orderedSessions = rows
             let next = Catalog(
+                synced: snapshot.machines.synced,
                 machines: snapshot.machines.machines.map {
                     Machine(id: $0.id, createdAt: $0.createdAt, active: $0.active, activeAt: $0.activeAt, metadata: $0.metadata)
                 },
@@ -99,13 +102,14 @@ actor NewSessionChoiceDeriver {
         var pickerDraft = draft
         pickerDraft.input = ""
         pickerDraft.updatedAt = 0
-        let nextRequest = Request(catalog: catalogVersion, draft: pickerDraft, createsBot: createsBot, worktrees: worktrees)
+        let nextRequest = Request(catalog: catalogVersion, draft: pickerDraft, createsBot: createsBot, createsTask: createsTask, worktrees: worktrees)
         result?.sessions = orderedSessions
         if nextRequest == request, let result { return result }
         let next = NewSessionChoices(.init(
-            draft: pickerDraft, createsBot: createsBot, machines: snapshot.machines.machines,
+            draft: pickerDraft, createsBot: createsBot, createsTask: createsTask, machines: snapshot.machines.machines,
             sessions: orderedSessions, projectNames: catalog?.projectNames ?? [:],
-            agentDefaultOverrides: catalog?.overrides ?? [:], gitWorktrees: worktrees))
+            agentDefaultOverrides: catalog?.overrides ?? [:], gitWorktrees: worktrees,
+            machinesSynced: catalog?.synced ?? snapshot.machines.synced))
         derivationCount += 1
         request = nextRequest
         if next != result?.value {
@@ -122,8 +126,8 @@ actor NewSessionChoiceDeriver {
         return result
     }
 
-    func launch(snapshot: HomeSnapshot, revision: UInt64, draft: NewSessionDraft,
-                bot: (name: String, faceSeed: String)? = nil, createsTask: Bool = false, prompt: String,
+    func launch(snapshot: LegacyHomeSnapshot, revision: UInt64, draft: NewSessionDraft,
+                botName: String? = nil, createsTask: Bool = false, prompt: String,
                 attachments: [OutgoingAttachment]) -> Result<NewSessionLaunch, NewSessionLaunch.Refusal> {
         ThreadRules.assertOffMain()
         let rows: [SessionRecord]
@@ -133,7 +137,7 @@ actor NewSessionChoiceDeriver {
             canonicalPoolBuildCount += 1
             rows = Self.canonicalPool(snapshot.sessions)
         }
-        return NewSessionLaunch.resolve(draft: draft, pickedAgent: draft.pickedAgentType, bot: bot, createsTask: createsTask,
+        return NewSessionLaunch.resolve(draft: draft, pickedAgent: draft.pickedAgentType, botName: botName, createsTask: createsTask,
                                         machines: snapshot.machines.machines, sessions: rows,
                                         agentDefaultOverrides: AccountSettings(snapshot.settings).agentDefaultOverrides,
                                         prompt: prompt, attachments: attachments)

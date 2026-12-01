@@ -173,7 +173,7 @@ final class ChatUltraQAProbe: NSObject {
     }
     private struct FirstVisualTrack {
         var release: Double
-        var home: HomeViewController
+        var home: LegacyHomeViewController
         var baseline: CGRect
         var known: Set<ObjectIdentifier>
         var previousCallback: Double
@@ -206,6 +206,9 @@ final class ChatUltraQAProbe: NSObject {
     private var memoryTick = 0
     private var notes: [String] = []
     private var lastNotes: [String] = []
+    /// Every presented row frame and opacity, for comparing arrival motion.
+    private let tracesRows = ProcessInfo.processInfo.arguments.contains("-qaRows")
+    private var rowLines: [String] = []
 
     init(window: HarnessWindow, chat: UIViewController?, redacted: Bool = false) {
         self.window = window
@@ -305,10 +308,15 @@ final class ChatUltraQAProbe: NSObject {
     /// The chat rows Home shows on screen, top to bottom, as frames in the
     /// window: where to tap, never what they say.
     private func homeChatFrames(in window: UIWindow) -> [[Double]] {
-        var cells: [UITableViewCell] = []
-        Self.all(UITableViewCell.self, in: window, into: &cells)
-        return cells.filter { $0 is SessionRowCell || $0 is ProjectChatCell }
-            .map { $0.convert($0.bounds, to: window) }
+        var homes: [HomeUltraListView] = []
+        Self.all(HomeUltraListView.self, in: window, into: &homes)
+        return homes.flatMap { home -> [CGRect] in
+            let list = home.list
+            return list.loadedIndexRange.compactMap { index in
+                guard list.items[index].identity.hasPrefix("session:"), let frame = list.settledFrame(at: index) else { return nil }
+                return list.convert(frame, to: window)
+            }
+        }
             .filter { $0.minY >= 0 && $0.maxY <= window.bounds.maxY && $0.height > 20 }
             .sorted { $0.minY < $1.minY }
             .map(rect)
@@ -330,17 +338,11 @@ final class ChatUltraQAProbe: NSObject {
     }
 
     /// The row views the list shows, with the identity the adapter gives
-    /// them (`chat:message:<id>`), for either renderer.
+    /// them (`chat:message:<id>`).
     private func rowViews(_ list: ChatListView) -> [(identity: String, view: UIView, ready: Bool)] {
-        if let ultra = list.ultra {
-            return ultra.list.loadedItemViews.map { view -> (identity: String, view: UIView, ready: Bool) in
-                let identity = (view as? ChatUltraRowView)?.row.identity ?? "chat:older-end"
-                return (identity: identity, view: view, ready: view.isDisplayReady)
-            }
-        }
-        return list.collectionView.visibleCells.compactMap { cell -> (identity: String, view: UIView, ready: Bool)? in
-            guard let cell = cell as? ChatRowCell, let plan = cell.plan else { return nil }
-            return (identity: "chat:message:\(plan.id)", view: cell, ready: true)
+        list.ultra.list.loadedItemViews.map { view -> (identity: String, view: UIView, ready: Bool) in
+            let identity = (view as? ChatUltraRowView)?.row.identity ?? "chat:older-end"
+            return (identity: identity, view: view, ready: view.isDisplayReady)
         }
     }
 
@@ -401,12 +403,12 @@ final class ChatUltraQAProbe: NSObject {
     /// baseline, and the chats that exist now aren't new.
     private func startFirstVisual(release: Double) {
         guard let window, let root = window.rootViewController,
-              let home = Self.controllers(from: root).compactMap({ $0 as? HomeViewController }).first,
+              let home = Self.controllers(from: root).compactMap({ $0 as? LegacyHomeViewController }).first,
               let homeView = home.viewIfLoaded, homeView.window === window,
               let screen = window.layer.presentation(), let presented = homeView.layer.presentation(),
               presented.convert(presented.bounds, to: screen).intersects(window.bounds),
               (Self.presentedOpacity(homeView) ?? 0) > 0.01 else { return }
-        let chats = Self.controllers(from: root).filter { $0 is ChatViewController }
+        let chats = Self.controllers(from: root).filter { $0 is LegacyChatViewController }
         guard !chats.contains(where: { $0.viewIfLoaded?.window === window }) else { return }
         firstVisual = FirstVisualTrack(
             release: release, home: home, baseline: presented.convert(presented.bounds, to: screen),
@@ -439,7 +441,7 @@ final class ChatUltraQAProbe: NSObject {
         var shellCommitted = false
         var fraction = 0.0
         if let root = window.rootViewController,
-           let shell = Self.controllers(from: root).first(where: { $0 is ChatViewController && !track.known.contains(ObjectIdentifier($0)) }),
+           let shell = Self.controllers(from: root).first(where: { $0 is LegacyChatViewController && !track.known.contains(ObjectIdentifier($0)) }),
            let view = shell.viewIfLoaded, view.window === window, let presented = view.layer.presentation(),
            let opacity = Self.presentedOpacity(view) {
             shellCommitted = true
@@ -557,7 +559,7 @@ final class ChatUltraQAProbe: NSObject {
         if !seenLists.contains(identity) {
             seenLists.insert(identity)
             if chat == nil, lastRelease > 0 {
-                var progress = Opening(renderer: list.renderer.rawValue, mountMs: (link.targetTimestamp - lastRelease) * 1000)
+                var progress = Opening(renderer: "UltraList", mountMs: (link.targetTimestamp - lastRelease) * 1000)
                 progress.turnMaxMs = turnSinceRelease
                 progress.applyMaxMs = applySinceRelease
                 if let delivered, delivered.release == lastRelease {
@@ -573,16 +575,10 @@ final class ChatUltraQAProbe: NSObject {
         if list.isTracking { flags |= QAFlags.tracking }
         if list.isDragging { flags |= QAFlags.dragging }
         if list.isDecelerating { flags |= QAFlags.decelerating }
-        let offset: Double
-        let presented: Double
-        if let ultra = list.ultra {
-            if ultra.list.isScrollFlightActive { flags |= QAFlags.flight }
-            offset = ultra.list.currentScrollOffset
-            presented = Double((ultra.list.contentView.layer.presentation() ?? ultra.list.contentView.layer).bounds.origin.y)
-        } else {
-            offset = Double(list.collectionView.contentOffset.y)
-            presented = Double((list.collectionView.layer.presentation() ?? list.collectionView.layer).bounds.origin.y)
-        }
+        let ultra = list.ultra
+        if ultra.list.isScrollFlightActive { flags |= QAFlags.flight }
+        let offset = ultra.list.currentScrollOffset
+        let presented = Double((ultra.list.contentView.layer.presentation() ?? ultra.list.contentView.layer).bounds.origin.y)
         if appliedSinceFrame { flags |= QAFlags.apply }
         let dockY = dock.map { Double(presentedFrame($0, in: screen).minY) } ?? -1
         if let previousDockY, abs(previousDockY - dockY) > 0.01 { flags |= QAFlags.dock }
@@ -596,6 +592,7 @@ final class ChatUltraQAProbe: NSObject {
         var deltas: [CGFloat] = []
         var newestGap = Double.nan
         var touchDelta = Double.nan
+        var traced: [String] = []
         for row in rowViews(list) {
             loaded += 1
             // A row the render server hasn't received yet isn't on screen:
@@ -607,6 +604,10 @@ final class ChatUltraQAProbe: NSObject {
             }
             let frame = presentedFrame(row.view, in: screen)
             positions[row.identity] = frame.minY
+            if tracesRows {
+                let opacity = (row.view.layer.presentation() ?? row.view.layer).opacity
+                traced.append(String(format: "[\"%@\",%.2f,%.2f,%.3f]", row.identity, frame.minY, frame.maxY, opacity))
+            }
             if let before = previousRows[row.identity] { deltas.append(frame.minY - before) }
             if row.identity == newest, dockY >= 0 { newestGap = dockY - Double(frame.maxY) }
             if row.identity == touchRow { touchDelta = Double(frame.minY - touchRowStartY) }
@@ -620,6 +621,10 @@ final class ChatUltraQAProbe: NSObject {
                 notReady += 1
                 note(row.view, identity: row.identity, visible: visible, dockY: dockY, link: link, flags: flags)
             }
+        }
+        if tracesRows {
+            rowLines.append(String(format: "{\"t\":%.6f,\"dock\":%.2f,\"offset\":%.2f,\"presented\":%.2f,\"rows\":[%@]}",
+                                   link.targetTimestamp, dockY, offset, presented, traced.joined(separator: ",")))
         }
         if let open = opening, open.list == identity {
             track(open, link: link, list: list, listFrame: listFrame, screen: screen, onScreen: onScreen, notReady: notReady)
@@ -721,7 +726,7 @@ final class ChatUltraQAProbe: NSObject {
         }
         if (progress.readyMs >= 0 && progress.settledMs >= 0) || since > 5000 {
             // The chat that holds this list.
-            if let chat = sequence(first: list as UIResponder, next: { $0.next }).first(where: { $0 is ChatViewController }) as? ChatViewController {
+            if let chat = sequence(first: list as UIResponder, next: { $0.next }).first(where: { $0 is LegacyChatViewController }) as? LegacyChatViewController {
                 let ms = { (seconds: CFTimeInterval) in (seconds * 100_000).rounded() / 100 }
                 progress.constructionMs = ms(chat.constructionSeconds)
                 progress.loadingMs = ms(chat.loadingSeconds)
@@ -800,7 +805,9 @@ final class ChatUltraQAProbe: NSObject {
         let ledger = self.ledger
         let lines = notes
         notes.removeAll()
-        writer.async { ledger.append(frames, notes: lines) }
+        let rows = rowLines
+        rowLines.removeAll()
+        writer.async { ledger.append(frames, notes: lines, rows: rows) }
     }
 
     @objc private func resigned() {
@@ -866,8 +873,8 @@ final class ChatUltraQAProbe: NSObject {
         var value: [String: Any] = [:]
         value["run"] = run
         value["listInWindow"] = true
-        value["renderer"] = list.renderer.rawValue
-        value["ultraMounted"] = list.ultra.map { $0.list.window != nil && $0.list.isDescendant(of: list) && $0.list.accessibilityIdentifier == "chat.ultralist" } ?? false
+        value["renderer"] = "UltraList"
+        value["ultraMounted"] = list.ultra.list.window != nil && list.ultra.list.isDescendant(of: list) && list.ultra.list.accessibilityIdentifier == "chat.ultralist"
         value["collectionViews"] = collections.count
         value["rows"] = list.plans.count
         value["displayReady"] = list.isDisplayReady
@@ -876,7 +883,7 @@ final class ChatUltraQAProbe: NSObject {
         value["windowCount"] = windowCount
         value["visibleMinY"] = Double(list.visibleMinY)
         value["maxVisibleMinY"] = Double(list.maximumVisibleMinY)
-        value["moving"] = list.isTracking || list.isDragging || list.isDecelerating || (list.ultra?.list.isScrollFlightActive ?? false)
+        value["moving"] = list.isTracking || list.isDragging || list.isDecelerating || list.ultra.list.isScrollFlightActive
         value["files"] = ["qa/\(run)-frames.csv", "qa/\(run)-windows.json"]
         value["opens"] = openingsObject()
         value["firstVisuals"] = firstVisualsObject()
@@ -894,7 +901,8 @@ final class ChatUltraQAProbe: NSObject {
         value["memoryPeakMB"] = memoryPeakMB
         value["redacted"] = redacted
         value["notReadyLast"] = lastNotes
-        if let ultra = list.ultra, !list.isDisplayReady { value["ultraNotReady"] = ultraState(ultra) }
+        if !list.isDisplayReady { value["ultraNotReady"] = ultraState(list.ultra) }
+
         #if DEBUG
         value["build"] = "Debug"
         #else
@@ -1023,7 +1031,7 @@ final class ChatUltraQAProbe: NSObject {
             }
         }
         var value: [String: Any] = [:]
-        value["renderer"] = list.renderer.rawValue
+        value["renderer"] = "UltraList"
         value["list"] = rect(bounds)
         if let dock { value["dock"] = rect(dock.convert(dock.bounds, to: window)) }
         value["rows"] = rows
@@ -1043,6 +1051,7 @@ final class ChatUltraQAProbe: NSObject {
         case .openMessage(let id): "open:\(id)"
         case .openMessageFile(let id, let file): "openFile:\(id):\(file.suffix(60))"
         case .openFile(let path): "file:\(path.suffix(60))"
+        case .linkButton(let url, _): "link:\(url.suffix(60))"
         case .option(let title): "option:\(title.prefix(60))"
         case .retry(let localId): "retry:\(localId)"
         case .permission(let tap): "permission:\(tap.permissionId):\(tap.kind)"
@@ -1051,7 +1060,14 @@ final class ChatUltraQAProbe: NSObject {
         case .diffShowMore(let toolId, let chunk, let file): "showMore:\(toolId):\(chunk):\(file)"
         case .mermaidHeight(let row, let index, _): "mermaidHeight:\(row):\(index)"
         case .openMedia(let id): "media:\(id)"
+        case .toggleDownload(let id): "download:\(id)"
+        case .playAttachment(let attachment): "play:\(attachment.ref)"
+        case .cancelUpload(let messageId, let piece): "cancelUpload:\(messageId):\(piece)"
         case .openArtifact(let artifact): "artifact:\(artifact.id)"
+        case .openPipelineRun(let runId, _): "pipelineRun:\(runId)"
+        case .toggleTurn(let turn): "turn:\(turn)"
+        case .openURL(let url): "url:\(url.prefix(60))"
+        case .linkButton(let url, _): "linkButton:\(url.prefix(60))"
         case .copyMenu: "copyMenu"
         case .selectable: "selectable"
         case .markdownSelectable: "markdownSelectable"
@@ -1170,19 +1186,23 @@ private final class QALedger: @unchecked Sendable {
     private let frameURL: URL?
     private let windowURL: URL?
     private let noteURL: URL?
+    private let rowURL: URL?
     private var notes: [String] = []
+    private var rows: [String] = []
 
     init(directory: URL?, run: String) {
         frameURL = directory?.appendingPathComponent("\(run)-frames.csv")
         windowURL = directory?.appendingPathComponent("\(run)-windows.json")
         noteURL = directory?.appendingPathComponent("\(run)-notready.jsonl")
+        rowURL = directory?.appendingPathComponent("\(run)-rows.jsonl")
         let header = "time,target,callback,flags,finger,offset,presented,distance,dockY,loaded,uncommitted,onScreen,ready,notReady,uncovered,rigid,deviation,newestGap,touchDelta,turn,applyMs,applySumMs,memoryMB\n"
         if let frameURL { try? header.write(to: frameURL, atomically: true, encoding: .utf8) }
     }
 
-    func append(_ batch: [QAFrame], notes lines: [String] = []) {
+    func append(_ batch: [QAFrame], notes lines: [String] = [], rows traced: [String] = []) {
         frames.append(contentsOf: batch)
         notes.append(contentsOf: lines)
+        rows.append(contentsOf: traced)
     }
 
     private static func percentile(_ percent: Double, _ values: [Double]) -> Double {
@@ -1291,15 +1311,19 @@ private final class QALedger: @unchecked Sendable {
             }
         }
         if let windowURL { try? Data(encoded().utf8).write(to: windowURL) }
-        if let noteURL, !notes.isEmpty {
-            let text = notes.joined(separator: "\n") + "\n"
-            notes.removeAll()
-            if !FileManager.default.fileExists(atPath: noteURL.path) { FileManager.default.createFile(atPath: noteURL.path, contents: nil) }
-            if let handle = try? FileHandle(forWritingTo: noteURL) {
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: Data(text.utf8))
-                try? handle.close()
-            }
+        Self.append(&notes, to: noteURL)
+        Self.append(&rows, to: rowURL)
+    }
+
+    private static func append(_ lines: inout [String], to url: URL?) {
+        guard let url, !lines.isEmpty else { return }
+        let text = lines.joined(separator: "\n") + "\n"
+        lines.removeAll()
+        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(text.utf8))
+            try? handle.close()
         }
     }
 }

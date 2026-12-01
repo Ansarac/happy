@@ -1,5 +1,6 @@
 package com.slopus.happy.ui.home
 
+import com.slopus.happy.text.Words
 import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.background
@@ -7,11 +8,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.slopus.happy.AppGraph
 import com.slopus.happy.BuildConfig
-import com.slopus.happy.attachments.AttachmentPreview
 import com.slopus.happy.attachments.AttachmentServices
 import com.slopus.happy.attachments.AttachmentUploadResult
 import com.slopus.happy.attachments.readAttachmentBytes
-import com.slopus.happy.model.BOT_FACE_PAINT_SIZE
 import com.slopus.happy.model.Machine
 import com.slopus.happy.model.Session
 import com.slopus.happy.model.SessionListGrouping
@@ -19,6 +18,8 @@ import com.slopus.happy.model.SessionListInputs
 import com.slopus.happy.model.SessionMetadata
 import com.slopus.happy.model.buildSessionListViewData
 import com.slopus.happy.model.worktreeTabSuccessor
+import com.slopus.happy.agent.IntentOutbox
+import com.slopus.happy.net.ConnectionStatus
 import com.slopus.happy.net.HappyHttp
 import com.slopus.happy.projects.GitStatusServices
 import com.slopus.happy.projects.ProjectServices
@@ -26,22 +27,20 @@ import com.slopus.happy.projects.SessionAvatarServices
 import com.slopus.happy.resume.SessionResumer
 import com.slopus.happy.sync.AccountSync
 import com.slopus.happy.sync.MachineOps
-import com.slopus.happy.sync.MachinePresence
 import com.slopus.happy.sync.OpResult
 import com.slopus.happy.sync.SendException
 import com.slopus.happy.sync.SendOptions
 import com.slopus.happy.sync.SendResult
-import com.slopus.happy.sync.SessionPresence
 import com.slopus.happy.sync.SyncEngine
 import com.slopus.happy.ui.components.confirm
 import com.slopus.happy.ui.session.LiveSessionContinuations
 import com.slopus.happy.ui.session.SessionContinuations
 import com.slopus.happy.ui.session.SessionInfoControls
-import java.util.WeakHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -49,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
@@ -71,7 +71,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * The home screens' long-lived state, one per [AppGraph]: the list derived
  * in the background and kept warm between visits, unread chats, the archive
  * in flight, the store-version check, pending chats, and lazily the
- * new-session composer, the review ask and the bot faces. The draft is reset
+ * new-session composer and the review ask. The draft is reset
  * after a logout wipes the stored data ([AppGraph.afterLogoutWipe]).
  */
 class HomeServices private constructor(private val graph: AppGraph) {
@@ -91,13 +91,13 @@ class HomeServices private constructor(private val graph: AppGraph) {
         LiveSessionContinuations({ account.value?.machineOps }, SessionResumer.of(graph)) { SessionResumer.ops(graph) }
 
     val infoControls: SessionInfoControls = object : SessionInfoControls {
+        override suspend fun retryLoad() { account.value?.syncNow() }
+
         override suspend fun archive(session: Session): ArchiveResult = archiver.archive(session)
 
-        override suspend fun delete(session: Session): OpResult {
-            // Best effort: a running agent would otherwise keep writing into a deleted session.
-            if (session.isOnline) sessionActions.kill(session.id)
-            return sessionActions.delete(session.id)
-        }
+        override suspend fun leave(session: Session): ArchiveResult = archiver.leave(session)
+
+        override suspend fun delete(session: Session): OpResult = archiver.delete(session)
 
         override suspend fun cleanupWorktree(session: Session, confirm: suspend () -> Boolean) = this@HomeServices.cleanupWorktree(session, confirm)
     }
@@ -105,22 +105,28 @@ class HomeServices private constructor(private val graph: AppGraph) {
     @OptIn(ExperimentalCoroutinesApi::class)
     val snapshots: StateFlow<HomeSnapshot?> = graph.account
         .flatMapLatest { account ->
+            // Let go of the previous account's parsed sessions before another home's cache loads.
+            // The store can still point at that account while its sync is stopping.
+            if (account == null) return@flatMapLatest flowOf(null)
             homeSnapshots(
                 graph.store,
-                account?.presence?.sessions ?: flowOf(emptyMap<String, SessionPresence>()),
-                account?.presence?.machines ?: flowOf(emptyMap<String, MachinePresence>()),
+                account.presence.sessions,
+                account.presence.machines,
                 // A full session listing has been stored once: every sync after the first.
-                synced = (account?.isSyncing ?: flowOf(false))
+                synced = account.isSyncing
                     .map { graph.store.cursor(SyncEngine.CURSOR_SESSIONS_LISTED_AT) != null }
                     .flowOn(Dispatchers.IO),
                 projects = ProjectServices.of(graph).projects,
                 sessionAvatars = SessionAvatarServices.of(graph).avatars,
                 gitStatuses = GitStatusServices.of(graph).statuses,
                 // storage.ts updateSessionDraft: a blank draft is no draft.
-                drafts = account?.composer?.mirrors
-                    ?.map { mirrors -> mirrors.mapNotNull { (id, mirror) -> mirror.draft?.takeIf { it.isNotBlank() }?.let { id to it } }.toMap() }
-                    ?: flowOf(emptyMap()),
+                drafts = account.composer.mirrors
+                    .map { mirrors -> mirrors.mapNotNull { (id, mirror) -> mirror.draft?.takeIf { it.isNotBlank() }?.let { id to it } }.toMap() },
             )
+        }
+        // Deleted here: gone at once, and a list read before the server has it doesn't bring it back.
+        .combine(archiver.deleting) { snapshot, deleting ->
+            if (snapshot == null || deleting.isEmpty()) snapshot else snapshot.copy(sessions = snapshot.sessions.filter { it.id !in deleting })
         }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
@@ -148,6 +154,20 @@ class HomeServices private constructor(private val graph: AppGraph) {
             graph.account.collect { next -> if (next !== account) { account = next; reads.reset() } }
         }
         scope.launch { snapshots.collect { snapshot -> if (snapshot != null) reads.observe(snapshot.sessions) } }
+        // Each account's archives, leaves and deletes, kept in its own store and sent while its socket is up.
+        scope.launch {
+            var job: Job? = null
+            graph.account.collect { account ->
+                job?.cancel()
+                job = account?.let { next ->
+                    val accountScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+                    val outbox = IntentOutbox(accountScope, StoreIntentStorage(store) { graph.account.value === next })
+                    val online = next.connectionStatus.map { it == ConnectionStatus.CONNECTED }.stateIn(accountScope, SharingStarted.Eagerly, false)
+                    archiver.bind(accountScope, outbox, online)
+                    accountScope.coroutineContext[Job]
+                }
+            }
+        }
         scope.launch {
             nativeUpdateChecks(graph.isForeground) { checkNativeUpdate(graph.http, BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME) }
                 .collect { update.value = it }
@@ -187,10 +207,10 @@ class HomeServices private constructor(private val graph: AppGraph) {
     /** pendingChats.ts: chats opened from a tab strip's `+` that no machine has answered for yet. */
     val pendingChats = PendingChatStore()
 
-    private val pendingFailures = MutableStateFlow<String?>(null)
+    private val pendingFailures = MutableStateFlow<Words?>(null)
 
     /** A strip start that failed, in its own words, until the screen has shown it. */
-    val pendingChatFailure: StateFlow<String?> = pendingFailures.asStateFlow()
+    val pendingChatFailure: StateFlow<Words?> = pendingFailures.asStateFlow()
 
     fun dismissPendingChatFailure() {
         pendingFailures.value = null
@@ -215,7 +235,7 @@ class HomeServices private constructor(private val graph: AppGraph) {
 
             override fun exists(sessionId: String): Boolean = session(sessionId) != null
 
-            override fun alert(message: String) {
+            override fun alert(message: Words) {
                 pendingFailures.value = message
             }
         },
@@ -223,6 +243,14 @@ class HomeServices private constructor(private val graph: AppGraph) {
 
     /** Where each checkout's tab strip was scrolled to (first item, offset), across the screens that show it. */
     val stripOffsets = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
+
+    /**
+     * Where home's list sits, by account. The tablet shell swaps the phone's
+     * host for the sidebar's at the breakpoint, which throws the list away, so
+     * the anchor is kept out here and the rebuilt list starts from it. Keyed by
+     * account so one never opens on another's place.
+     */
+    val homeListOffsets = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
 
     private var pendingChatStarter: PendingChatStarter? = null
 
@@ -260,7 +288,6 @@ class HomeServices private constructor(private val graph: AppGraph) {
             ),
             awaitSession = ::awaitSession,
             scope = scope,
-            faces = botFaceWearer(context),
         )
         val resources = context.resources
         NewSessionServices(drafts, snapshots, settings, machineActions, starter, newSessionLabels(resources), resources::getString, scope)
@@ -281,42 +308,6 @@ class HomeServices private constructor(private val graph: AppGraph) {
         return prompter to store
     }
 
-    private var botFaces: BotFaces? = null
-
-    /** The bundled bot faces, read from the assets once. */
-    @Synchronized
-    fun botFaces(context: Context): BotFaces = botFaces ?: BotFaces.assets(context.applicationContext).also { botFaces = it }
-
-    /**
-     * wearBotFace: painted here, uploaded as the bot's attachment `face.png`,
-     * then worn (setAvatar). Each step fails under its own name.
-     */
-    private fun botFaceWearer(context: Context) = BotFaceWearer { sessionId, seed ->
-        val bytes = try {
-            botFaces(context).paint(seed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return@BotFaceWearer BotFaceFailure(BotFaceLeg.Painting, e.message ?: "The face could not be painted.")
-        }
-        val face = AttachmentPreview("face-$seed", "", BOT_FACE_PAINT_SIZE, BOT_FACE_PAINT_SIZE, "image/png", bytes.size.toLong(), "face.png")
-        val uploaded = AttachmentServices.of(graph).transfers?.upload(sessionId, listOf(face)) { bytes }?.uploaded?.singleOrNull()
-            ?: return@BotFaceWearer BotFaceFailure(BotFaceLeg.Uploading, "The picture could not be uploaded.")
-        val ops = account.value?.sessionOps ?: return@BotFaceWearer BotFaceFailure(BotFaceLeg.Wearing, "Not signed in")
-        try {
-            ops.setAvatar(sessionId, uploaded.ref, bytes.size.toLong(), "image/png")
-            null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("HomeServices", "[bot] The face could not be put on the bot: ${e.message}")
-            BotFaceFailure(BotFaceLeg.Wearing, e.message ?: "The picture could not be set.")
-        }
-    }
-
-    /** offerBotFaceRetry's Try again: only the face, on the bot already made. */
-    suspend fun retryBotFace(context: Context, sessionId: String, seed: String): BotFaceFailure? = botFaceWearer(context).wear(sessionId, seed)
-
     /** sync.ts ensureSessionReady: the new session's row in the store, pulled in by a sync if need be. */
     private suspend fun awaitSession(id: String): Boolean {
         suspend fun stored() = withContext(Dispatchers.IO) { store.session(id) != null }
@@ -330,10 +321,7 @@ class HomeServices private constructor(private val graph: AppGraph) {
     }
 
     companion object {
-        private val instances = WeakHashMap<AppGraph, HomeServices>()
-
-        @Synchronized
-        fun of(graph: AppGraph): HomeServices = instances.getOrPut(graph) { HomeServices(graph) }
+        fun of(graph: AppGraph): HomeServices = graph.service(HomeServices::class) { HomeServices(graph) }
     }
 }
 

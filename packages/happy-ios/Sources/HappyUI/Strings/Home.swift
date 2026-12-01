@@ -19,6 +19,12 @@ extension Strings {
             }
         }
 
+        // Home's notice in place of the list (HomeNoticeViewController);
+        // not in happy-app, which showed onboarding screens instead.
+        public static let noComputerTitle = "Connect a computer"
+        public static let noComputerDescription = "Open Happy on your computer and scan the code it shows to connect it to this account."
+        public static let offlineDescription = "Happy on your computer isn't running or can't reach the server."
+
         /// `sessionsFilter.title`: the filter menu's accessibility label.
         public static var filterTitle: String { localized("sessionsFilter.title", "Filter") }
         /// `sessionsFilter.appearanceSettings`.
@@ -34,10 +40,12 @@ extension Strings {
         /// `sidebar.showFewerWorkspaces`.
         public static var showFewerWorkspaces: String { localized("sidebar.showFewerWorkspaces", "Show fewer") }
         /// `t('status.unknown')`, the word ProjectHomeList.tsx:128 passes as `unknownMachineText` for a chat with no
-        /// computer; `ProjectHomeData` and `TabletGroupedList` wrap it in `<…>`, as projectHomeList.ts:368 does.
+        /// computer; `ProjectHomeData` wraps it in `<…>`, as projectHomeList.ts:368 does.
         public static var unknownMachine: String { localized("status.unknown", "unknown") }
         public static let createWorkspace = "Create workspace"  // ProjectHomeList.tsx:466, spelled out
         public static func createWorkspaceIn(_ project: String) -> String { "Create workspace in \(project)" }  // ProjectHomeList.tsx:520, spelled out
+        /// A row's VoiceOver action for what a long press opens; native only.
+        static let rowActions = "Actions"
 
         // The "Session" alert (useSessionQuickActions.ts).
         /// `profile.details`.
@@ -110,20 +118,15 @@ extension Strings {
         /// `common.create`.
         public static var create: String { localized("common.create", "Create") }
 
-        // Making a bot (HomeDock.tsx, BotFacePicker.tsx), in English there.
+        // Making a bot (HomeDock.tsx), in English there.
         public static let composerSession = "Session"
         public static let composerBot = "Bot"  // HomeDock.tsx:117, spelled out
         public static let composerKindLabel = "What to create"  // HomeDock.tsx:2148, spelled out
+        /// What a session is, under a compose chat's rows, as Happy Agent's
+        /// new work says what a bot and a task are (`newWorkBotNote`).
+        public static let sessionNote = "A session is an agent working in one folder on your computer, as if you had started it in a terminal."
         public static let botLede = "Bots are virtual colleagues great for recurring work like releases, competitor analysis, or to own a large feature across several projects and worktrees"  // HomeDock.tsx:121, spelled out
         public static let createBot = "Create bot"  // HomeDock.tsx:2033, spelled out
-        public static let botFaceHeading = "Avatar"  // BotFacePicker.tsx:101, spelled out
-        public static func botFaceLabel(_ index: Int) -> String { "Face \(index + 1)" }  // BotFacePicker.tsx:112, spelled out
-        public static let rollBotFaces = "Roll four new faces"  // BotFacePicker.tsx:124, spelled out
-        public static let botFaceCreditLead = "Art by "  // BotFacePicker.tsx:130, spelled out
-        // useStartSessionFromDraft.ts `offerBotFaceRetry`.
-        public static let botFaceNotSet = "Picture not set"  // useStartSessionFromDraft.ts:208, spelled out
-        public static let botFaceNotNow = "Not now"  // useStartSessionFromDraft.ts:213, spelled out
-        public static let botFaceTryAgain = "Try again"  // useStartSessionFromDraft.ts:215, spelled out
     }
 
     /// The new-session screen (app/(app)/new/index.tsx). Its picker copy

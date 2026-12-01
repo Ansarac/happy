@@ -1,26 +1,59 @@
 package com.slopus.happy.ui.connect
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
+import com.slopus.happy.connection.PairingStart
+import kotlinx.coroutines.CompletableDeferred
+import com.slopus.happy.camera.cameraPresent
 
 /** What one scan came back with. */
 sealed interface ScanResult {
     data class Scanned(val value: String) : ScanResult
     data object Cancelled : ScanResult
 
-    /** No scanner on this device (no Play services), or it failed. */
-    data class Failed(val reason: String) : ScanResult
+    /** No camera on this device, or it failed: [reason] says which, the flows say it in words. */
+    data class Failed(val reason: ScanFailure) : ScanResult
+
+    /** The person took another way in from the scanner's ⋮ instead of scanning. */
+    data class Chose(val way: ScannerWay) : ScanResult
+}
+
+/**
+ * The other ways in that Add's scanner offers under its ⋮ (iOS's
+ * `AccountAdding.otherWays`): a pasted link, restoring a Happy CLI account
+ * from its key, the server Happy CLI accounts sign in on, and Get help,
+ * which the scanner answers itself ([com.slopus.happy.ui.onboarding.GetHelpAlert]).
+ * Happy Cloud isn't one: its ways in are the first screen's button and the
+ * account menu's row.
+ */
+enum class ScannerWay { EnterLink, Restore, Server, Help }
+
+/**
+ * What the scanner is opened with: the [ways] its ⋮ offers (none, no ⋮),
+ * the custom server's host, under Server, and whether it [explains] at the
+ * top where Happy on a computer shows its code (Add's).
+ */
+data class ScanRequest(val ways: List<ScannerWay> = emptyList(), val serverLabel: String? = null, val explains: Boolean = false)
+
+/** Why a scan couldn't run. */
+enum class ScanFailure {
+    /** The device has no camera at all. */
+    NoCamera,
+
+    /** The camera is there but couldn't be opened or started. */
+    CameraFailed,
+
+    /** The scanner screen itself couldn't be opened. */
+    Unavailable,
 }
 
 /**
@@ -29,71 +62,67 @@ sealed interface ScanResult {
  * fake.
  */
 fun interface QrScanner {
-    suspend fun scan(): ScanResult
+    suspend fun scan(request: ScanRequest): ScanResult
 }
 
 /**
- * Google Code Scanner, as expo-camera's `CameraView.launchScanner` uses on
- * Android: Play services shows its own full-screen camera, so the app needs
- * no camera permission and draws no preview (`useCheckCameraPermissions.ts`
- * returns true on Android for that reason). QR codes only, as happy-app asks.
- *
- * Like expo-camera, a device without the Play Store fails at once instead of
- * starting the scan.
+ * Our own scanner: [QrScannerActivity], a full-screen CameraX preview whose
+ * frames ZXing decodes ([QrAnalyzer]), so it works without Google Play
+ * services. It asks for the camera itself; a phone without a camera fails at
+ * once, and the flows then ask for the link.
  */
-class GmsQrScanner(private val context: Context) : QrScanner {
-    override suspend fun scan(): ScanResult {
-        if (!hasPlayStore(context)) return ScanResult.Failed("Google Play services are not available")
-        return try {
-            val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-            val task = GmsBarcodeScanning.getClient(context, options).startScan()
-            suspendCancellableCoroutine { continuation ->
-                task.addOnSuccessListener { barcode ->
-                    val value = barcode.rawValue
-                    continuation.resume(if (value != null) ScanResult.Scanned(value) else ScanResult.Failed("Unreadable code"))
-                }
-                task.addOnCanceledListener { continuation.resume(ScanResult.Cancelled) }
-                task.addOnFailureListener { error ->
-                    Log.w(TAG, "QR scan failed", error)
-                    continuation.resume(ScanResult.Failed(error.message ?: "Scan failed"))
-                }
-            }
-        } catch (e: RuntimeException) {
-            // expo-camera reports any throw here as Play services being unavailable.
-            Log.w(TAG, "QR scanner unavailable", e)
-            ScanResult.Failed(e.message ?: "Scanner unavailable")
+class CameraQrScanner(private val context: Context) : QrScanner {
+    /** The activity launcher, registered by [rememberQrScanner] in the composition that scans. */
+    internal var launcher: ActivityResultLauncher<ScanRequest>? = null
+    private var pending: CompletableDeferred<ScanResult>? = null
+
+    override suspend fun scan(request: ScanRequest): ScanResult {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) || cameraPresent(context) == false) {
+            return ScanResult.Failed(ScanFailure.NoCamera)
         }
+        val launcher = launcher ?: return ScanResult.Failed(ScanFailure.Unavailable)
+        val result = CompletableDeferred<ScanResult>()
+        pending?.complete(ScanResult.Cancelled)
+        pending = result
+        try {
+            launcher.launch(request)
+        } catch (e: ActivityNotFoundException) {
+            Log.w(TAG, "QR scanner unavailable", e)
+            pending = null
+            return ScanResult.Failed(ScanFailure.Unavailable)
+        }
+        return try {
+            result.await()
+        } finally {
+            if (pending === result) pending = null
+        }
+    }
+
+    internal fun deliver(result: ScanResult) {
+        pending?.complete(result)
     }
 
     private companion object {
         const val TAG = "QrScanner"
-        const val PLAY_STORE = "com.android.vending"
-
-        /** expo-camera CameraUtils.hasGooglePlayServices: the Play Store app is installed. */
-        fun hasPlayStore(context: Context): Boolean = try {
-            context.packageManager.getPackageInfo(PLAY_STORE, 0)
-            true
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
-        }
     }
 }
 
-/** Tests provide a fake; the app uses [GmsQrScanner]. */
+/** Tests provide a fake; the app uses [CameraQrScanner]. */
 val LocalQrScanner: ProvidableCompositionLocal<QrScanner?> = compositionLocalOf { null }
 
 @Composable
 fun rememberQrScanner(): QrScanner {
     val provided = LocalQrScanner.current
+    if (provided != null) return provided
     val context = LocalContext.current
-    return provided ?: remember(context) { GmsQrScanner(context) }
+    val scanner = remember(context) { CameraQrScanner(context) }
+    scanner.launcher = rememberLauncherForActivityResult(QrScannerActivity.Contract) { scanner.deliver(it) }
+    return scanner
 }
 
 /**
- * The scan listeners in useConnectTerminal.ts and useConnectAccount.ts act
- * only on codes with their own prefix; anything else, a cancel or a failed
- * scan is dropped without a word (`launchScanner`'s rejection is never
- * caught there). Returns the link to process, or null.
+ * Where a code goes once classified ([HappyCode]): the Protocol V2 pairing
+ * for `happy://direct?` codes, provided at the app's root. Null where
+ * nothing can pair (tests, signed-out screens); such a code is then an error.
  */
-fun acceptScan(result: ScanResult, prefix: String): String? =
-    (result as? ScanResult.Scanned)?.value?.takeIf { it.startsWith(prefix) }
+val LocalAgentPairing: ProvidableCompositionLocal<((String, PairingStart) -> Unit)?> = compositionLocalOf { null }

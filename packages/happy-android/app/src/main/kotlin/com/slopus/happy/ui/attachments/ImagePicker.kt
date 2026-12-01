@@ -142,6 +142,7 @@ class ImagePicker internal constructor(
     private val scope: CoroutineScope,
     private val launchPicker: (Int) -> Unit,
     private val readClipboard: () -> ImageSource?,
+    private val source: (Uri) -> ImageSource = { throw IOException("No resolver for $it") },
 ) {
     val images: List<AttachmentPreview> get() = state.images
 
@@ -160,6 +161,12 @@ class ImagePicker internal constructor(
         scope.launch { state.add(listOf(source)) }
     }
 
+    /** Pictures pasted into the field or put there by the keyboard: as many as there is room for. */
+    fun receive(uris: List<Uri>) {
+        if (uris.isEmpty() || !state.checkRoom()) return
+        picked(uris, source)
+    }
+
     fun remove(id: String) = state.remove(id)
     fun clear() = state.clear()
 
@@ -170,10 +177,10 @@ class ImagePicker internal constructor(
 }
 
 /**
- * [ImagePicker] for this screen. The Android photo picker needs no storage
- * permission (happy-app blocks READ_MEDIA_IMAGES); images are normalized
- * into the cache directory, where the upload reads them. Shows its own
- * alerts while composed.
+ * [ImagePicker] for this screen: the images waiting in the composer, put
+ * there by the attachment sheet ([com.slopus.happy.ui.attach.AttachSheet])
+ * or the photo picker. Images are normalized into the cache directory,
+ * where the upload reads them. Shows its own alerts while composed.
  */
 @Composable
 fun rememberImagePicker(): ImagePicker {
@@ -221,6 +228,7 @@ fun rememberImagePicker(): ImagePicker {
                 if (remaining == 1) single.launch(request) else multiple.launch(request)
             },
             readClipboard = { clipboardImage(context) },
+            source = { contentSource(context, it) },
         )
     }
     pickerRef = picker

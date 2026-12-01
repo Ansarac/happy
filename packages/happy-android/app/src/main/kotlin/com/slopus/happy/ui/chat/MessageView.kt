@@ -1,9 +1,12 @@
 package com.slopus.happy.ui.chat
 
 import android.content.ClipData
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,14 +14,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.slopus.happy.ui.components.PageProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
@@ -52,12 +60,13 @@ import com.slopus.happy.chat.PermissionStatus
 import com.slopus.happy.chat.ToolState
 import com.slopus.happy.chat.UserDisplay
 import com.slopus.happy.ui.attachments.FileMessageView
+import com.slopus.happy.ui.components.onSeen
 import com.slopus.happy.ui.components.Icon
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.layout.LocalWindowLayout
 import com.slopus.happy.ui.layout.contentMaxWidth
 import com.slopus.happy.ui.theme.HappyTheme
-import com.slopus.happy.ui.theme.PlexMono
+import com.slopus.happy.ui.theme.AppMono
 import com.slopus.happy.ui.theme.happyTextStyle
 import java.text.DateFormat
 import java.util.Date
@@ -110,7 +119,7 @@ object MessageSpec {
     val chipPaddingVertical = 2.dp
     val chipRadius = 10.dp
     const val CHIP_OPACITY = 0.65f
-    val chipText = happyTextStyle(fontSize = 13, family = PlexMono)
+    val chipText = happyTextStyle(fontSize = 13, family = AppMono)
     val agentMarginHorizontal = 16.dp
     val agentMarginVertical = 10.dp
     val copyHeight = 20.dp
@@ -132,6 +141,8 @@ class MessageCallbacks(
     /** A failed send, by its localId. */
     val onRetry: (String) -> Unit = {},
     val onDiscard: (String) -> Unit = {},
+    /** A failed send's row is in front of the person ([onSeen]). */
+    val onSendFailureShown: (ChatRow.User) -> Unit = {},
     /** Answers / dismisses an agent communication; throws on failure. */
     val onAnswerQuestion: suspend (communicationId: String, answers: Map<String, AgentQuestionAnswer>, kind: String) -> Unit = { _, _, _ -> },
     val onCancelQuestion: suspend (communicationId: String, kind: String) -> Unit = { _, _ -> },
@@ -146,7 +157,7 @@ val LocalChatRowObserver = staticCompositionLocalOf<((String) -> Unit)?> { null 
 
 /** One chat row, dispatched by kind (MessageView.tsx `RenderBlock`). */
 @Composable
-fun MessageView(row: ChatRow, bubble: BubblePalette, callbacks: MessageCallbacks, modifier: Modifier = Modifier) {
+fun MessageView(row: ChatRow, bubble: BubblePalette, callbacks: MessageCallbacks, modifier: Modifier = Modifier, reveal: TextReveal? = null) {
     LocalChatRowObserver.current?.let { observe -> SideEffect { observe(row.key) } }
     // `messageContainer` / `messageContent`: each message centred and held to layout.maxWidth.
     val layout = LocalWindowLayout.current
@@ -154,7 +165,7 @@ fun MessageView(row: ChatRow, bubble: BubblePalette, callbacks: MessageCallbacks
         val content = Modifier.contentMaxWidth(layout)
         when (row) {
             is ChatRow.User -> UserMessage(row, bubble, callbacks, content)
-            is ChatRow.AgentText -> AgentMessage(row, callbacks, content)
+            is ChatRow.AgentText -> AgentMessage(row, callbacks, content, reveal)
             is ChatRow.Event -> EventMessage(row.message.event, content)
             is ChatRow.Tool -> if (row.message.tool.name == "file") FileMessageView(row.message.tool.input, content) else ToolView(row.message, callbacks, content)
         }
@@ -176,15 +187,37 @@ fun MessageView(row: ChatRow, bubble: BubblePalette, callbacks: MessageCallbacks
  * (14, agentEventText) 8 apart at 0.72. Command: its args in a bubble if
  * any, then a chip "/name" (mono 13, input text) with padding 10/2, radius
  * 10, a 1 divider border, at 0.65. Long press opens the Copy menu
- * ([LongPressCopyable]).
+ * ([LongPressCopyable]). [attachments] (a conversation's photos) go under
+ * the body, above the status line, and are not dimmed while pending.
  */
 @Composable
-fun UserMessage(row: ChatRow.User, bubble: BubblePalette, callbacks: MessageCallbacks, modifier: Modifier = Modifier) {
+fun UserMessage(
+    row: ChatRow.User,
+    bubble: BubblePalette,
+    callbacks: MessageCallbacks,
+    modifier: Modifier = Modifier,
+    attachments: (@Composable () -> Unit)? = null,
+    /** Draws the bubble's words instead of [MarkdownView]: a conversation's laid-out row ([com.slopus.happy.ui.conversation.ProseColumn]). */
+    body: (@Composable (List<com.slopus.happy.chat.markdown.MarkdownBlock>) -> Unit)? = null,
+    /** False drops the status line: a conversation's own bubble says everything with its mark. */
+    statusLine: Boolean = true,
+    /** Tapping the bubble sends a refused message again. */
+    onRetry: (() -> Unit)? = null,
+    /** A refused message's long-press menu also offers to throw it away. */
+    onDiscard: (() -> Unit)? = null,
+    /** Tapping the bubble does this instead, said as [tapLabel]: a long message opens or is cut back. */
+    onTap: (() -> Unit)? = null,
+    tapLabel: String? = null,
+) {
     val message = row.message
     val colors = HappyTheme.colors
     val chat = ChatTheme.colors
     val fromOther = message.isOtherParticipant
-    val showPending = rememberPendingStatusVisible(message.pending, message.meta?.queuedWhileBusy == true, message.createdAt)
+    val delivery = row.delivery.takeIf { !fromOther }
+    // An own bubble's mark says it is on its way: no dimming, no "Sending…".
+    val showPending = delivery == null &&
+        rememberPendingStatusVisible(message.pending, message.meta?.queuedWhileBusy == true, message.createdAt)
+    val queued = message.pending && message.meta?.queuedWhileBusy == true
     val copyText = when (val display = row.display) {
         is UserDisplay.Text -> display.text
         is UserDisplay.Goal -> display.goal
@@ -192,26 +225,58 @@ fun UserMessage(row: ChatRow.User, bubble: BubblePalette, callbacks: MessageCall
     }
     val alignment = if (fromOther) Alignment.Start else Alignment.End
     val statusText = when {
-        message.sendError != null -> stringResource(R.string.message_send_failed, message.sendError)
-        showPending && message.meta?.queuedWhileBusy == true -> stringResource(R.string.message_sends_after_this_turn)
+        message.sendError != null -> stringResource(R.string.message_send_failed, message.sendError.ifEmpty { stringResource(R.string.chat_send_failed) })
+        (showPending || delivery != null) && queued -> stringResource(R.string.message_sends_after_this_turn)
         showPending -> stringResource(R.string.message_sending)
         else -> ""
     }
     val hairline = with(LocalDensity.current) { 1f.toDp() }
     val bubbleShape = RoundedCornerShape(MessageSpec.bubbleRadius)
+    // Held, it lifts over the chat (iOS 8c2a92172); its words are laid out again there to select.
+    val lift = rememberLiftSource(row.key)
+    val haptics = LocalHapticFeedback.current
+    // Set below, once the bubble can lay itself out to select: a refused or folded bubble's own tap retries or opens it, so it takes the hold too.
+    val hold = remember { arrayOfNulls<() -> Unit>(1) }
+    val retryLabel = stringResource(R.string.common_retry)
 
+    /** [selectable]: laid out again to select in the lift, its words composed, its time and mark not selectable. */
     @Composable
-    fun Bubble(blocks: List<com.slopus.happy.chat.markdown.MarkdownBlock>, marginBottom: Dp) {
+    fun Bubble(blocks: List<com.slopus.happy.chat.markdown.MarkdownBlock>, marginBottom: Dp, foot: Boolean = false, selectable: Boolean = false) {
         Box(
             modifier = Modifier
                 .padding(bottom = marginBottom)
-                .testTag(MessageTags.USER_BUBBLE)
+                .then(if (selectable) Modifier else Modifier.testTag(MessageTags.USER_BUBBLE))
                 .clip(bubbleShape)
                 .background(bubble.background)
                 .border(hairline, bubble.border, bubbleShape)
+                .then(
+                    if ((onTap ?: onRetry) != null && !selectable) {
+                        Modifier.combinedClickable(
+                            role = Role.Button,
+                            onClickLabel = if (onTap != null) tapLabel else retryLabel,
+                            hapticFeedbackEnabled = false,
+                            onLongClick = if (lift != null) ({ hold[0]?.invoke() }) else null,
+                            onClick = onTap ?: onRetry!!,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = MessageSpec.bubblePaddingHorizontal, vertical = MessageSpec.bubblePaddingVertical),
         ) {
-            MarkdownView(blocks, onOptionPress = callbacks.onOptionPress)
+            val words = @Composable { if (body != null && !selectable) body(blocks) else MarkdownView(blocks, onOptionPress = callbacks.onOptionPress) }
+            if (foot && delivery != null) {
+                val slot = remember { TrailingSlot() }
+                val time = rememberMessageTime(row.time ?: message.createdAt)
+                // A message just sent flies here from the composer (SendFlight); a conversation's words say where themselves.
+                val flight = com.slopus.happy.ui.conversation.LocalSendFlight.current
+                val lands = if (flight != null && body == null) Modifier.onPlaced { flight.place(row.key, it, prose = null) } else Modifier
+                BubbleFoot(slot, status = { DisableSelection { MessageStatus(time, delivery, colors.textSecondary, deliveryScale()) } }, modifier = if (selectable) Modifier else lands) {
+                    CompositionLocalProvider(LocalTrailingSlot provides slot) { words() }
+                }
+            } else {
+                words()
+            }
         }
     }
 
@@ -236,17 +301,41 @@ fun UserMessage(row: ChatRow.User, bubble: BubblePalette, callbacks: MessageCall
                     .padding(horizontal = MessageSpec.authorPaddingHorizontal),
             )
         }
+        val discardLabel = stringResource(R.string.common_discard)
+        val liftBlocks = when (val display = row.display) {
+            is UserDisplay.Text -> display.blocks
+            is UserDisplay.Goal -> display.blocks
+            is UserDisplay.Command -> display.argBlocks.takeIf { display.args != null }
+        }
+        val menuActions = listOfNotNull(
+            onRetry?.let { CopyMenuAction(retryLabel, Ionicon.RefreshOutline, MessageTags.USER_RETRY, it) },
+            onDiscard?.let { CopyMenuAction(discardLabel, Ionicon.TrashOutline, MessageTags.USER_DISCARD, it) },
+        )
+        val selectable: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = alignment) {
+                if (liftBlocks != null) Bubble(liftBlocks, 0.dp, foot = true, selectable = true) else Text(copyText, style = MessageSpec.author, color = colors.text)
+            }
+        }
+        hold[0] = lift?.let { source ->
+            {
+                haptics.light()
+                source.lift(copyText, menuActions, card = false, selectable = selectable)
+            }
+        }
         LongPressCopyable(
             text = copyText,
+            lift = lift,
+            selectable = selectable,
+            actions = menuActions,
             modifier = Modifier
                 .testTag(MessageTags.USER_BODY)
                 .alpha(if (showPending) MessageSpec.PENDING_OPACITY else 1f),
             horizontalAlignment = alignment,
         ) {
             when (val display = row.display) {
-                is UserDisplay.Text -> Bubble(display.blocks, MessageSpec.bubbleMarginBottom)
+                is UserDisplay.Text -> Bubble(display.blocks, MessageSpec.bubbleMarginBottom, foot = true)
                 is UserDisplay.Goal -> {
-                    Bubble(display.blocks, MessageSpec.bubbleMarginBottomAnnotated)
+                    Bubble(display.blocks, MessageSpec.bubbleMarginBottomAnnotated, foot = true)
                     Row(
                         modifier = Modifier
                             .padding(bottom = 4.dp)
@@ -260,7 +349,7 @@ fun UserMessage(row: ChatRow.User, bubble: BubblePalette, callbacks: MessageCall
                     }
                 }
                 is UserDisplay.Command -> {
-                    if (display.args != null) Bubble(display.argBlocks, MessageSpec.bubbleMarginBottomAnnotated)
+                    if (display.args != null) Bubble(display.argBlocks, MessageSpec.bubbleMarginBottomAnnotated, foot = true)
                     val chipShape = RoundedCornerShape(MessageSpec.chipRadius)
                     Box(
                         modifier = Modifier
@@ -277,12 +366,15 @@ fun UserMessage(row: ChatRow.User, bubble: BubblePalette, callbacks: MessageCall
                 }
             }
         }
+        attachments?.invoke()
         val failed = row.failedLocalId
-        if (failed == null) {
+        if (!statusLine) {
+            Spacer(Modifier.height(MessageSpec.statusMarginBottom))
+        } else if (failed == null) {
             StatusLine(statusText, if (message.sendError != null) colors.textDestructive else chat.agentEventText)
         } else {
             Row(
-                modifier = Modifier.testTag(MessageTags.USER_FAILED),
+                modifier = Modifier.testTag(MessageTags.USER_FAILED).onSeen(failed) { callbacks.onSendFailureShown(row) },
                 horizontalArrangement = Arrangement.spacedBy(MessageSpec.failedGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -354,21 +446,65 @@ private fun rememberPendingStatusVisible(pending: Boolean, queuedWhileBusy: Bool
  * Agent text (`AgentTextBlock`). Spec: 16 side margins, 10 above and below;
  * the markdown, selectable; under it a copy button the width of its 16
  * glyph and 20 high at the text's left edge, copy-outline swapping to a
- * checkmark for 1.5 s after a copy.
+ * checkmark for 1.5 s after a copy. While the words stream, [reveal]
+ * draws them in as Telegram does ([TextReveal]): the copy button shows
+ * once they are all there.
  */
 @Composable
-fun AgentMessage(row: ChatRow.AgentText, callbacks: MessageCallbacks, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = MessageSpec.agentMarginHorizontal, vertical = MessageSpec.agentMarginVertical)
-            .testTag(MessageTags.AGENT),
+fun AgentMessage(row: ChatRow.AgentText, callbacks: MessageCallbacks, modifier: Modifier = Modifier, reveal: TextReveal? = null) {
+    // Held, it lifts over the chat on a card (iOS 8c2a92172), where Select puts handles on its words.
+    val lift = rememberLiftSource(row.key)
+    val haptics = LocalHapticFeedback.current
+    // The reveal's height is a node of its own, so a frame of it measures that node alone.
+    Box(
+        modifier
+            .revealHeight(reveal)
+            .liftSource(lift)
+            .then(
+                if (lift != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        hapticFeedbackEnabled = false,
+                        onClick = {},
+                        onLongClick = {
+                            haptics.light()
+                            lift.lift(row.message.text, card = true) { AgentSelectable(row.blocks, callbacks) }
+                        },
+                    )
+                } else {
+                    Modifier
+                },
+            ),
     ) {
-        SelectionContainer {
-            MarkdownView(row.blocks, modifier = Modifier.fillMaxWidth(), onOptionPress = callbacks.onOptionPress)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MessageSpec.agentMarginHorizontal, vertical = MessageSpec.agentMarginVertical)
+                .testTag(MessageTags.AGENT),
+        ) {
+            CompositionLocalProvider(LocalTextReveal provides reveal) {
+                if (lift != null) {
+                    MarkdownView(row.blocks, modifier = Modifier.fillMaxWidth(), onOptionPress = callbacks.onOptionPress)
+                } else {
+                    SelectionContainer {
+                        MarkdownView(row.blocks, modifier = Modifier.fillMaxWidth(), onOptionPress = callbacks.onOptionPress)
+                    }
+                }
+            }
+            MessageCopyButton(row.message.text)
         }
-        MessageCopyButton(row.message.text)
     }
+}
+
+/** An answer's words as the lift lays them out to select: AgentMessage's margins, without its copy button. */
+@Composable
+fun AgentSelectable(blocks: List<com.slopus.happy.chat.markdown.MarkdownBlock>, callbacks: MessageCallbacks) {
+    MarkdownView(
+        blocks,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = MessageSpec.agentMarginHorizontal, vertical = MessageSpec.agentMarginVertical),
+        onOptionPress = callbacks.onOptionPress,
+    )
 }
 
 @Composable

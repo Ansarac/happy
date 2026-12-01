@@ -2,14 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>HappyCallAgentID</key>
+	<string>$(HAPPY_CALL_AGENT_V3_ID)</string>
+	<key>HappyRevenueCatAppleKey</key>
+	<string>$(HAPPY_REVENUE_CAT_APPLE_KEY)</string>
 	<key>HappyGuestPreviewInvites</key>
 	<true/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDisplayName</key>
-	<string>Happy v2 (preview)</string>
+	<string>Happy (preview)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2026.10.1</string>
+	<string>2026.11.2</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -20,30 +24,50 @@
 				<string>happy</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.google.signin</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.$(HAPPY_GOOGLE_CLIENT)</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>GIDClientID</key>
+	<string>$(HAPPY_GOOGLE_CLIENT).apps.googleusercontent.com</string>
 	<key>HappyAppVariant</key>
 	<string>preview</string>
+	<key>HappyPostHogKey</key>
+	<string>$(HAPPY_POSTHOG_API_KEY)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Allow Happy to show your photos and videos so you can share them in stories and chats.</string>
+	<string>Allow Happy to show your photos and videos so you can share them in chats.</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Allow Happy to save pictures and videos your agents made to your library.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Allow Happy v2 (preview) to access your camera to scan QR codes and share photos with AI.</string>
+	<string>Allow Happy (preview) to access your camera to scan QR codes and share photos with AI.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Allow Happy to use your microphone to talk with your coding agents.</string>
+	<string>Allow Happy to use your microphone to talk with your coding agents and to dictate messages.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Allow Happy to turn what you say into text on this iPhone, so you can dictate messages to your agents.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Allow Happy v2 (preview) to find and connect to local devices on your network.</string>
+	<string>Allow Happy (preview) to find and connect to local devices on your network.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

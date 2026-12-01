@@ -20,6 +20,8 @@ import UIKit
 @MainActor
 final class ChatPendingStarts: NSObject {
     private static var current: ChatPendingStarts?
+    /// How the starts are made: the account's own, or a harness's.
+    static var makeStarter: (AccountSession, SpawnRequests) -> SessionStarter = { SessionStarter.make(for: $0, spawnRequests: $1) }
 
     /// Nil when `account` isn't the open account.
     static func of(_ account: AccountSession, context: AppContext) -> ChatPendingStarts? {
@@ -40,7 +42,7 @@ final class ChatPendingStarts: NSObject {
 
     private init(_ account: AccountSession, context: AppContext) {
         self.account = account
-        starter = SessionStarter.make(for: account, spawnRequests: account.spawnRequests.child(.pendingChats))
+        starter = Self.makeStarter(account, account.spawnRequests.child(.pendingChats))
         super.init()
         starter.presenter = self
         let store = account.store
@@ -86,7 +88,7 @@ final class ChatPendingStarts: NSObject {
     /// resolved against the computers as they are now, then started.
     private func start(_ chat: PendingChat, store: LocalStore) async -> String? {
         let anchorId = chat.anchorSessionId
-        let read = await Task.detached(priority: .userInitiated) { () -> (HomeSnapshot, SessionRecord, ComposerPicks)? in
+        let read = await Task.detached(priority: .userInitiated) { () -> (LegacyHomeSnapshot, SessionRecord, ComposerPicks)? in
             guard let snapshot = try? store.homeSnapshot(),
                   let anchor = snapshot.sessions.first(where: { $0.id == anchorId })
             else { return nil }
@@ -148,9 +150,6 @@ extension ChatPendingStarts: SessionStarterPresenter {
             on: controller
         )
     }
-
-    /// Never asked: the strip starts no bots.
-    func offerBotFaceRetry(_ message: String) async -> Bool { false }
 
     /// Never asked: the strip's starts carry no pictures.
     func showAttachmentsNotSupported() {}

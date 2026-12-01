@@ -150,13 +150,19 @@ public struct SessionList: Equatable, Sendable {
     public var avatarMonochrome: Bool
     /// The home filter's choice (`sessionListGrouping`).
     public var grouping: SessionListGrouping
+    /// A Happy Agent daemon reaches this account through the Happy server
+    /// (`MachineChoice.isRigMachine`), so the account already uses Happy
+    /// Agent, not through a direct connection.
+    public var hasServerAgent = false
+    /// The person opted out of analytics, so no PostHog flag is asked for.
+    public var analyticsOptOut = false
     /// The list grouped by project, built only while that layout is chosen
     /// (SessionsListWrapper.tsx hands it to ProjectHomeList).
     public var projects: ProjectHomeData?
 
     /// `unknownMachine` names the project list's section of chats that name
     /// no computer (`ProjectHomeData`).
-    public init(_ snapshot: HomeSnapshot, clock: Clock = Clock(), unknownMachine: String = ProjectHomeData.unknownMachineText) {
+    public init(_ snapshot: LegacyHomeSnapshot, clock: Clock = Clock(), unknownMachine: String = ProjectHomeData.unknownMachineText) {
         let settings = AccountSettings(snapshot.settings)
         let machines = Dictionary(snapshot.machines.machines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let projects = Dictionary(snapshot.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -222,6 +228,8 @@ public struct SessionList: Equatable, Sendable {
         self.avatarStyle = settings.avatarStyle
         self.avatarMonochrome = settings.avatarMonochrome
         self.grouping = settings.sessionListGrouping
+        self.hasServerAgent = snapshot.machines.machines.contains { MachineChoice.isRigMachine($0.metadata) }
+        self.analyticsOptOut = settings.analyticsOptOut
         self.projects = settings.sessionListGrouping == .project ? ProjectHomeData(snapshot, clock: clock, unknownMachine: unknownMachine) : nil
     }
 

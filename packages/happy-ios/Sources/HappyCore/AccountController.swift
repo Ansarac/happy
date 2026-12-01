@@ -11,7 +11,7 @@ public final class AccountController {
     public enum State {
         case signedOut
         case signedIn(AccountSession)
-        case direct(DirectAccount)
+        case agentConnection(AgentConnection)
     }
 
     public private(set) var state: State = .signedOut {
@@ -26,7 +26,17 @@ public final class AccountController {
     /// it across account transitions.
     public private(set) var localSettings: LocalSettings
     public private(set) var isAddingAccount = false
-    public let direct: DirectAccounts
+    public let agentConnections: AgentConnections
+    /// With no Happy account to open (none chosen at launch, or the last
+    /// one signed out), a paired computer opens instead of Welcome, at once.
+    /// Set by builds
+    /// where a computer is a home of its own (`Preference.isAvailable`).
+    public var fallsBackToAgentConnection = false
+    /// Paired computers are offered at all. Off (the Direct connection
+    /// experiment, off), they stay paired and stored but are neither listed
+    /// nor opened, so turning it on again brings them back. Set before
+    /// `restore`; afterwards through `setShowsComputers`.
+    public var showsAgentConnections = true
 
     private let accountCredentialStore: AccountCredentialStore
     private let rnServerImport: @Sendable () -> ImportedAccountServer
@@ -42,8 +52,22 @@ public final class AccountController {
     private let settingsFactory: ((String) -> KeyValueStore)?
     private var settingsStores: [String: LocalSettings] = [:]
     private var memoryStores: [String: LocalStore] = [:]
-    private var registry = AccountRegistry()
+    private var registry = AccountRegistry() {
+        // An account being removed never comes back, whatever an operation
+        // that began before its removal sets.
+        didSet {
+            guard !removing.isEmpty, registry.entries.contains(where: { removing.contains($0.id) }) else { return }
+            registry = registry.removing(removing)
+        }
+    }
     private var registryLoaded = false
+    /// Accounts signed out or disconnected whose cleanup hasn't finished:
+    /// never listed, whatever the Keychain or a stale registry still says.
+    private var removing: Set<String> = []
+    private var removals: [String: Task<Void, Error>] = [:]
+    private var removalsLoading: Task<Void, Never>?
+    private let removalJournal = AccountRemovalJournal()
+    private let pushQueue: PushUnregisterQueue
     private var busy = false
     private var observers: [UUID: AccountsObserver] = [:]
     private var cancelProfileObservation: (() -> Void)?
@@ -52,6 +76,9 @@ public final class AccountController {
     var prepareAccountStorage: @Sendable (URL?) throws -> Void = AccountStorageDirectory.prepare
     var readRegistryDisplays: @Sendable ([AccountRegistryEntry], [String: LocalStore], URL?) throws -> [String: AccountDisplay?] = AccountController.readDisplays
     var prepareSessionDirectory: @Sendable (URL, String) throws -> Void = AccountSession.prepareDirectory
+    /// Where a removal's cleanup stands once it is written down; a test
+    /// holds it here to stand for the app killed straight after.
+    var holdRemoval: @Sendable () async -> Void = {}
     /// How every account's pictures are fetched.
     var pictureFetch: AccountPictures.Fetch = { [downloader = PictureDownloader()] url, limit in
         await downloader.data(url, limit: limit)
@@ -71,14 +98,15 @@ public final class AccountController {
         storeDirectory: URL?,
         localSettings: KeyValueStore = InMemoryKeyValueStore(),
         accountCredentialStore: AccountCredentialStore? = nil,
-        directCredentialStore: any DirectCredentialStore = InMemoryDirectCredentialStore(),
-        directTransport: @escaping @Sendable (DirectDeviceCredentials) -> any DirectTransport = { TailcatHTTPTransport(address: $0.address, port: $0.port) },
+        agentConnectionCredentialStore: any AgentConnectionCredentialStore = InMemoryAgentConnectionCredentialStore(),
+        agentTransport: @escaping @Sendable (AgentConnectionCredentials) -> any AgentTransport = { AgentHTTPTransport(address: $0.address, port: $0.port, publicUrl: $0.publicUrl, tailcatAvailable: $0.tailcatAvailable != false) },
         rnServerImport: @escaping @Sendable () -> ImportedAccountServer = { RNServerConfigImporter.readFromDocuments() },
         localSettingsFactory: ((String) -> KeyValueStore)? = nil,
         transport: HTTPTransport = URLSessionTransport(),
         connector: WebSocketConnector = URLSessionWebSocketConnector(),
         appState: @escaping @Sendable () async -> String = AccountSession.Dependencies.alwaysActive,
-        deliveryActivity: @escaping @Sendable (Bool) async -> Void = AccountSession.Dependencies.noDeliveryActivity
+        deliveryActivity: @escaping @Sendable (Bool) async -> Void = AccountSession.Dependencies.noDeliveryActivity,
+        pushUnregisterStore: any PushUnregisterStore = InMemoryPushUnregisterStore()
     ) {
         self.serverConfig = serverConfig
         self.clientID = clientID
@@ -91,11 +119,12 @@ public final class AccountController {
         self.connector = connector
         self.appState = appState
         self.deliveryActivity = deliveryActivity
-        self.direct = DirectAccounts(credentials: directCredentialStore, directory: storeDirectory, makeTransport: directTransport)
-        self.direct.onChange = { [weak self] in
+        pushQueue = PushUnregisterQueue(store: pushUnregisterStore, transport: transport, clientID: clientID)
+        self.agentConnections = AgentConnections(credentials: agentConnectionCredentialStore, directory: storeDirectory, makeTransport: agentTransport)
+        self.agentConnections.onChange = { [weak self] in
             guard let self else { return }
             self.notifyAccounts()
-            if case .direct = self.state, let account = self.direct.active { self.state = .direct(account) }
+            if case .agentConnection = self.state, let account = self.agentConnections.active { self.state = .agentConnection(account) }
         }
     }
 
@@ -104,19 +133,40 @@ public final class AccountController {
         return nil
     }
 
+    /// Whether the signed-in account is a legacy one, whose key can be
+    /// shown and handed to another device; false with none signed in.
+    public var sessionIsLegacy: Bool {
+        guard let id = session?.keys.anonID else { return false }
+        return registry.entries.first { $0.id == id }?.origin != .madeForComputer
+    }
+
+    /// The Happy account a computer's code goes to when it doesn't ask for
+    /// a new one: the one in use, else the one used last (the registry's
+    /// active one, kept while an agent connection is shown), else the one
+    /// added last. Nil with none signed in, or none whose server is
+    /// confirmed: then a computer's code makes one.
+    public var accountForComputer: AccountSummary? {
+        let ready = accounts.filter { !$0.isAgentConnection && $0.serverConfirmed }
+        return ready.first(where: \.isActive) ?? ready.first { $0.id == registry.activeID } ?? ready.last
+    }
+
     public var accounts: [AccountSummary] {
         let legacy = registry.entries.sorted { $0.addedOrder < $1.addedOrder }.map { entry in
             let display = entry.display
-            return AccountSummary(id: entry.id, serverURL: entry.serverURL,
+            var summary = AccountSummary(id: entry.id, serverURL: entry.serverURL,
                            name: display?.name, username: display?.username,
                            avatarURL: display?.avatarURL, avatarThumbhash: display?.avatarThumbhash,
                            isActive: session?.keys.anonID == entry.id,
                            usesSharedItem: entry.location == .shared,
                            serverConfirmed: entry.serverConfirmed)
+            summary.origin = entry.origin
+            summary.computerName = display?.computerName
+            return summary
         }
-        return legacy + direct.accounts.sorted { $0.addedAt < $1.addedAt }.map { account in
-            var value = AccountSummary(id: account.id, serverURL: URL(string: "http://server.tailcat")!, name: account.name, avatarThumbhash: account.thumbhash, isActive: direct.activeID == account.id, usesSharedItem: false)
-            value.isDirect = true; value.connectionStatus = account.status.title
+        guard showsAgentConnections else { return legacy }
+        return legacy + agentConnections.accounts.sorted { $0.addedAt < $1.addedAt }.map { account in
+            var value = AccountSummary(id: account.id, serverURL: URL(string: "http://server.tailcat")!, name: account.name, avatarThumbhash: account.thumbhash, isActive: agentConnections.activeID == account.id, usesSharedItem: false)
+            value.isAgentConnection = true; value.connectionStatus = account.status.title
             return value
         }
     }
@@ -202,6 +252,35 @@ public final class AccountController {
         }.value
     }
 
+    /// Each signed-in Happy account's stored `analyticsOptOut` setting, the
+    /// open one from its store and the rest from their files. One whose settings
+    /// can't be read counts as opted out; one with no store yet has none.
+    public func analyticsOptOuts() async -> [AccountSummary.ID: Bool] {
+        let activeStore = session?.store
+        let activeID = session?.keys.anonID
+        let ids = registry.entries.map(\.id)
+        let memoryStores = self.memoryStores
+        let directory = storageDirectory
+        return await Task.detached {
+            var out: [AccountSummary.ID: Bool] = [:]
+            for id in ids {
+                let snapshot: SettingsSnapshot?
+                if id == activeID, let activeStore {
+                    snapshot = try? activeStore.settingsSnapshot()
+                } else if let store = memoryStores[id] {
+                    snapshot = try? store.settingsSnapshot()
+                } else if let url = directory.map({ AccountSession.accountDirectory(directory: $0, id: id).appendingPathComponent("store.sqlite") }) {
+                    guard FileManager.default.fileExists(atPath: url.path) else { out[id] = false; continue }
+                    snapshot = try? await LocalStore.settingsSnapshot(at: url)
+                } else {
+                    snapshot = SettingsSnapshot()
+                }
+                out[id] = snapshot.map { AccountSettings($0).analyticsOptOut } ?? true
+            }
+            return out
+        }.value
+    }
+
     /// Read-only connections can meet the previous pool's final checkpoint
     /// while it removes WAL sidecars. Busy handling covers SQL locks; one
     /// bounded reopen also covers the sidecar-open race.
@@ -232,8 +311,8 @@ public final class AccountController {
         guard !busy else { throw AccountSwitchError.operationInProgress }
         busy = true
         defer { finishOperation() }
-        if direct.accounts.contains(where: { $0.id == id }) {
-            try await activateDirect(id)
+        if showsAgentConnections, agentConnections.accounts.contains(where: { $0.id == id }) {
+            try await activateAgentConnection(id)
             return
         }
         let values = try await reconcile()
@@ -284,21 +363,39 @@ public final class AccountController {
         await ServerProbe(transport: transport).check(url)
     }
 
-    public func restore() async {
+    /// `openingComputer`: a paired computer opens rather than the Happy
+    /// account chosen last, `preferred` if it is one (carrying over the
+    /// filter that showed a computer's V2 over the account's home).
+    public func restore(openingAgentConnection: Bool = false, preferred: String? = nil) async {
         guard session == nil, !busy else { return }
         busy = true
         defer { finishOperation() }
         _ = await prepareStorageDirectory()
         do {
-            try await direct.restore()
-            if let active = direct.active {
+            try await agentConnections.restore()
+            if openingAgentConnection, showsAgentConnections, agentConnections.active == nil {
+                let computers = agentConnections.accounts.filter { !$0.revoked }
+                if let computer = computers.first(where: { $0.id == preferred }) ?? computers.first { try await agentConnections.select(computer.id) }
+            }
+            if showsAgentConnections, let active = agentConnections.active {
                 _ = try await reconcile()
                 localSettings = settings(for: active.id)
-                state = .direct(active)
+                state = .agentConnection(active)
                 notifyAccounts()
                 return
             }
         } catch { }
+        // A Happy account opens, not the connection the launch's tunnel was for.
+        agentConnections.startup?.keep(nil)
+        await restoreLegacy()
+        // Nothing chosen opens: a paired computer does, unless the person
+        // left them all.
+        if fallsBackToAgentConnection, showsAgentConnections, !agentConnections.left, case .signedOut = state, pendingServerConfirmation == nil, let computer = agentConnections.accounts.first(where: { !$0.revoked }) ?? agentConnections.accounts.first {
+            try? await activateAgentConnection(computer.id)
+        }
+    }
+
+    private func restoreLegacy() async {
         do {
             let values = try await reconcile()
             guard let id = registry.activeID,
@@ -315,18 +412,30 @@ public final class AccountController {
     }
 
     /// Adds/reauthenticates and activates; other signed-in accounts survive.
-    public func signIn(_ credentials: Credentials) async throws {
+    /// `origin` is how a new account came here; one signed in again keeps
+    /// the origin it had.
+    public func signIn(_ credentials: Credentials, origin: AccountOrigin = .legacy) async throws {
         guard !busy else { throw AccountSwitchError.operationInProgress }
+        let id = try accountID(credentials)
+        // Signed in again while its sign-out was still being cleaned up:
+        // that ends first, then it is an account like any other.
+        if removing.contains(id) {
+            _ = try? await removals[id]?.value
+            guard !busy else { throw AccountSwitchError.operationInProgress }
+            removals.removeValue(forKey: id)
+            removing.remove(id)
+            removalJournal.finish(id)
+        }
         busy = true
         defer { finishOperation() }
-        let id = try accountID(credentials)
         _ = try await reconcile()
         let generation = profileGeneration
         let existing = registry.entries.first { $0.id == id }
         guard existing?.serverConfirmed != false else { throw AccountSwitchError.serverNeedsConfirmation }
         let location = try existing?.location ?? (accountCredentialStore.sharedIsEmpty() ? .shared : .own)
         let entry = AccountRegistryEntry(id: id, serverURL: authenticationServerURL, location: location,
-                                         addedOrder: existing?.addedOrder ?? nextOrder, display: existing?.display)
+                                         addedOrder: existing?.addedOrder ?? nextOrder, display: existing?.display,
+                                         origin: existing?.origin ?? origin)
         let next = try await makeSession(credentials, entry: entry)
         try accountCredentialStore.save(StoredAccountCredentials(credentials: credentials, serverURL: entry.serverURL), id: id, location: location)
         var updated = registry
@@ -338,10 +447,31 @@ public final class AccountController {
         try await activate(next, registry: updated)
     }
 
+    /// A new Happy account for a computer's code, as happy-app's first run
+    /// makes one: the account is made on the server chosen, handed to the
+    /// computer, and only once the computer has it kept here and made the
+    /// active one (`signIn`). Anything short of that, a code already used
+    /// included, keeps nothing: the accounts here and the active one stay
+    /// as they were.
+    public func addAccount(approvingTerminal publicKey: Data) async throws -> PairingOutcome {
+        let wasAdding = isAddingAccount
+        isAddingAccount = true
+        var kept = false
+        defer { if !kept { isAddingAccount = wasAdding } }
+        let credentials = try await authService.createAccount()
+        guard let secret = credentials.secretData else { throw CryptoError.invalidInput("credentials secret") }
+        let api = HappyAPI(serverURL: serverConfig.serverURL, clientID: clientID, transport: transport, token: credentials.token)
+        let outcome = try await LegacyPairingService(api: api, keys: AccountKeys(secret: secret)).approve(.terminal(publicKey: publicKey))
+        guard outcome == .terminalConnected else { return outcome }
+        try await signIn(credentials, origin: .madeForComputer)
+        kept = true
+        return outcome
+    }
+
     /// Signs out the active account only. The next account by added order
-    /// becomes active. Failures leave credentials and the active UI intact.
+    /// becomes active.
     public func signOut() async {
-        if let id = direct.activeID { try? await signOut(accountID: id); return }
+        if let id = agentConnections.activeID { try? await signOut(accountID: id); return }
         guard let id = session?.keys.anonID else {
             if !busy { localSettings.clear() }
             return
@@ -349,135 +479,294 @@ public final class AccountController {
         try? await signOut(accountID: id)
     }
 
+    /// `beginSignOut`, then waits for the cleanup it left going. Throws what
+    /// that cleanup ran into; the account is gone regardless, and the next
+    /// launch finishes forgetting it.
     public func signOut(accountID id: AccountSummary.ID) async throws {
-        guard !busy else { throw AccountSwitchError.operationInProgress }
-        busy = true
-        defer { finishOperation() }
-        if direct.accounts.contains(where: { $0.id == id }) {
-            let wasActive = direct.activeID == id
-            try await direct.remove(id)
-            settings(for: id).clear()
-            if wasActive {
-                if let next = direct.accounts.first { try await activateDirect(next.id) }
-                else {
-                    state = .signedOut
-                    let values = try await reconcile()
-                    if let entry = registry.entries.sorted(by: { $0.addedOrder < $1.addedOrder }).first,
-                       let value = values[entry.id], entry.serverConfirmed {
-                        let next = try await makeSession(value.credentials, entry: entry)
-                        try await activate(next, registry: registry)
-                    }
-                }
-            }
-            notifyAccounts()
-            return
-        }
-        let values = try await reconcile()
+        try await beginSignOut(accountID: id).value
+    }
+
+    /// Signs a Happy account out, or disconnects an agent, at once and for
+    /// good: it leaves `accounts` now, and if it was the one open, the next
+    /// account opens in its place (an agent at once, a Happy account once
+    /// its store is open, a few milliseconds), or nothing with none left.
+    /// Nothing here waits on the network.
+    ///
+    /// What is slow goes on in the returned task, which nothing on screen
+    /// waits for: the old session and socket stopped, the push token's
+    /// removal queued for the server (`PushUnregisterQueue`), the Keychain
+    /// item, store, pictures, folder and device settings deleted. It is
+    /// written down first (`AccountRemovalJournal`), so a kill in the middle
+    /// finishes at the next launch and the account never comes back.
+    @discardableResult
+    public func beginSignOut(accountID id: AccountSummary.ID) throws -> Task<Void, Error> {
+        if agentConnections.accounts.contains(where: { $0.id == id }) { return disconnect(id) }
         guard let entry = registry.entries.first(where: { $0.id == id }) else { throw AccountSwitchError.unknownAccount }
-        await unregisterPushToken(of: entry, credentials: values[id]?.credentials)
+        let wasActive = session.map { $0.keys.anonID == id } ?? (agentConnections.activeID == nil && registry.activeID == id)
+        let removal = AccountRemoval(id: id, kind: .legacy, location: entry.location,
+                                     serverURL: entry.serverConfirmed ? entry.serverURL : nil)
+        // Written down before anything else: from this frame on, a kill
+        // finishes it at the next launch rather than bringing it back.
+        var journalFailure: Error?
+        do { try removalJournal.add(removal) } catch { journalFailure = error }
+        removing.insert(id)
         var updated = registry
-        let generation = profileGeneration
         updated.entries.removeAll { $0.id == id }
-        let wasActive = session.map { $0.keys.anonID == id } ?? (direct.activeID == nil && registry.activeID == id)
-        let oldSession = wasActive ? session : nil
-        let following = updated.entries.sorted { $0.addedOrder < $1.addedOrder }.first
-        let next: AccountSession?
-        if wasActive, let following, following.serverConfirmed, let value = values[following.id] {
-            next = try await makeSession(value.credentials, entry: following)
-        } else {
-            next = nil
-        }
-        if wasActive { updated.activeID = following?.id }
-        updated = try await persistRegistry(updated, preservingProfilesSince: generation)
-        do {
-            try accountCredentialStore.remove(id: id, location: entry.location)
-        } catch {
-            _ = try? await persistRegistry(registry, preservingProfilesSince: profileGeneration)
-            throw error
-        }
-        if wasActive {
-            stopProfileObservation()
-            await oldSession?.stop()
-        }
+        if wasActive { updated.activeID = updated.entries.min { $0.addedOrder < $1.addedOrder }?.id }
         registry = updated
         profileGenerations.removeValue(forKey: id)
-        let closingPictures = pictureCaches.removeValue(forKey: id)
-        if wasActive {
-            if let next {
-                localSettings = settings(for: next.keys.anonID)
-                state = .signedIn(next)
-                observeProfile(of: next)
+        let pictures = pictureCaches.removeValue(forKey: id)
+        let memoryStore = memoryStores[id]
+        let handOff = wasActive ? self.handOff(from: id) : nil
+        notifyAccounts()
+        let cleanup = Task {
+            var failure = journalFailure
+            await holdRemoval()
+            let old = await handOff?.value ?? nil
+            // The inventory without it, before its credentials go.
+            do { _ = try await persistRegistry(registry, preservingProfilesSince: profileGeneration) } catch { failure = failure ?? error }
+            do {
+                try await forgetHappyAccount(removal, session: old, pictures: pictures, store: memoryStore, openingStore: true)
+            } catch {
+                failure = failure ?? error
+            }
+            try finishRemoval(id, failure: failure)
+        }
+        removals[id] = cleanup
+        return cleanup
+    }
+
+    /// Signed-out accounts' push tokens on their way to their servers.
+    var pushUnregisters: PushUnregisterQueue { pushQueue }
+
+    /// How long a removal waits for the old session to stop before its
+    /// store is closed and its folder deleted anyway: a closed store refuses
+    /// whatever a stuck request would still write.
+    var teardownLimit: Duration = .seconds(10)
+
+    /// Everything a Happy account's removal leaves for later, in an order a
+    /// kill can interrupt anywhere and the next launch resume (`removal`
+    /// says what it needs): the push token's removal kept for the server,
+    /// the Keychain item, the session stopped, the store erased and closed,
+    /// the folder and the device settings.
+    private func forgetHappyAccount(_ removal: AccountRemoval, session old: AccountSession?, pictures: AccountPictures?,
+                                    store: LocalStore?, openingStore: Bool) async throws {
+        let id = removal.id
+        var failure: Error?
+        // The push token goes from the account's own server with the
+        // account's own credentials (AuthContext.tsx `logout`), never to a
+        // server the person hasn't confirmed; kept with what it needs
+        // before the credentials go, and sent when it can be.
+        if let serverURL = removal.serverURL, let location = removal.location, let pushToken = settings(for: id).registeredPushToken {
+            var token = old?.credentials.token
+            if token == nil { token = (try? await Self.credentials(of: id, at: location, in: accountCredentialStore))?.token }
+            if let token {
+                try? await pushQueue.enqueue(PendingPushUnregister(serverURL: serverURL, token: token, pushToken: pushToken), id: id)
+            }
+        }
+        if let location = removal.location {
+            let credentialStore = accountCredentialStore
+            do { try await Task.detached { try credentialStore.remove(id: id, location: location) }.value } catch { failure = error }
+        }
+        if let old { await waitAtMost(teardownLimit) { await old.stop() } }
+        // No picture is written once this returns, so none lands in the
+        // directory being removed.
+        await pictures?.close()
+        let removedStore = old?.store ?? store
+        do {
+            try await Task.detached { [directory = storageDirectory] in
+                try Self.eraseAccountFiles(id: id, store: removedStore, directory: directory, openingStore: openingStore)
+            }.value
+        } catch {
+            // Never unlink a database whose erase or close failed.
+            failure = failure ?? error
+        }
+        settings(for: id).clear()
+        memoryStores.removeValue(forKey: id)
+        if let failure { throw failure }
+    }
+
+    /// The agent's half of `beginSignOut`. Device tokens can't reach the
+    /// connector's management routes, so nothing is sent: the phone forgets
+    /// the agent, and the desktop's device list revokes it.
+    private func disconnect(_ id: String) -> Task<Void, Error> {
+        var journalFailure: Error?
+        do { try removalJournal.add(AccountRemoval(id: id, kind: .agent)) } catch { journalFailure = error }
+        let wasActive = agentConnections.activeID == id
+        removing.insert(id)
+        let teardown = agentConnections.forget(id)
+        var handOff: Task<AccountSession?, Never>?
+        if wasActive, case .agentConnection = state {
+            if let next = agentConnections.accounts.first {
+                agentConnections.open(next.id)
+                localSettings = settings(for: next.id)
+                state = .agentConnection(next)
+            } else if registry.entries.contains(where: \.serverConfirmed) {
+                // A Happy account opens instead, with no first screen
+                // between, once its store is open.
+                handOff = self.handOff(from: id)
             } else {
                 localSettings = LocalSettings(storage: InMemoryKeyValueStore())
                 state = .signedOut
             }
         }
-        // Publish the new root before erasing/removing the old cache. Even
-        // readers retaining its pool then see empty data, then a closed
-        // store, never a live account.
         notifyAccounts()
-        // No picture is written once this returns, so none lands in the
-        // directory being removed.
-        await closingPictures?.close()
-        var cleanupError: Error?
-        do {
-            let removedStore = oldSession?.store ?? memoryStores[id]
-            let directory = storageDirectory
-            try await Task.detached {
-                // Erased, then closed before its files go: a reader still
-                // holding the store reads `LocalStoreError.closed`, never a
-                // file unlinked under it.
-                if let removedStore {
-                    try removedStore.eraseAll()
-                    try removedStore.close()
-                } else if let directory {
-                    let file = AccountSession.accountDirectory(directory: directory, id: id).appendingPathComponent("store.sqlite")
-                    if FileManager.default.fileExists(atPath: file.path) {
-                        let store = try LocalStore.open(at: file)
-                        try store.eraseAll()
-                        try store.close()
-                    }
-                }
-                if let directory {
-                    let accountDirectory = AccountSession.accountDirectory(directory: directory, id: id)
-                    if FileManager.default.fileExists(atPath: accountDirectory.path) {
-                        try FileManager.default.removeItem(at: accountDirectory)
-                    }
-                }
-            }.value
-        } catch {
-            // Never unlink a database whose erase or close failed. The
-            // account is already signed out, and the next account must
-            // still start.
-            cleanupError = error
+        MediaLibrary.forget(namespace: "agent/\(id)")
+        let cleanup = Task {
+            var failure = journalFailure
+            await holdRemoval()
+            _ = await handOff?.value
+            if let teardown {
+                do { try await agentConnections.finishRemoval(teardown) } catch { failure = failure ?? error }
+            }
+            settings(for: id).clear()
+            try finishRemoval(id, failure: failure)
         }
-        settings(for: id).clear()
-        memoryStores.removeValue(forKey: id)
-        if wasActive {
-            await next?.start()
-            if next == nil, let following = direct.accounts.first { try await activateDirect(following.id) }
-        }
-        if let cleanupError { throw cleanupError }
+        removals[id] = cleanup
+        return cleanup
     }
 
-    /// How long sign-out waits for the push token's removal.
-    static let pushUnregisterTimeout: Duration = .seconds(5)
-
-    /// AuthContext.tsx `logout`: the token this device registered for the
-    /// account is removed from that account's own server before its
-    /// credentials go, and a failure is ignored. One attempt, bounded, where
-    /// happy-app's backoff retries forever and holds logout until the
-    /// server answers. Never sent for an unconfirmed server.
-    private func unregisterPushToken(of entry: AccountRegistryEntry, credentials: Credentials?) async {
-        guard entry.serverConfirmed, let credentials, let token = settings(for: entry.id).registeredPushToken else { return }
-        let api = HappyAPI(serverURL: entry.serverURL, clientID: clientID, transport: transport, token: credentials.token)
-        let timeout = Self.pushUnregisterTimeout
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { try? await api.unregisterPushToken(token) }
-            group.addTask { try? await Task.sleep(for: timeout) }
-            await group.next()
-            group.cancelAll()
+    /// The account `id` that was open has gone: the next Happy account by
+    /// added order opens in its place, or one waiting for its server to be
+    /// confirmed, or an agent, or nothing. Returns the session that was
+    /// open, for the cleanup to stop once the new one shows.
+    private func handOff(from id: String) -> Task<AccountSession?, Never> {
+        // Nothing to open off the main thread and nothing else under way:
+        // done in this call.
+        if !busy, registry.entries.min(by: { $0.addedOrder < $1.addedOrder })?.serverConfirmed != true {
+            let old = session?.keys.anonID == id ? session : nil
+            if old != nil { stopProfileObservation() }
+            showWithoutHappyAccount()
+            return Task { old }
         }
+        return Task {
+            // A transition already under way ends first; nothing else
+            // starts until this one has.
+            while busy { try? await Task.sleep(for: .milliseconds(5)) }
+            busy = true
+            defer { finishOperation() }
+            let old = session?.keys.anonID == id ? session : nil
+            // Something else opened meanwhile: it stays.
+            guard old != nil || session == nil && agentConnections.activeID == nil else { return nil }
+            if old != nil { stopProfileObservation() }
+            var next: AccountSession?
+            if let following = registry.entries.min(by: { $0.addedOrder < $1.addedOrder }), following.serverConfirmed,
+               let credentials = try? await Self.credentials(of: following.id, at: following.location, in: accountCredentialStore) {
+                next = try? await makeSession(credentials, entry: following)
+            }
+            // A newer sign-out took this one too while it opened.
+            if let opened = next, !registry.entries.contains(where: { $0.id == opened.keys.anonID }) {
+                await opened.stop()
+                next = nil
+            }
+            if let next {
+                localSettings = settings(for: next.keys.anonID)
+                state = .signedIn(next)
+                observeProfile(of: next)
+                notifyAccounts()
+                await next.start()
+            } else {
+                showWithoutHappyAccount()
+            }
+            return old
+        }
+    }
+
+    /// No Happy account to open in place of the one gone: with none left,
+    /// an agent where computers are a home of their own (no first screen
+    /// between); otherwise nothing, or the next waiting for its server to be
+    /// confirmed (`pendingServerConfirmation`).
+    private func showWithoutHappyAccount() {
+        if registry.entries.isEmpty, fallsBackToAgentConnection, showsAgentConnections,
+           let computer = agentConnections.accounts.first(where: { !$0.revoked }) ?? agentConnections.accounts.first {
+            agentConnections.open(computer.id)
+            localSettings = settings(for: computer.id)
+            state = .agentConnection(computer)
+        } else {
+            localSettings = LocalSettings(storage: InMemoryKeyValueStore())
+            state = .signedOut
+        }
+        notifyAccounts()
+    }
+
+    /// The end of a removal: struck from the journal only once all of it
+    /// went, so anything left is tried again at the next launch; the
+    /// account stays hidden until then.
+    private func finishRemoval(_ id: String, failure: Error?) throws {
+        if let failure { throw failure }
+        removals.removeValue(forKey: id)
+        removing.remove(id)
+        removalJournal.finish(id)
+    }
+
+    /// Removals a kill interrupted, read once per launch before any
+    /// account is listed: hidden, and finished behind whatever opens.
+    private func loadRemovals(directory: URL?) async {
+        if let loading = removalsLoading { return await loading.value }
+        let loading = Task {
+            let journal = removalJournal
+            let pending = await Task.detached {
+                journal.configure(directory: directory)
+                return journal.pending()
+            }.value
+            removing.formUnion(pending.map(\.id))
+            agentConnections.hidden.formUnion(pending.filter { $0.kind == .agent }.map(\.id))
+            for removal in pending where removals[removal.id] == nil {
+                removals[removal.id] = resumeRemoval(removal)
+            }
+            await pushQueue.resume()
+        }
+        removalsLoading = loading
+        await loading.value
+    }
+
+    private func resumeRemoval(_ removal: AccountRemoval) -> Task<Void, Error> {
+        Task {
+            switch removal.kind {
+            case .legacy:
+                // Nothing has its store open at launch, so it goes as it is.
+                try await forgetHappyAccount(removal, session: nil, pictures: nil, store: nil, openingStore: false)
+            case .agent:
+                try await agentConnections.finishRemoval(AgentConnections.Teardown(id: removal.id, job: nil, engine: nil))
+                settings(for: removal.id).clear()
+            }
+            try finishRemoval(removal.id, failure: nil)
+        }
+    }
+
+    /// Erased, then closed before its files go: a reader still holding the
+    /// store reads `LocalStoreError.closed`, never a file unlinked under it.
+    private nonisolated static func eraseAccountFiles(id: String, store: LocalStore?, directory: URL?, openingStore: Bool) throws {
+        #if DEBUG
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        #endif
+        if let store {
+            try store.eraseAll()
+            try store.close()
+        } else if openingStore, let directory {
+            let file = AccountSession.accountDirectory(directory: directory, id: id).appendingPathComponent("store.sqlite")
+            if FileManager.default.fileExists(atPath: file.path) {
+                let store = try LocalStore.open(at: file)
+                try store.eraseAll()
+                try store.close()
+            }
+        }
+        if let directory {
+            let accountDirectory = AccountSession.accountDirectory(directory: directory, id: id)
+            if FileManager.default.fileExists(atPath: accountDirectory.path) {
+                try FileManager.default.removeItem(at: accountDirectory)
+            }
+        }
+    }
+
+    /// One account's credentials, read off the main thread.
+    private nonisolated static func credentials(of id: String, at location: CredentialLocation, in store: AccountCredentialStore) async throws -> Credentials? {
+        try await Task.detached {
+            switch location {
+            case .shared: return try store.shared().flatMap { (try? accountID($0)) == id ? $0 : nil }
+            case .own: return try store.ownAccounts()[id]?.credentials
+            }
+        }.value
     }
 
     private var nextOrder: Int { (registry.entries.map(\.addedOrder).max() ?? -1) + 1 }
@@ -488,9 +777,16 @@ public final class AccountController {
         let directory = await prepareStorageDirectory()
         let generation = profileGeneration
         var updated = registryLoaded ? registry : try await registryWriter.load(directory: directory)
-        let shared = try accountCredentialStore.shared()
-        let own = try accountCredentialStore.ownAccounts()
-        let sharedID = shared.flatMap { try? accountID($0) }
+        var shared = try accountCredentialStore.shared()
+        var own = try accountCredentialStore.ownAccounts()
+        var sharedID = shared.flatMap { try? accountID($0) }
+        // Signed out, its Keychain item not deleted yet: never listed again.
+        let removing = removing
+        own = own.filter { !removing.contains($0.key) }
+        if let id = sharedID, removing.contains(id) {
+            shared = nil
+            sharedID = nil
+        }
         // A rollback can authenticate an account that already had an own
         // item. Keep only its shared credentials after a successful read.
         if let sharedID, own[sharedID] != nil {
@@ -559,7 +855,7 @@ public final class AccountController {
         var displays: [String: AccountDisplay?] = [:]
         for entry in entries {
             if let store = stores[entry.id] {
-                displays[entry.id] = .some(try store.profile().map(AccountDisplay.init))
+                displays[entry.id] = .some(try AccountDisplay.read(store))
             } else if let directory {
                 // A temporary read failure keeps the cached presentation.
                 do { displays[entry.id] = .some(try AccountDisplay.read(directory: directory, id: entry.id)) }
@@ -570,7 +866,7 @@ public final class AccountController {
     }
 
     private func mergingProfiles(into value: AccountRegistry, since generation: UInt64) -> AccountRegistry {
-        var result = value
+        var result = value.removing(removing)
         for index in result.entries.indices {
             let id = result.entries[index].id
             guard (profileGenerations[id] ?? 0) > generation,
@@ -661,7 +957,8 @@ public final class AccountController {
         }
         let directory = await task.value
         storageDirectory = directory
-        await direct.configureStorage(directory)
+        await agentConnections.configureStorage(directory)
+        await loadRemovals(directory: directory)
         return directory
     }
 
@@ -694,7 +991,7 @@ public final class AccountController {
 
     private func activate(_ next: AccountSession, registry: AccountRegistry) async throws {
         // Persist selection before releasing the old session.
-        try await direct.select(nil)
+        try await agentConnections.select(nil)
         stopProfileObservation()
         await session?.stop()
         self.registry = registry
@@ -706,7 +1003,7 @@ public final class AccountController {
     }
 
     private func selectUnconfirmed(registry: AccountRegistry) async throws {
-        try await direct.select(nil)
+        try await agentConnections.select(nil)
         stopProfileObservation()
         await session?.stop()
         self.registry = registry
@@ -718,17 +1015,37 @@ public final class AccountController {
     private func observeProfile(of session: AccountSession) {
         profileObservationGeneration += 1
         let generation = profileObservationGeneration
-        let task = Task.detached { [weak self] in
-            var previous: AccountDisplay??
+        let profiles = Task.detached { [weak self] in
+            var previous: AccountProfile??
             for await snapshot in session.settingsFeed.snapshots() {
                 guard !Task.isCancelled else { break }
-                let display = snapshot.profile.map(AccountDisplay.init)
-                guard previous != .some(display) else { continue }
-                previous = .some(display)
-                await self?.applyProfileDisplay(display, session: session, generation: generation)
+                guard previous != .some(snapshot.profile) else { continue }
+                previous = .some(snapshot.profile)
+                let profile = snapshot.profile
+                await self?.applyProfileDisplay(session: session, generation: generation) { current in
+                    AccountDisplay.combined(profile, computerName: current?.computerName)
+                }
             }
         }
-        cancelProfileObservation = { task.cancel() }
+        // The first computer names an account made for one.
+        let computers = Task.detached { [weak self] in
+            var previous: String??
+            for await snapshot in session.machinesFeed.snapshots() {
+                guard !Task.isCancelled else { break }
+                let name = AccountDisplay.firstComputer(snapshot.machines)
+                guard previous != .some(name) else { continue }
+                previous = .some(name)
+                await self?.applyProfileDisplay(session: session, generation: generation) { current in
+                    guard var display = current else { return AccountDisplay.combined(nil, computerName: name) }
+                    display.computerName = name
+                    return display
+                }
+            }
+        }
+        cancelProfileObservation = {
+            profiles.cancel()
+            computers.cancel()
+        }
     }
 
     private func stopProfileObservation() {
@@ -737,10 +1054,11 @@ public final class AccountController {
         cancelProfileObservation = nil
     }
 
-    private func applyProfileDisplay(_ display: AccountDisplay?, session source: AccountSession, generation: UInt64) {
+    private func applyProfileDisplay(session source: AccountSession, generation: UInt64, _ change: (AccountDisplay?) -> AccountDisplay?) {
         guard !Task.isCancelled, generation == profileObservationGeneration, session === source,
-              let index = registry.entries.firstIndex(where: { $0.id == source.keys.anonID }),
-              registry.entries[index].display != display else { return }
+              let index = registry.entries.firstIndex(where: { $0.id == source.keys.anonID }) else { return }
+        let display = change(registry.entries[index].display)
+        guard registry.entries[index].display != display else { return }
         registry.entries[index].display = display
         profileGeneration += 1
         profileGenerations[source.keys.anonID] = profileGeneration
@@ -749,22 +1067,67 @@ public final class AccountController {
         scheduleProfilePersistence()
     }
 
-    public func addDirect(_ credentials: DirectDeviceCredentials, name: String) async throws {
+    public func addAgentConnection(_ credentials: AgentConnectionCredentials, name: String) async throws {
         guard !busy else { throw AccountSwitchError.operationInProgress }
         busy = true; defer { finishOperation() }
         _ = await prepareStorageDirectory()
-        let account = try await direct.add(credentials, name: name)
+        let account = try await agentConnections.add(credentials, name: name)
         isAddingAccount = false
-        try await activateDirect(account.id)
+        try await activateAgentConnection(account.id)
     }
 
-    private func activateDirect(_ id: String) async throws {
-        try await direct.select(id)
+    /// Keeps a team server signed in to (`ServerSignInFlow`), or signs an
+    /// account already there in again, and opens it.
+    /// `open` false only keeps it: Happy Cloud's list joins several servers,
+    /// then opens one with `switchAccount(to:)`. Returns its id.
+    @discardableResult
+    public func addServer(_ signedIn: ServerSignInFlow.SignedIn, open: Bool = true) async throws -> String {
+        guard !busy else { throw AccountSwitchError.operationInProgress }
+        busy = true; defer { finishOperation() }
+        _ = await prepareStorageDirectory()
+        let name = HappyCloud.serverName(signedIn.origin.value) ?? URLComponents(string: signedIn.origin.value)?.host ?? signedIn.origin.value
+        let account = try await agentConnections.addServer(signedIn.origin, signIn: signedIn.record, access: signedIn.access, name: name, instanceId: signedIn.instanceId, select: open)
+        guard open else { return account.id }
+        isAddingAccount = false
+        try await activateAgentConnection(account.id)
+        return account.id
+    }
+
+    /// Shows or hides the paired computers. Hidden while one is open, the
+    /// Happy account chosen last opens instead, or Welcome with none. Shown
+    /// again with nothing open, a paired computer opens, as at launch.
+    public func setShowsAgentConnections(_ shown: Bool) async {
+        guard shown != showsAgentConnections else { return }
+        showsAgentConnections = shown
+        notifyAccounts()
+        // A switch already in flight may still land on a computer, so look
+        // only once it's done, and at what's asked for then.
+        while busy { try? await Task.sleep(for: .milliseconds(20)) }
+        busy = true
+        defer { finishOperation() }
+        if showsAgentConnections {
+            guard fallsBackToAgentConnection, case .signedOut = state, pendingServerConfirmation == nil,
+                  let computer = agentConnections.accounts.first(where: { !$0.revoked }) ?? agentConnections.accounts.first else { return }
+            try? await activateAgentConnection(computer.id)
+            return
+        }
+        guard case .agentConnection = state else { return }
+        try? await agentConnections.select(nil)
+        await restoreLegacy()
+        if case .agentConnection = state {
+            localSettings = LocalSettings(storage: InMemoryKeyValueStore())
+            state = .signedOut
+        }
+        notifyAccounts()
+    }
+
+    private func activateAgentConnection(_ id: String) async throws {
+        try await agentConnections.select(id)
         stopProfileObservation()
         await session?.stop()
-        guard let account = direct.active else { throw AccountSwitchError.unknownAccount }
+        guard let account = agentConnections.active else { throw AccountSwitchError.unknownAccount }
         localSettings = settings(for: id)
-        state = .direct(account)
+        state = .agentConnection(account)
         notifyAccounts()
     }
 }

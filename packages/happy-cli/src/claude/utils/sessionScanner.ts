@@ -27,6 +27,8 @@ type SessionLogEntry =
 export async function createSessionScanner(opts: {
     sessionId: string | null,
     workingDirectory: string
+    /** The environment Claude runs with, so the scanner reads the transcripts it writes. */
+    env?: NodeJS.ProcessEnv
     onMessage: (message: RawJSONLines) => void
     onTranscriptEvent?: (event: ScannerTranscriptEvent) => void
     /**
@@ -44,7 +46,7 @@ export async function createSessionScanner(opts: {
         if (known && existsSync(known)) {
             return known;
         }
-        const file = resolveSessionFile(opts.workingDirectory, sessionId);
+        const file = resolveSessionFile(opts.workingDirectory, sessionId, opts.env);
         if (known && known !== file) {
             logger.debug(`[SESSION_SCANNER] Session ${sessionId} transcript moved: ${known} -> ${file}`);
         }

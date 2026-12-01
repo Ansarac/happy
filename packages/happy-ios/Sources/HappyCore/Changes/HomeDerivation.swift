@@ -31,27 +31,90 @@ public enum HomeListRow: Equatable, Sendable {
         default: nil
         }
     }
+
+    /// A row of a card, as opposed to a computer's heading, the gap
+    /// between two cards or the archive toggle.
+    public var isCardRow: Bool {
+        switch self {
+        case .flat(.session), .project(.bot), .project(.task), .project(.project), .project(.worktree),
+             .project(.worktreeToggle), .project(.archived):
+            true
+        case .flat(.dayHeader), .flat(.archiveToggle), .project(.machine), .project(.section), .project(.archiveToggle),
+             .project(.archiveHeader):
+            false
+        }
+    }
+
+    /// A worktree or the toggle ending them: on its project's tree line.
+    var hangsOnTree: Bool {
+        switch self {
+        case .project(.worktree), .project(.worktreeToggle): true
+        default: false
+        }
+    }
+}
+
+/// Where a row stands in home's inset cards, the modern home's: rows run
+/// together into one card until a heading, a gap or the archive toggle.
+/// The first rounds the card's top corners, the last its bottom ones.
+public struct HomeCardPlace: Hashable, Sendable {
+    public var first: Bool
+    public var last: Bool
+    /// A hairline under the row: between any two rows of a card except
+    /// along a project's tree line, which joins them already.
+    public var separated: Bool
+
+    public init(first: Bool, last: Bool, separated: Bool) {
+        self.first = first
+        self.last = last
+        self.separated = separated
+    }
+
+    /// Each row's place; nil for a row outside the cards.
+    public static func places(_ rows: [HomeListRow]) -> [HomeCardPlace?] {
+        rows.indices.map { index in
+            guard rows[index].isCardRow else { return nil }
+            let last = index + 1 == rows.count || !rows[index + 1].isCardRow
+            return HomeCardPlace(
+                first: index == 0 || !rows[index - 1].isCardRow,
+                last: last,
+                separated: !last && !rows[index + 1].hangsOnTree
+            )
+        }
+    }
 }
 
 /// What home's session list shows: the rows, each with its identity, and
 /// what draws all of them. Only values a cell renders are here: a row's
 /// `lastActivityAt` orders the list but is drawn as `timestamp`, so it is
 /// cleared and a new activity in the same minute redraws nothing.
+///
+/// The rows stand in inset cards as the modern home's do, with no titles:
+/// a section's heading is only the gap between its card and the one above,
+/// and the archive is one card under its toggle.
 public struct HomeListModel: Equatable, Sendable {
     public var ids: [HomeListRow.ID]
     public var rows: [HomeListRow]
+    /// Each row's place in its card (`HomeCardPlace.places`), kept with the
+    /// rows: whoever cuts the rows cuts these the same.
+    public var places: [HomeCardPlace?]
     public var avatarStyle: AvatarStyle
     public var avatarMonochrome: Bool
     /// Grouped by project rather than flat.
     public var grouped: Bool
     /// Every computer, when all are offline, for the plaque above the rows.
     public var offline: [MachineChoice]?
+    /// `SessionList.hasServerAgent`, for the migration card.
+    public var hasServerAgent = false
+    /// `SessionList.analyticsOptOut`, for the migration card's flag.
+    public var analyticsOptOut = false
 
     public static let empty = HomeListModel(ids: [], rows: [], avatarStyle: .gradient, avatarMonochrome: false, grouped: false, offline: nil)
 
     public init(ids: [HomeListRow.ID], rows: [HomeListRow], avatarStyle: AvatarStyle, avatarMonochrome: Bool, grouped: Bool, offline: [MachineChoice]?) {
         self.ids = ids
         self.rows = rows
+        places = HomeCardPlace.places(rows)
         self.avatarStyle = avatarStyle
         self.avatarMonochrome = avatarMonochrome
         self.grouped = grouped
@@ -63,14 +126,14 @@ public struct HomeListModel: Equatable, Sendable {
     public init(_ list: SessionList, offline: [MachineChoice]?, expandedProjects: Set<String>, draftSessionIds: Set<String> = []) {
         var ids: [HomeListRow.ID] = []
         var rows: [HomeListRow] = []
-        var dayIndex = 0
         if let projects = list.projects {
             for row in projects.rows(expanded: expandedProjects) {
                 switch row {
+                // The archive is one card.
+                case .archiveHeader: continue
+                // A section's gap only parts its card from the one above.
+                case .section where rows.last?.isCardRow != true: continue
                 case .archiveToggle: ids.append(.projectArchiveToggle)
-                case .archiveHeader:
-                    ids.append(.projectDay(dayIndex))
-                    dayIndex += 1
                 default: ids.append(.project(row.key))
                 }
                 rows.append(.project(Self.rendered(row)))
@@ -89,9 +152,7 @@ public struct HomeListModel: Equatable, Sendable {
                     ids.append(.archiveToggle)
                     rows.append(.flat(item))
                 case .dayHeader:
-                    ids.append(.day(dayIndex))
-                    dayIndex += 1
-                    rows.append(.flat(item))
+                    continue
                 }
             }
         }
@@ -103,6 +164,8 @@ public struct HomeListModel: Equatable, Sendable {
             grouped: list.projects != nil,
             offline: offline
         )
+        hasServerAgent = list.hasServerAgent
+        analyticsOptOut = list.analyticsOptOut
     }
 
     /// A bot's, a task's or an archived chat's row (ProjectHomeList.tsx
@@ -187,7 +250,7 @@ public struct HomeUpdate: Sendable {
     /// The content's kind differs from the one on screen.
     public var kindChanged: Bool
     /// What the new-session pickers read, when it changed.
-    public var dock: HomeSnapshot?
+    public var dock: LegacyHomeSnapshot?
     /// The home filter's choice, for its menu.
     public var grouping: SessionListGrouping
     public var archiveModels: HomeArchiveModels?
@@ -199,7 +262,7 @@ public enum HomeDerivation {
     /// Everything home is derived from. The snapshot comes from the feed;
     /// the rest is read on the main thread and handed over.
     public struct Input: Sendable {
-        public var snapshot: HomeSnapshot?
+        public var snapshot: LegacyHomeSnapshot?
         public var expandedProjects: Set<String>
         public var draftSessionIds: Set<String>
         /// Home's dock also wants the new-session pickers' snapshot.
@@ -217,7 +280,7 @@ public enum HomeDerivation {
         public var preparesArchives = false
 
         public init(
-            snapshot: HomeSnapshot? = nil,
+            snapshot: LegacyHomeSnapshot? = nil,
             expandedProjects: Set<String> = [],
             includesDock: Bool = false,
             clock: SessionList.Clock? = nil,
@@ -236,12 +299,12 @@ public enum HomeDerivation {
     /// What home shows now; empty before the first apply.
     public struct Applied: Equatable, Sendable {
         public var content: HomeContent?
-        public var dock: HomeSnapshot?
+        public var dock: LegacyHomeSnapshot?
         public var grouping: SessionListGrouping?
         public var archiveModels: HomeArchiveModels?
         public var archiveSettings: HomeArchiveSettings?
 
-        public init(content: HomeContent? = nil, dock: HomeSnapshot? = nil, grouping: SessionListGrouping? = nil) {
+        public init(content: HomeContent? = nil, dock: LegacyHomeSnapshot? = nil, grouping: SessionListGrouping? = nil) {
             self.content = content
             self.dock = dock
             self.grouping = grouping
@@ -263,9 +326,11 @@ public enum HomeDerivation {
         let before = applied.content?.list
         let after = content.list ?? .empty
         let rows = before?.rows ?? []
+        let places = before?.places ?? []
+        // A row whose card grew or shrank around it redraws its corners.
         let changeset = content == applied.content
             ? RowChangeset()
-            : RowChangeset(oldIds: before?.ids ?? [], newIds: after.ids) { rows[$0] != after.rows[$1] }
+            : RowChangeset(oldIds: before?.ids ?? [], newIds: after.ids) { rows[$0] != after.rows[$1] || places[$0] != after.places[$1] }
         let update = HomeUpdate(
             content: content,
             contentChanged: content != applied.content,
@@ -289,7 +354,7 @@ public enum HomeDerivation {
 /// and stay; its heartbeat, thinking and agent state never show and are
 /// cleared.
 public enum NewSessionSnapshot {
-    public static func rendered(_ snapshot: HomeSnapshot) -> HomeSnapshot {
+    public static func rendered(_ snapshot: LegacyHomeSnapshot) -> LegacyHomeSnapshot {
         var snapshot = snapshot
         // The pickers show no last seen: a presence tick changes nothing.
         snapshot.presenceNow = nil
@@ -314,7 +379,7 @@ public enum NewSessionSnapshot {
     /// The new-session screen's derivation: the pickers' snapshot once the
     /// computers are known (synced, or on disk from before), nil until then
     /// and whenever it is what the screen has.
-    public static func derive(_ snapshot: HomeSnapshot?, applied: HomeSnapshot?) -> (output: HomeSnapshot, state: HomeSnapshot?)? {
+    public static func derive(_ snapshot: LegacyHomeSnapshot?, applied: LegacyHomeSnapshot?) -> (output: LegacyHomeSnapshot, state: LegacyHomeSnapshot?)? {
         guard let snapshot, snapshot.machines.synced || !snapshot.machines.machines.isEmpty else { return nil }
         let rendered = rendered(snapshot)
         guard rendered != applied else { return nil }

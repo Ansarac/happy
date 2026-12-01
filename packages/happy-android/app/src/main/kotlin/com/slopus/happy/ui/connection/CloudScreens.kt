@@ -1,0 +1,2042 @@
+package com.slopus.happy.ui.connection
+
+import androidx.annotation.DrawableRes
+import androidx.annotation.RawRes
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.input.TextFieldValue
+import com.slopus.happy.ui.components.MaterialSymbols
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import com.slopus.happy.ui.start.StartControl
+import com.slopus.happy.ui.components.HappyMenuItem
+import com.slopus.happy.ui.components.HappyDropdownMenu
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.focus.onFocusChanged
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.slopus.happy.R
+import com.slopus.happy.connection.CloudAccountState
+import com.slopus.happy.connection.CloudException
+import com.slopus.happy.connection.CloudName
+import com.slopus.happy.connection.CloudProvider
+import com.slopus.happy.connection.CloudServer
+import com.slopus.happy.connection.CloudInviteRefusal
+import com.slopus.happy.connection.CloudLastSignIn
+import com.slopus.happy.connection.EmailSignIn
+import com.slopus.happy.connection.PasswordSignIn
+import com.slopus.happy.connection.ServerAuthException
+import com.slopus.happy.connection.ServerSignInFlow
+import com.slopus.happy.ui.components.HappyTextField
+import com.slopus.happy.ui.components.Icon
+import com.slopus.happy.ui.components.Ionicon
+import com.slopus.happy.ui.components.LocalBarOnGlass
+import com.slopus.happy.ui.components.RemoteImage
+import com.slopus.happy.ui.components.RoundButton
+import com.slopus.happy.ui.components.RoundButtonDisplay
+import com.slopus.happy.ui.components.RoundButtonSize
+import com.slopus.happy.ui.components.SceneAnimation
+import com.slopus.happy.ui.components.StackHeader
+import com.slopus.happy.ui.components.PortraitOnPhone
+import com.slopus.happy.ui.components.HeaderTags
+import com.slopus.happy.ui.components.TopBar
+import com.slopus.happy.ui.components.Toast
+import com.slopus.happy.ui.components.ToastTone
+import com.slopus.happy.ui.components.avatar.PlaceholderAvatar
+import com.slopus.happy.ui.components.rememberThumbHash
+import com.slopus.happy.ui.onboarding.OnboardingContentSpec
+import com.slopus.happy.ui.onboarding.cappedScale
+import com.slopus.happy.ui.start.GrainGradient
+import com.slopus.happy.ui.start.StartGallery
+import com.slopus.happy.ui.start.StartSlide
+import com.slopus.happy.ui.start.StartGallerySpec
+import com.slopus.happy.ui.start.StartSpec
+import com.slopus.happy.ui.theme.HappyTheme
+import com.slopus.happy.ui.theme.happyTextStyle
+import com.slopus.happy.ui.components.PageProgressIndicator as CircularProgressIndicator
+
+object CloudTags {
+    const val PRIMARY = "cloud.primary"
+    const val SECONDARY = "cloud.secondary"
+    const val TERTIARY = "cloud.tertiary"
+    const val NAME = "cloud.name"
+    const val MENU = "cloud.menu"
+    /** The round ✕ at the bar's end ([CloudFrame]'s closeAction), where it names no tag of its own. */
+    const val CLOSE = "cloud.close"
+    const val MEMBERS = "cloud.members"
+    const val LEAVE = "cloud.leave"
+    const val TEAMS = "cloud.teams"
+    const val INVITES = "cloud.invites"
+    const val INVITES_BADGE = "cloud.invites.badge"
+    const val INVITE_EMAIL = "cloud.invites.email"
+    const val INVITE_SEND = "cloud.invites.send"
+    const val INVITE_LINK = "cloud.invites.link"
+    const val INVITE_MADE_LINK = "cloud.invites.madeLink"
+    const val INVITE_NOTICE = "cloud.invites.notice"
+    const val NEW_TEAM = "cloud.teams.new"
+    const val TEAM_MORE = "cloud.team.more"
+    const val ADD_PEOPLE = "cloud.team.addPeople"
+    const val ADD_PEOPLE_CONFIRM = "cloud.team.addPeople.confirm"
+    const val LOGIN = "cloud.login"
+    const val PASSWORD = "cloud.password"
+    const val SLIDES = "cloud.slides"
+    const val CREATE = "cloud.create"
+    /** Your servers' Scan or paste an invite, and its two ways. */
+    const val INVITE = "cloud.invite"
+    const val INVITE_SCAN = "cloud.invite.scan"
+    const val INVITE_PASTE = "cloud.invite.paste"
+    /** Your servers' "Signed in as", and Use another account under it. */
+    const val ACCOUNT = "cloud.account"
+    const val ANOTHER_ACCOUNT = "cloud.anotherAccount"
+    const val IN_APP = "cloud.servers.inApp"
+    const val JOINABLE = "cloud.servers.joinable"
+    /** The welcome's "Last used" on the way the last sign-in was made, and its email with Forget. */
+    const val LAST_USED = "cloud.lastUsed"
+    const val REMEMBERED = "cloud.remembered"
+    const val FORGET = "cloud.forget"
+    const val TITLE = "cloud.title"
+    const val INVITE_EXPIRY = "cloud.invite.expiry"
+    const val INVITE_PROBLEM = "cloud.invite.problem"
+    const val INVITER = "cloud.invite.inviter"
+    const val GOOGLE = "cloud.google"
+    /** A welcome button's mark. */
+    const val MARK = "cloud.mark"
+    /** The spinner in a welcome button's mark's place, while its attempt is out. */
+    const val BUSY = "cloud.busy"
+    const val EMAIL = "cloud.email"
+    const val EMAIL_CODE = "cloud.email.code"
+    const val EMAIL_SIGN_IN = "cloud.email.signIn"
+    fun server(name: String) = "cloud.server.$name"
+    fun join(name: String) = "cloud.join.$name"
+    fun member(accountId: String) = "cloud.member.$accountId"
+    fun team(teamId: String) = "cloud.team.$teamId"
+    fun teamPerson(accountId: String) = "cloud.team.person.$accountId"
+    fun teamRemove(accountId: String) = "cloud.team.remove.$accountId"
+    fun teamPick(accountId: String) = "cloud.team.pick.$accountId"
+    fun inviteTeam(teamId: String) = "cloud.invites.team.$teamId"
+    fun invite(inviteId: String) = "cloud.invites.invite.$inviteId"
+    fun inviteRevoke(inviteId: String) = "cloud.invites.revoke.$inviteId"
+}
+
+/** Sizes of the Happy Cloud screens, on the first screen's gradient and type ([com.slopus.happy.ui.start.StartScreen]). */
+object CloudSpec {
+    val sidePadding = 24.dp
+    val columnMaxWidth = 440.dp
+    val art = 160.dp
+    /** The art's room, a scene or a picture with its button, so every step's title is in the same place. */
+    val artSlot = 160.dp
+    val artGap = 24.dp
+    val gap = 16.dp
+    val rowAvatar = 44.dp
+    val rowRadius = 20.dp
+    val rowPadding = 16.dp
+    val rowGap = 10.dp
+    /** A raised step's scene ([CloudFrame]'s raised): smaller, so more of its list shows. */
+    val raisedArt = 128.dp
+    /** A raised step's scene under the bar. */
+    val raisedLead = 8.dp
+    /** The bar the frame's back and ✕ sit in: Material's small top app bar. */
+    val barHeight = 64.dp
+    /** The most of a raised step's room its header keeps still; a taller one (large text) scrolls with the list. */
+    const val RAISED_HEADER_SHARE = 0.6f
+    /** How far a pinned screen's words fade at an edge they scroll past. */
+    val edgeFade = 32.dp
+    /** A row's Join, desktop's 104. */
+    val joinWidth = 104.dp
+    val fieldRadius = 16.dp
+    val fieldMinHeight = 56.dp
+    val spinner = 28.dp
+    /** Over the welcome's button, its note. */
+    val noteGap = 12.dp
+    /** The last sign-in's row under the welcome's buttons: Forget's height, kept with nothing remembered. */
+    val rememberedRow = RoundButtonSize.Normal.height
+    /** Happy Cloud's slides on the first screen hold longer than My computer's: their lines run two or three (iOS's 12 s). */
+    const val ADVANCE_MILLIS = 12_000L
+    /** An invite's note: room for three lines in its pill, kept whether or not it says anything. */
+    val inviteNote = 70.dp
+    /** An invite's server picture, in the scene's place. */
+    val inviteServerAvatar = 112.dp
+    /** Who sent an invite, beside "<name> invited you". */
+    val inviterAvatar = 28.dp
+    /** One step's content giving way to the next's, in place. */
+    const val SWAP_MILLIS = 150
+    /** A status line's room under a field, kept whether or not it says anything: a two-line [NotePill]. */
+    val statusRoom = 52.dp
+    /** A step with a field under its title: a line of title, two of body, the field and its status line, with their gaps. */
+    val referenceBlock = 34.dp + gap + 48.dp + gap + fieldMinHeight + gap + statusRoom
+
+    /** Cards and fields: the theme's surface, a little see-through so the gradient reads behind them. */
+    const val SURFACE_ALPHA = 0.92f
+}
+
+/**
+ * Happy Cloud's frame: the first screen's Grain Gradient behind the
+ * system bars, a clear bar with back, then one centred column: [art] (a
+ * scene) over a large [title] (onboarding's 28/34) and its [body], then
+ * [content], and at the bottom one [primary] action, as wide as its label
+ * (at least 280), with an optional quiet [secondary] under it and a
+ * quieter [tertiary] under that. It keeps clear of the keyboard (the scene
+ * leaves while it is up, and the picture in [top] when the rest leaves it
+ * no room, never cut off at an edge) and scrolls when it outgrows the window.
+ *
+ * What didn't work is never in the column: [notice] is a [Toast] over the
+ * top of the screen, which takes no room, so the column is where it is
+ * with nothing said.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CloudFrame(
+    title: String,
+    /** Null: no back (a step the person may not leave), and no bar. */
+    onBack: (() -> Unit)?,
+    body: String? = null,
+    /** [body] with parts set apart (a name in bold); takes [body]'s place. */
+    richBody: AnnotatedString? = null,
+    @RawRes art: Int? = null,
+    /** Every press on [art], with its time: the welcome counts them. */
+    onArtPress: ((Long) -> Unit)? = null,
+    primary: CloudAction? = null,
+    secondary: CloudAction? = null,
+    /** Under [secondary], as quiet: the way back out of this step (Change email). */
+    tertiary: CloudAction? = null,
+    /** Said over the top of the screen, until it is closed or the person acts again. */
+    notice: CloudNotice? = null,
+    /** The bar's ⋮: what is done rarely, out of the way of the one action. */
+    menu: List<CloudAction> = emptyList(),
+    /**
+     * A round ✕ at the bar's end, the back's look ([CloudAction.title] its
+     * content description): onboarding's Save and exit, or Exit. The bar
+     * shows for it without [onBack].
+     */
+    closeAction: CloudAction? = null,
+    /** Over the title in [art]'s place, and staying while the keyboard is up: a picture to choose. */
+    top: (@Composable () -> Unit)? = null,
+    columnMaxWidth: Dp = CloudSpec.columnMaxWidth,
+    /** The lines [body] keeps room for, so a shorter one moves nothing: two, as desktop's. */
+    bodyMinLines: Int = 2,
+    /**
+     * Buttons as wide as the column whatever they say, the secondary a
+     * surface pill, and its room kept without one: a screen whose states
+     * swap in place.
+     */
+    steadyButtons: Boolean = false,
+    /** The actions held at the bottom, the words scrolling above them: a step whose words may outgrow the screen (large text). */
+    pinActions: Boolean = false,
+    /**
+     * With [pinActions], the art, title and body stay where a step with a
+     * field and one action has them, whatever the length of [content],
+     * which alone scrolls under them: a list that can be long (Your servers).
+     */
+    scrollsOnlyContent: Boolean = false,
+    /** Without [primary], its room is kept: a step whose action comes and goes in place. */
+    keepsPrimaryRoom: Boolean = false,
+    /**
+     * With [pinActions], onboarding's steps: the scene ([CloudSpec.raisedArt])
+     * [CloudSpec.raisedLead] under the bar, the title and body at their gaps,
+     * and [content] right under the body, scrolling alone between it and the
+     * actions and fading at both. Never under the bar, which stays.
+     */
+    raised: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit = {},
+) {
+    // Every Happy Cloud step holds a phone upright, as iOS's do.
+    PortraitOnPhone()
+    val dark = HappyTheme.colors.dark
+    val text = if (dark) StartSpec.darkText else StartSpec.lightText
+    Box(Modifier.fillMaxSize()) {
+        GrainGradient(palette = if (dark) StartSpec.darkPalette else StartSpec.lightPalette, modifier = Modifier.fillMaxSize())
+        val actions: @Composable ColumnScope.() -> Unit = {
+            val buttonWidth = if (steadyButtons) {
+                Modifier.padding(horizontal = CloudSpec.sidePadding).widthIn(max = columnMaxWidth).fillMaxWidth()
+            } else {
+                Modifier.widthIn(min = StartSpec.connectMinWidth).width(IntrinsicSize.Max)
+            }
+            if (primary != null) {
+                RoundButton(
+                    title = primary.title,
+                    onClick = primary.onClick,
+                    enabled = primary.enabled,
+                    loading = primary.loading,
+                    modifier = buttonWidth.testTag(CloudTags.PRIMARY),
+                )
+            } else if (keepsPrimaryRoom) {
+                Spacer(Modifier.height(RoundButtonSize.Large.height))
+            }
+            if (secondary != null || steadyButtons) {
+                Spacer(Modifier.height(8.dp))
+                RoundButton(
+                    title = secondary?.title ?: "",
+                    onClick = secondary?.onClick ?: {},
+                    enabled = secondary?.enabled ?: false,
+                    display = RoundButtonDisplay.Inverted,
+                    // A pill of its own, as the cards are: never a bare line of text.
+                    modifier = (if (secondary != null) buttonWidth.testTag(CloudTags.SECONDARY) else buttonWidth.alpha(0f).clearAndSetSemantics {})
+                        .then(if (steadyButtons) Modifier.clip(RoundedCornerShape(percent = 50)).background(HappyTheme.colors.surface.copy(alpha = CloudSpec.SURFACE_ALPHA)) else Modifier),
+                )
+            }
+            if (tertiary != null) {
+                // Straight under the secondary: two quiet lines, each a target of its own.
+                RoundButton(
+                    title = tertiary.title,
+                    onClick = tertiary.onClick,
+                    enabled = tertiary.enabled,
+                    display = RoundButtonDisplay.Inverted,
+                    modifier = buttonWidth.testTag(CloudTags.TERTIARY),
+                )
+            }
+        }
+        val ime = WindowInsets.isImeVisible
+        // What [top] needs, the words' column and the room it has over the
+        // actions, as last measured: with the keyboard up the picture shows
+        // only where it fits whole over the rest.
+        var topHeight by remember { mutableIntStateOf(0) }
+        var wordsHeight by remember { mutableIntStateOf(0) }
+        var wordsRoom by remember { mutableIntStateOf(Int.MAX_VALUE) }
+        var topShown by remember { mutableStateOf(true) }
+        val withoutTop = wordsHeight - if (topShown) topHeight else 0
+        val showsTop = top != null && (!ime || withoutTop + topHeight <= wordsRoom)
+        SideEffect { topShown = showsTop }
+        val column = Modifier.padding(horizontal = CloudSpec.sidePadding).widthIn(max = columnMaxWidth).fillMaxWidth()
+        val header: @Composable ColumnScope.() -> Unit = {
+            // The keyboard up: the scene gives its room to the field and the action, which must stay in view.
+            if (art != null && !ime) {
+                var plays by rememberSaveable { mutableIntStateOf(1) }
+                Box(Modifier.height(if (raised) CloudSpec.raisedArt else CloudSpec.artSlot), contentAlignment = Alignment.TopCenter) {
+                    SceneAnimation(
+                        art,
+                        plays,
+                        { plays = it + 1 },
+                        // Watched before the replay's own click sees it, and never consumed: the scene still replays, and nothing new is announced.
+                        modifier = if (onArtPress == null) Modifier else Modifier.pointerInput(onArtPress) {
+                            awaitEachGesture { onArtPress(awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).uptimeMillis) }
+                        },
+                        size = if (raised) CloudSpec.raisedArt else CloudSpec.art,
+                    )
+                }
+                Spacer(Modifier.height(CloudSpec.artGap - CloudSpec.gap))
+            }
+            // The keyboard up with no room for the picture whole: it gives its room to the field, as the scene does.
+            if (top != null && showsTop) {
+                val gaps = with(LocalDensity.current) { CloudSpec.artGap.roundToPx() }
+                Box(Modifier.heightIn(min = CloudSpec.artSlot).onSizeChanged { topHeight = it.height + gaps }, contentAlignment = Alignment.TopCenter) { top() }
+                Spacer(Modifier.height(CloudSpec.artGap - CloudSpec.gap))
+            }
+            Text(
+                title,
+                style = cappedScale(StartGallerySpec.title.copy(lineBreak = LineBreak.Heading), OnboardingContentSpec.TITLE_MAX_SCALE),
+                color = text,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().semantics { heading() }.testTag(CloudTags.TITLE),
+            )
+            val shownBody = richBody ?: body?.let(::AnnotatedString)
+            if (shownBody != null) {
+                Text(
+                    shownBody,
+                    style = StartGallerySpec.body.copy(lineBreak = LineBreak.Paragraph),
+                    color = text.copy(alpha = StartSpec.SECONDARY_ALPHA),
+                    textAlign = TextAlign.Center,
+                    minLines = bodyMinLines,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        val words: @Composable ColumnScope.() -> Unit = {
+            // Pinned, the bar's room is kept outside the scroll ([pinActions]).
+            Spacer(Modifier.height(if (pinActions) StartGallerySpec.margin else StartSpec.controlsPadding + StartSpec.control + StartGallerySpec.margin))
+            Spacer(Modifier.weight(1f))
+            Column(
+                column.onSizeChanged { wordsHeight = it.height },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(CloudSpec.gap),
+            ) {
+                header()
+                content()
+            }
+            Spacer(Modifier.weight(1f))
+        }
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.ime))) {
+            val viewport = maxHeight
+            if (pinActions && raised) {
+                val scroll = rememberScrollState()
+                var headerHeight by remember { mutableIntStateOf(0) }
+                val room = viewport - CloudSpec.barHeight - CloudSpec.raisedLead - StartSpec.bottomPadding - RoundButtonSize.Large.height
+                val headerScrolls = with(LocalDensity.current) { headerHeight.toDp() } > room * CloudSpec.RAISED_HEADER_SHARE
+                val raisedHeader: @Composable (Modifier) -> Unit = { modifier ->
+                    Column(
+                        column.then(modifier).onSizeChanged { headerHeight = it.height },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(CloudSpec.gap),
+                        content = header,
+                    )
+                }
+                Column(
+                    Modifier.fillMaxSize().padding(top = CloudSpec.barHeight, bottom = StartSpec.bottomPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (!headerScrolls) raisedHeader(Modifier.padding(top = CloudSpec.raisedLead))
+                    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().fadedEdges(scroll)) {
+                        Column(
+                            Modifier.fillMaxWidth().verticalScroll(scroll).padding(top = if (headerScrolls) CloudSpec.raisedLead else CloudSpec.gap),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            // Larger than its share (large text), the header goes with the list, fading before the bar.
+                            if (headerScrolls) {
+                                raisedHeader(Modifier)
+                                Spacer(Modifier.height(CloudSpec.gap))
+                            }
+                            Column(column, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(CloudSpec.gap), content = content)
+                        }
+                    }
+                    Spacer(Modifier.height(StartGallerySpec.margin))
+                    actions()
+                }
+            } else if (pinActions && scrollsOnlyContent) {
+                // The header where a step with a field and one action has
+                // it, whether or not an action shows; the content scrolls
+                // alone between it and the actions.
+                val bar = StartSpec.controlsPadding + StartSpec.control
+                val reference = CloudSpec.artSlot + CloudSpec.artGap + CloudSpec.referenceBlock
+                val lead = ((viewport - bar - StartSpec.bottomPadding - StartGallerySpec.margin - RoundButtonSize.Large.height - reference) / 2)
+                    .coerceAtLeast(StartGallerySpec.margin)
+                Column(
+                    Modifier.fillMaxSize().padding(top = bar + lead, bottom = StartSpec.bottomPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(column, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(CloudSpec.gap), content = header)
+                    val scroll = rememberScrollState()
+                    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().fadedEdges(scroll)) {
+                        Column(
+                            Modifier.fillMaxWidth().verticalScroll(scroll).padding(top = CloudSpec.gap),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Column(column, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(CloudSpec.gap), content = content)
+                        }
+                    }
+                    Spacer(Modifier.height(StartGallerySpec.margin))
+                    actions()
+                }
+            } else if (pinActions) {
+                // The actions stay at the bottom; the words scroll between them and the bar, never under it.
+                Column(
+                    Modifier.fillMaxSize().padding(top = StartSpec.controlsPadding + StartSpec.control, bottom = StartSpec.bottomPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val scroll = rememberScrollState()
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds().fadedEdges(scroll)) {
+                        val room = maxHeight
+                        // The words' room: the scroll's, less its top margin.
+                        val wordsRoomPx = constraints.maxHeight - with(LocalDensity.current) { StartGallerySpec.margin.roundToPx() }
+                        SideEffect { wordsRoom = wordsRoomPx }
+                        Column(
+                            Modifier.fillMaxWidth().verticalScroll(scroll).heightIn(min = room),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            content = words,
+                        )
+                    }
+                    Spacer(Modifier.height(StartGallerySpec.margin))
+                    actions()
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = viewport)
+                        .padding(bottom = StartSpec.bottomPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    words()
+                    Spacer(Modifier.height(StartGallerySpec.margin))
+                    actions()
+                }
+            }
+        }
+        // Clear: the gradient shows through the bar, as on the first screen's next one.
+        if (onBack != null || closeAction != null) Box(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+            CompositionLocalProvider(LocalBarOnGlass provides true) {
+                val end: @Composable RowScope.() -> Unit = {
+                    if (closeAction != null) {
+                        // As the back is drawn (StackHeader's), so the two read as a pair.
+                        IconButton(onClick = closeAction.onClick, enabled = closeAction.enabled, modifier = Modifier.testTag(closeAction.tag ?: CloudTags.CLOSE)) {
+                            Icon(Ionicon.Close, 24.dp, LocalContentColor.current, contentDescription = closeAction.title)
+                        }
+                    }
+                    if (menu.isNotEmpty()) {
+                        Box {
+                            var open by remember { mutableStateOf(false) }
+                            StartControl(Ionicon.EllipsisVertical, stringResource(R.string.start_more), text, { open = true }, Modifier.testTag(CloudTags.MENU))
+                            HappyDropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.widthIn(min = StartSpec.menuMinWidth)) {
+                                menu.forEach { item ->
+                                    HappyMenuItem(
+                                        label = item.title,
+                                        leading = { Icon(Ionicon.LogOutOutline, StartSpec.menuIcon, LocalContentColor.current) },
+                                        onClick = {
+                                            open = false
+                                            item.onClick()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (onBack != null) {
+                    StackHeader(title = "", onBack = onBack, fullWidth = true, actions = end)
+                } else {
+                    TopBar(navigationIcon = {}, title = {}, modifier = Modifier.fillMaxWidth().testTag(HeaderTags.BAR), actions = end)
+                }
+            }
+        }
+        // Over everything, the bar too, and in nobody's way: it takes no room.
+        Toast(notice?.text, notice?.onClose ?: {}, tone = notice?.tone ?: ToastTone.Warning)
+    }
+}
+
+/**
+ * What a Happy Cloud step says over its top ([Toast]): what the person did
+ * that didn't work and can be tried again, in [text]; [onClose] is its
+ * close button. A [ToastTone.Notice] only says that something happened.
+ */
+internal class CloudNotice(val text: String, val onClose: () -> Unit, val tone: ToastTone = ToastTone.Warning)
+
+/** Where the words go on past an edge of their scroll, they fade out there rather than being cut. */
+private fun Modifier.fadedEdges(scroll: ScrollState): Modifier =
+    graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+        drawContent()
+        val fade = CloudSpec.edgeFade.toPx().coerceAtMost(size.height / 3)
+        if (scroll.canScrollBackward) {
+            drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = 0f, endY = fade), size = Size(size.width, fade), blendMode = BlendMode.DstIn)
+        }
+        if (scroll.canScrollForward) {
+            drawRect(
+                Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = size.height - fade, endY = size.height),
+                topLeft = Offset(0f, size.height - fade),
+                size = Size(size.width, fade),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
+
+/**
+ * A field focused with the keyboard up is scrolled clear of a pinned
+ * screen's faded edges ([fadedEdges]), not only just into view, once the
+ * keyboard has settled; with the line it keeps under it ([below]) in view too.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Modifier.clearOfFades(below: Dp = 0.dp): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var height by remember { mutableIntStateOf(0) }
+    val ime = WindowInsets.isImeVisible
+    val margin = with(LocalDensity.current) { CloudSpec.edgeFade.toPx() }
+    val under = with(LocalDensity.current) { (below + if (below > 0.dp) CloudSpec.gap else 0.dp).toPx() }
+    LaunchedEffect(focused, ime) {
+        if (!focused || !ime) return@LaunchedEffect
+        delay(IME_SETTLE)
+        requester.bringIntoView(Rect(0f, -margin, 1f, height + under + margin))
+    }
+    return bringIntoViewRequester(requester).onSizeChanged { height = it.height }.onFocusChanged { focused = it.hasFocus }
+}
+
+/** About how long the keyboard takes to come up. */
+private const val IME_SETTLE = 350L
+
+/** One of a screen's actions: the primary at the bottom, or the quiet one under it. */
+internal class CloudAction(val title: String, val onClick: () -> Unit, val enabled: Boolean = true, val loading: Boolean = false, val tag: String? = null)
+
+@Composable
+internal fun Spinner() {
+    val dark = HappyTheme.colors.dark
+    CircularProgressIndicator(color = if (dark) StartSpec.darkText else StartSpec.lightText, strokeWidth = 2.5.dp, modifier = Modifier.size(CloudSpec.spinner))
+}
+
+/** Where joining one of the account's servers from its list stands: on its row's button. */
+enum class CloudJoin { Joining, Joined }
+
+/**
+ * Happy Cloud introducing itself on the first screen's toggle: desktop's
+ * CLOUD_SLIDES (CloudConnectScreen.tsx), its art and its words.
+ */
+val CloudSlides = listOf(
+    StartSlide(StartSlide.Art.Cloud, R.string.cloud_title, R.string.cloud_slide_cloud_body),
+    StartSlide(StartSlide.Art.Scene(R.raw.state_robot), R.string.cloud_slide_scale_title, R.string.cloud_slide_scale_body),
+    StartSlide(StartSlide.Art.Scene(R.raw.state_closed_lock), R.string.cloud_slide_permissions_title, R.string.cloud_slide_permissions_body),
+    StartSlide(StartSlide.Art.Scene(R.raw.state_sparkles), R.string.cloud_slide_yours_title, R.string.cloud_slide_yours_body),
+    StartSlide(StartSlide.Art.Scene(R.raw.state_open_hands), R.string.cloud_slide_source_title, R.string.cloud_slide_source_body),
+)
+
+/**
+ * The sign-in's one slide, held: the liquid metal cloud over Sign in to
+ * Happy Cloud. What Happy Cloud offers was the first screen's, where the
+ * toggle chose it.
+ */
+val CloudWelcomeSlides = listOf(
+    StartSlide(StartSlide.Art.Cloud, R.string.start_cloud_action, R.string.cloud_welcome_body),
+)
+
+/**
+ * Happy Cloud, desktop's steps (CloudConnectScreen.tsx). Signed out, or
+ * signing in: the welcome, with Sign in with GitHub in it ([CloudWelcome]),
+ * and the last sign-in's label ([remembered]) on it.
+ *
+ * Signed in: Your servers, as iOS's: who is signed in ([email]) with Use
+ * another account under it; the servers already in this app, each with
+ * Open (a new sign-in to it as this account, never one kept from before);
+ * then those the account can join, each with Join. One joined moves up to
+ * the app's, with Open. Create your own opens Create your server
+ * ([onCreate]). Scan or paste an invite, over it, offers the
+ * scanner ([onScanInvite]) or a field for the invite's link
+ * ([onPasteInvite]); the invite opens over this list. An account with no
+ * server stays here and says to. Back, and Use another account, sign the
+ * account out ([onSignOut]); not while a join runs.
+ */
+@Composable
+fun CloudScreen(
+    state: CloudAccountState,
+    servers: List<CloudServer>?,
+    failure: CloudException.Reason?,
+    /** Servers on the phone already, by origin: Joined. */
+    here: Set<String>,
+    /** Servers joined from this list, or being joined, by id. */
+    joins: Map<String, CloudJoin>,
+    /** A server picture's bytes, fetched with the account token. */
+    image: suspend (String) -> ByteArray?,
+    /** Sign in with Apple or GitHub, in the app. */
+    onOpenBrowser: (CloudProvider) -> Unit,
+    /** Continue with Google: Google's own sheet, on the phone. */
+    onSignInWithGoogle: () -> Unit,
+    /** Continue with email: its address, then the code mailed to it ([CloudEmailScreen]). */
+    onEmail: () -> Unit,
+    /** A test account's sign-in, for the welcome's hidden form. */
+    signInWithPassword: suspend (login: String, password: String) -> PasswordSignIn,
+    onReload: () -> Unit,
+    onJoinServer: (CloudServer) -> Unit,
+    onSignOut: () -> Unit,
+    /** Create your own: Create your server over the list. */
+    onCreate: () -> Unit,
+    onBack: () -> Unit,
+    /** The signed-in account's email (`GET /v1/me`); null until read, or where it has none. */
+    email: String? = null,
+    /** Open: a server already in this app, signed in to again as this account. */
+    onOpenServer: (CloudServer) -> Unit = {},
+    /** The last sign-in's label on this phone, for the welcome ([com.slopus.happy.connection.CloudLastSignIn]). */
+    remembered: CloudLastSignIn.Label? = null,
+    onForget: () -> Unit = {},
+    /** Scan or paste an invite's two ways: the scanner, and a field for its link. */
+    onScanInvite: () -> Unit = {},
+    onPasteInvite: () -> Unit = {},
+) {
+    when (state) {
+        // Signed out, waiting for the Auth Tab, finishing, or why it failed: all the welcome, the one pressed spinning while it's out.
+        is CloudAccountState.SignedOut, CloudAccountState.InBrowser, CloudAccountState.Finishing, is CloudAccountState.Failed ->
+            CloudWelcome(state, onOpenBrowser, onSignInWithGoogle, onEmail, signInWithPassword, onBack, remembered, onForget)
+        CloudAccountState.SignedIn -> {
+            val joining = CloudJoin.Joining in joins.values
+            // In the app, joined here or before: Open.
+            val inApp = servers.orEmpty().filter { it.origin in here || joins[it.id] == CloudJoin.Joined }
+            val joinable = servers.orEmpty().filter { it !in inApp }
+            val colors = HappyTheme.colors
+            val ink = if (colors.dark) StartSpec.darkText else StartSpec.lightText
+            CloudFrame(
+                title = stringResource(R.string.cloud_servers_title),
+                art = R.raw.state_cloud_variation,
+                body = when {
+                    failure != null -> stringResource(cloudFailureText(failure))
+                    servers?.isEmpty() == true -> stringResource(R.string.cloud_servers_empty)
+                    else -> stringResource(R.string.cloud_servers_detail)
+                },
+                primary = failure?.let { CloudAction(stringResource(R.string.team_server_try_again), onReload) },
+                menu = listOf(CloudAction(stringResource(R.string.cloud_sign_out), onSignOut)),
+                // Back leaves the account, as desktop's does: the welcome can then use another.
+                onBack = { if (!joining) onSignOut() },
+                pinActions = true,
+                scrollsOnlyContent = true,
+            ) {
+                Text(
+                    email?.let { stringResource(R.string.cloud_signed_in_as, it) } ?: stringResource(R.string.cloud_signed_in),
+                    style = happyTextStyle(fontSize = 15, lineHeight = 20),
+                    color = ink.copy(alpha = StartSpec.SECONDARY_ALPHA),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                    modifier = Modifier.fillMaxWidth().testTag(CloudTags.ACCOUNT),
+                )
+                CloudLink(CloudAction(stringResource(R.string.cloud_use_another_account), onSignOut, enabled = !joining), CloudTags.ANOTHER_ACCOUNT)
+                when {
+                    failure != null -> Unit
+                    servers == null -> Spinner()
+                    else -> Column(verticalArrangement = Arrangement.spacedBy(CloudSpec.rowGap), modifier = Modifier.fillMaxWidth()) {
+                        if (inApp.isNotEmpty()) ServersHeader(stringResource(R.string.cloud_servers_in_app), ink, CloudTags.IN_APP)
+                        inApp.forEach { server ->
+                            ServerCard(
+                                server,
+                                join = joins[server.id],
+                                enabled = !joining,
+                                image = image,
+                                onJoin = { onOpenServer(server) },
+                                opens = true,
+                            )
+                        }
+                        if (joinable.isNotEmpty()) ServersHeader(stringResource(R.string.cloud_servers_can_join), ink, CloudTags.JOINABLE)
+                        joinable.forEach { server ->
+                            ServerCard(
+                                server,
+                                join = joins[server.id],
+                                // One sign-in at a time on the phone: the others wait for it.
+                                enabled = !joining,
+                                image = image,
+                                onJoin = { onJoinServer(server) },
+                            )
+                        }
+                    }
+                }
+                if (failure == null && servers != null) {
+                    InviteLink(enabled = !joining, onScan = onScanInvite, onPaste = onPasteInvite)
+                    CloudLink(CloudAction(stringResource(R.string.cloud_create_own), onCreate, enabled = !joining), CloudTags.CREATE)
+                }
+            }
+        }
+    }
+}
+
+/** Scan or paste an invite: a pill like Create your own's, whose two ways drop down from it. */
+@Composable
+private fun InviteLink(enabled: Boolean, onScan: () -> Unit, onPaste: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        CloudLink(CloudAction(stringResource(R.string.cloud_invite_scan_or_paste), { open = true }, enabled = enabled), CloudTags.INVITE)
+        HappyDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            HappyMenuItem(
+                label = stringResource(R.string.onboarding_scan_button),
+                leading = { Icon(Ionicon.QrCodeOutline, StartSpec.menuIcon, LocalContentColor.current) },
+                onClick = { open = false; onScan() },
+                modifier = Modifier.testTag(CloudTags.INVITE_SCAN),
+            )
+            HappyMenuItem(
+                label = stringResource(R.string.cloud_invite_paste),
+                leading = { Icon(Ionicon.LinkOutline, StartSpec.menuIcon, LocalContentColor.current) },
+                onClick = { open = false; onPaste() },
+                modifier = Modifier.testTag(CloudTags.INVITE_PASTE),
+            )
+        }
+    }
+}
+
+/** A group's name over its servers: In this app, You can join. */
+@Composable
+private fun ServersHeader(text: String, ink: Color, tag: String) {
+    Text(
+        text,
+        style = happyTextStyle(fontSize = 15, lineHeight = 20, weight = FontWeight.SemiBold),
+        color = ink.copy(alpha = StartSpec.SECONDARY_ALPHA),
+        maxLines = 1,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, start = 4.dp).semantics { heading() }.testTag(tag),
+    )
+}
+
+/**
+ * Signed out: the welcome, with the sign-in in it (Steve): one held slide,
+ * Sign in to Happy Cloud ([CloudWelcomeSlides]; the first screen's toggle
+ * showed [CloudSlides]), as the first screen's [StartGallery] on its
+ * gradient, and at the bottom the accounts service's sign-in page's four buttons, the same
+ * pill each ([CloudProviderButtons]), Google first on Android: Continue
+ * with Google, Sign in with Apple, Sign in with GitHub, Continue with
+ * email. Apple and GitHub open that provider's sign-in in the app (Apple
+ * has no native sign-in on Android); Google's is its own sheet on the
+ * phone; email signs in with a code mailed to the person and no browser
+ * ([CloudEmailScreen]). Over them, a note: the session ended, or why the
+ * last sign-in failed.
+ *
+ * From the press until the attempt ends, the one pressed spins in its
+ * mark's place and none of the four can be pressed: through the browser
+ * ([CloudAccountState.InBrowser]), Google's sheet and the code's exchange
+ * ([CloudAccountState.Finishing]). Cancelled or failed, the account is
+ * signed out or failed again, and all four are back.
+ *
+ * The slides' art pressed [UNLOCK_TAPS] times within [UNLOCK_MILLIS]
+ * reveals a test account's sign-in, login and password, for people and
+ * agents testing without GitHub. Until then nothing of it is composed, so
+ * nothing hints at it. The password lives only in this composition: not
+ * saved with the screen, and gone once it leaves.
+ */
+@Composable
+private fun CloudWelcome(
+    state: CloudAccountState,
+    onSignIn: (CloudProvider) -> Unit,
+    onSignInWithGoogle: () -> Unit,
+    onEmail: () -> Unit,
+    signInWithPassword: suspend (login: String, password: String) -> PasswordSignIn,
+    onBack: () -> Unit,
+    remembered: CloudLastSignIn.Label? = null,
+    onForget: () -> Unit = {},
+) {
+    var unlocked by remember { mutableStateOf(false) }
+    val presses = remember { ArrayDeque<Long>() }
+    // Which one was pressed, so the spinner is on it; kept while the browser is up, through a fold or unfold.
+    var pressed by rememberSaveable { mutableStateOf<CloudProvider?>(null) }
+    // An attempt is out, from the press (the browser opening, Google's sheet) until it lands or ends.
+    val out = state == CloudAccountState.InBrowser || state == CloudAccountState.Finishing
+    fun action(provider: CloudProvider, title: String, onPress: () -> Unit) = CloudAction(
+        title,
+        { pressed = provider; onPress() },
+        enabled = !out,
+        loading = out && pressed == provider,
+    )
+    val apple = action(CloudProvider.Apple, stringResource(R.string.cloud_sign_in_apple)) { onSignIn(CloudProvider.Apple) }
+    val github = action(CloudProvider.GitHub, stringResource(R.string.cloud_sign_in_github)) { onSignIn(CloudProvider.GitHub) }
+    val google = action(CloudProvider.Google, stringResource(R.string.cloud_sign_in_google), onSignInWithGoogle)
+    // Its own screens, straight away: no spinner, but not while another attempt is out.
+    val email = CloudAction(stringResource(R.string.cloud_sign_in_email), onEmail, enabled = !out)
+    if (!unlocked) {
+        val colors = HappyTheme.colors
+        val note = when (state) {
+            is CloudAccountState.SignedOut -> if (state.expired) stringResource(R.string.cloud_session_expired) to null else null
+            // Out of reach is Happy Cloud's, not a server address's.
+            is CloudAccountState.Failed -> stringResource(if (state.reason == ServerAuthException.Reason.Unreachable) R.string.cloud_unreachable else failureText(state.reason)) to colors.textDestructive
+            else -> null
+        }
+        CloudDeck(
+            note = note,
+            buttons = listOf(
+                CloudProviderButton(CloudMark.Google, google, CloudTags.GOOGLE, remembered?.method == CloudLastSignIn.Method.Google),
+                CloudProviderButton(CloudMark.Apple, apple, CloudTags.PRIMARY, remembered?.method == CloudLastSignIn.Method.Apple),
+                CloudProviderButton(CloudMark.GitHub, github, CloudTags.SECONDARY, remembered?.method == CloudLastSignIn.Method.GitHub),
+                CloudProviderButton(CloudMark.Email, email, CloudTags.EMAIL_SIGN_IN, remembered?.method == CloudLastSignIn.Method.Email),
+            ),
+            remembered = remembered?.let { { RememberedRow(it.email, onForget) } },
+            onArtPress = remember {
+                { at: Long ->
+                    presses.addLast(at)
+                    if (presses.size > UNLOCK_TAPS) presses.removeFirst()
+                    if (presses.size == UNLOCK_TAPS && at - presses.first() <= UNLOCK_MILLIS) unlocked = true
+                }
+            },
+            onBack = onBack,
+        )
+        return
+    }
+    var login by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var outcome by remember { mutableStateOf<PasswordSignIn?>(null) }
+    val scope = rememberCoroutineScope()
+    CloudFrame(
+        title = stringResource(R.string.cloud_title),
+        body = stringResource(R.string.cloud_test_title),
+        art = R.raw.state_closed_lock,
+        primary = CloudAction(
+            stringResource(R.string.cloud_test_sign_in),
+            {
+                busy = true
+                outcome = null
+                scope.launch {
+                    try {
+                        outcome = signInWithPassword(login.trim(), password)
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            enabled = login.isNotBlank() && password.isNotEmpty() && !busy,
+            loading = busy,
+        ),
+        secondary = github,
+        onBack = onBack,
+    ) {
+        CloudField(login, { login = it; outcome = null }, stringResource(R.string.cloud_test_login), CloudTags.LOGIN, !busy, KeyboardType.Ascii, ImeAction.Next)
+        CloudField(password, { password = it; outcome = null }, stringResource(R.string.cloud_test_password), CloudTags.PASSWORD, !busy, KeyboardType.Password, ImeAction.Done, PasswordVisualTransformation())
+        // Its room is kept, so a wrong password moves nothing.
+        Box(Modifier.fillMaxWidth().heightIn(min = CloudSpec.statusRoom), contentAlignment = Alignment.TopCenter) {
+            when (val failed = outcome) {
+                PasswordSignIn.Wrong -> NotePill(stringResource(R.string.cloud_test_wrong), HappyTheme.colors.textDestructive)
+                is PasswordSignIn.Locked -> NotePill(stringResource(R.string.cloud_test_locked, failed.minutes), HappyTheme.colors.textDestructive)
+                is PasswordSignIn.Failed -> NotePill(stringResource(cloudFailureText(failed.reason)), HappyTheme.colors.textDestructive)
+                PasswordSignIn.SignedIn, null -> Unit
+            }
+        }
+    }
+}
+
+/** The last sign-in's email, cut in its middle where long, and Forget, which drops the label. */
+@Composable
+private fun RememberedRow(email: String?, onForget: () -> Unit) {
+    val ink = if (HappyTheme.colors.dark) StartSpec.darkText else StartSpec.lightText
+    Row(
+        Modifier.widthIn(max = CloudProviderSpec.maxWidth).testTag(CloudTags.REMEMBERED),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (email != null) {
+            Text(email, style = happyTextStyle(fontSize = 15, lineHeight = 20), color = ink.copy(alpha = StartSpec.SECONDARY_ALPHA), maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false))
+        }
+        val label = email?.let { stringResource(R.string.cloud_forget_label, it) } ?: stringResource(R.string.cloud_forget)
+        RoundButton(
+            title = stringResource(R.string.cloud_forget),
+            onClick = onForget,
+            size = RoundButtonSize.Normal,
+            display = RoundButtonDisplay.Inverted,
+            contentColor = ink,
+            modifier = Modifier.width(IntrinsicSize.Max).semantics { contentDescription = label }.testTag(CloudTags.FORGET),
+        )
+    }
+}
+
+private const val UNLOCK_TAPS = 10
+private const val UNLOCK_MILLIS = 4_000L
+
+/**
+ * The welcome's frame, the first screen's with back: the gradient, the
+ * clear bar, [CloudWelcomeSlides] centred between the bar's row and the
+ * buttons (16 kept above and below), then [note] if any, 12
+ * over [buttons] ([CloudProviderButtons]), then the last sign-in's row in
+ * room kept whether or not there is one, so Forget moves nothing, 24 above
+ * the bottom inset. It scrolls when it outgrows the window.
+ */
+@Composable
+private fun CloudDeck(
+    note: Pair<String, Color?>?,
+    buttons: List<CloudProviderButton>,
+    onArtPress: (Long) -> Unit,
+    onBack: () -> Unit,
+    /** The last sign-in's email and Forget, 8 under the buttons. */
+    remembered: (@Composable () -> Unit)? = null,
+) {
+    val dark = HappyTheme.colors.dark
+    val text = if (dark) StartSpec.darkText else StartSpec.lightText
+    Box(Modifier.fillMaxSize()) {
+        GrainGradient(palette = if (dark) StartSpec.darkPalette else StartSpec.lightPalette, modifier = Modifier.fillMaxSize())
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
+            val viewport = maxHeight
+            val art = StartGallerySpec.artFor(maxWidth, maxHeight)
+            val compact = maxHeight < StartGallerySpec.compactHeight
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = viewport),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(StartSpec.controlsPadding + StartSpec.control + StartGallerySpec.margin))
+                Spacer(Modifier.weight(1f))
+                StartGallery(
+                    textColor = text,
+                    secondaryColor = text.copy(alpha = StartSpec.SECONDARY_ALPHA),
+                    dotColor = if (dark) StartSpec.darkDot else StartSpec.lightDot,
+                    art = art,
+                    compact = compact,
+                    slides = CloudWelcomeSlides,
+                    onArtPress = onArtPress,
+                    modifier = Modifier.testTag(CloudTags.SLIDES),
+                )
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(StartGallerySpec.margin))
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (note != null) {
+                        Box(Modifier.padding(horizontal = CloudSpec.sidePadding).widthIn(max = CloudSpec.columnMaxWidth)) { NotePill(note.first, note.second) }
+                        Spacer(Modifier.height(CloudSpec.noteGap))
+                    }
+                    CloudProviderButtons(buttons, Modifier.padding(horizontal = CloudSpec.sidePadding))
+                    Box(
+                        Modifier.padding(start = CloudSpec.sidePadding, end = CloudSpec.sidePadding, top = 8.dp, bottom = StartSpec.cloudBottomPadding)
+                            .heightIn(min = CloudSpec.rememberedRow),
+                        contentAlignment = Alignment.Center,
+                    ) { remembered?.invoke() }
+                }
+            }
+        }
+        Box(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+            CompositionLocalProvider(LocalBarOnGlass provides true) {
+                StackHeader(title = "", onBack = onBack, fullWidth = true)
+            }
+        }
+    }
+}
+/** One of the welcome's ways to sign in: its [mark], its press, its test tag, and whether the last sign-in here was made with it. */
+private class CloudProviderButton(val mark: CloudMark, val action: CloudAction, val tag: String, val lastUsed: Boolean = false)
+
+/**
+ * The welcome's marks, the accounts service's sign-in page's (happy-accounts
+ * src/pages.rs): 20 square, in the button's ink, GitHub's 0.96 times as
+ * large so the marks read as one size. Google's G keeps its four colours,
+ * unaltered, as Google's branding guidelines require. Apple's is Apple's
+ * own file, drawn [file] large ([CloudProviderSpec.appleLogo]: as tall as
+ * the button, uncropped, its padding Apple's) and centred on the 20, as
+ * Apple's guidelines for Sign in with Apple ask.
+ */
+private enum class CloudMark(@DrawableRes val drawable: Int, val inked: Boolean, val scale: Float = 1f, val file: DpSize? = null) {
+    Apple(R.drawable.cloud_mark_apple, inked = true, file = CloudProviderSpec.appleLogo),
+    Google(R.drawable.google_g, inked = false),
+    GitHub(R.drawable.cloud_mark_github, inked = true, scale = 0.96f),
+    Email(R.drawable.cloud_mark_email, inked = true),
+}
+
+/** The welcome's provider buttons, the accounts service's sign-in page's (happy-accounts src/pages.rs, `choose`). */
+object CloudProviderSpec {
+    val height = 50.dp
+    val gap = 12.dp
+    /** The page's form. */
+    val maxWidth = 320.dp
+    val mark = 20.dp
+    val markGap = 12.dp
+    /** The least room before the marks, and after the words. */
+    val minInset = 16.dp
+    /** Over and under one line of words, in [height]. */
+    val inset = 14.dp
+    val line = 1.dp
+    val lightFill = Color.White.copy(alpha = 0.8f)
+    val lightFillPressed = Color.White
+    val lightLine = StartSpec.lightText.copy(alpha = 0.18f)
+    val lightLinePressed = StartSpec.lightText.copy(alpha = 0.4f)
+    val darkFill = Color(24, 21, 44).copy(alpha = 0.82f)
+    val darkFillPressed = Color(44, 40, 74).copy(alpha = 0.92f)
+    val darkLine = Color.White.copy(alpha = 0.2f)
+    val darkLinePressed = Color.White.copy(alpha = 0.44f)
+
+    /**
+     * Sign in with Apple, by Apple's rules for a custom button (HIG, Sign in
+     * with Apple): its fill white and its logo and title black, in the
+     * light and the dark alike (white is the style for dark backgrounds,
+     * with an outline for light ones), the others' hairline its outline, and
+     * the others' title, which Apple leaves to the app. Apple's logo file is
+     * as tall as the button: its 24 by 44 for a 44 tall one, here 50.
+     */
+    val appleLogo = DpSize(24.dp * 50 / 44, 50.dp)
+    val applePressed = Color(0xFFF2F2F2)
+    /** Last used's capsule, in from the pill's end. */
+    val badgeInset = 20.dp
+}
+
+/**
+ * The welcome's ways to sign in, as the accounts service's sign-in page
+ * draws them: the same pill each, 50 tall and fully round, 12 apart, as
+ * wide as the column up to 320; the theme's see-through surface under a
+ * hairline, the words 17/22 semibold in the gradient's ink. In each, a 20
+ * mark, then 12, then the words, laid from the start: every mark in one
+ * column and every label starting at one x, the lot centred. The page
+ * starts them at max(16, 50% − 102), its English words' width; here it is
+ * the widest label as measured, so a longer language's, or larger text,
+ * stays whole and still lines up. Words that can't fit wrap and the pill
+ * grows. Disabled is 50%; while one's attempt is out a spinner takes its
+ * mark's place, in its ink, and the words stay where they are.
+ *
+ * Sign in with Apple keeps the layout but follows Apple's rules for its
+ * button ([CloudProviderSpec.appleLogo]): white, black words, Apple's
+ * logo file.
+ */
+@Composable
+private fun CloudProviderButtons(buttons: List<CloudProviderButton>, modifier: Modifier = Modifier) {
+    val style = happyTextStyle(fontSize = 17, lineHeight = 22, weight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.widthIn(max = CloudProviderSpec.maxWidth).fillMaxWidth()) {
+        val widest = buttons.maxOf { with(density) { measurer.measure(it.action.title, style, maxLines = 1).size.width.toDp() } }
+        val start = maxOf(CloudProviderSpec.minInset, (maxWidth - widest - CloudProviderSpec.mark - CloudProviderSpec.markGap) / 2)
+        Column(verticalArrangement = Arrangement.spacedBy(CloudProviderSpec.gap)) {
+            buttons.forEach { CloudProviderPill(it, start, style) }
+        }
+    }
+}
+
+@Composable
+private fun CloudProviderPill(button: CloudProviderButton, start: Dp, style: TextStyle, said: String? = null) {
+    val dark = HappyTheme.colors.dark
+    val action = button.action
+    val apple = button.mark == CloudMark.Apple
+    val ink = when {
+        apple -> Color.Black
+        dark -> StartSpec.darkText
+        else -> StartSpec.lightText
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val fill = when {
+        apple -> if (pressed) CloudProviderSpec.applePressed else Color.White
+        dark && pressed -> CloudProviderSpec.darkFillPressed
+        dark -> CloudProviderSpec.darkFill
+        pressed -> CloudProviderSpec.lightFillPressed
+        else -> CloudProviderSpec.lightFill
+    }
+    val line = when {
+        dark && pressed -> CloudProviderSpec.darkLinePressed
+        dark -> CloudProviderSpec.darkLine
+        pressed -> CloudProviderSpec.lightLinePressed
+        else -> CloudProviderSpec.lightLine
+    }
+    val shape = RoundedCornerShape(percent = 50)
+    val lastUsed = stringResource(R.string.cloud_last_used)
+    // Last used: a small capsule on the pill's top edge, toward its end, as iOS's.
+    if (button.lastUsed) Box(Modifier.fillMaxWidth()) {
+        CloudProviderPill(CloudProviderButton(button.mark, button.action, button.tag), start, style, said = lastUsed)
+        Text(
+            lastUsed,
+            style = happyTextStyle(fontSize = 12, lineHeight = 16, weight = FontWeight.SemiBold),
+            color = if (dark) StartSpec.lightText else Color.White,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = -CloudProviderSpec.badgeInset, y = -8.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(if (dark) Color.White else StartSpec.lightText)
+                .padding(horizontal = 8.dp, vertical = 0.dp)
+                .testTag(CloudTags.LAST_USED)
+                .clearAndSetSemantics {},
+        )
+        return
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = CloudProviderSpec.height)
+            .then(if (said != null) Modifier.semantics { stateDescription = said } else Modifier)
+            // The one pressed stays whole while its attempt is out; the others wait at half.
+            .alpha(if (action.enabled || action.loading) 1f else 0.5f)
+            .clip(shape)
+            .background(fill)
+            .border(CloudProviderSpec.line, line, shape)
+            .clickable(interaction, indication = null, enabled = action.enabled && !action.loading, role = Role.Button, onClick = action.onClick)
+            .testTag(button.tag),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(CloudProviderSpec.markGap),
+            modifier = Modifier
+                .padding(start = start, end = CloudProviderSpec.minInset, top = CloudProviderSpec.inset, bottom = CloudProviderSpec.inset),
+        ) {
+            val mark = button.mark
+            // The mark's place is 20 whatever it is drawn at; Apple's file, larger, is centred on it, its own padding around its logo.
+            Box(Modifier.size(CloudProviderSpec.mark).testTag(CloudTags.MARK), contentAlignment = Alignment.Center) {
+                if (action.loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(CloudProviderSpec.mark).testTag(CloudTags.BUSY), color = ink, strokeWidth = 2.dp)
+                    return@Box
+                }
+                Image(
+                    painterResource(mark.drawable),
+                    contentDescription = null,
+                    colorFilter = if (mark.inked) ColorFilter.tint(ink) else null,
+                    modifier = (mark.file?.let { Modifier.requiredSize(it) } ?: Modifier.matchParentSize()).graphicsLayer {
+                        scaleX = mark.scale
+                        scaleY = mark.scale
+                    },
+                )
+            }
+            Text(action.title, style = style, color = ink)
+        }
+    }
+}
+
+/** A quiet action in a screen's column: a surface pill, as the cards and the secondary buttons are, never bare text. */
+@Composable
+private fun CloudLink(action: CloudAction, tag: String) {
+    val dark = HappyTheme.colors.dark
+    RoundButton(
+        title = action.title,
+        onClick = action.onClick,
+        enabled = action.enabled,
+        display = RoundButtonDisplay.Inverted,
+        contentColor = if (dark) StartSpec.darkText else StartSpec.lightText,
+        modifier = Modifier
+            .widthIn(min = StartSpec.connectMinWidth)
+            .width(IntrinsicSize.Max)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(HappyTheme.colors.surface.copy(alpha = CloudSpec.SURFACE_ALPHA))
+            .testTag(tag),
+    )
+}
+
+/**
+ * A server on the gradient, desktop's row: its picture, display name and
+ * `@name`, the person's role where the accounts service still lists one,
+ * then Join, or Open once it is on the phone: a spinner while either runs.
+ */
+@Composable
+private fun ServerCard(
+    server: CloudServer,
+    join: CloudJoin?,
+    enabled: Boolean,
+    image: suspend (String) -> ByteArray?,
+    onJoin: () -> Unit,
+    roleName: String? = null,
+    /** Already in the app: Open. */
+    opens: Boolean = false,
+) {
+    val colors = HappyTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(CloudTags.server(server.name))
+            .clip(RoundedCornerShape(CloudSpec.rowRadius))
+            .background(colors.surface.copy(alpha = CloudSpec.SURFACE_ALPHA))
+            .padding(CloudSpec.rowPadding),
+    ) {
+        ServerAvatar(server, image, CloudSpec.rowAvatar)
+        Column(Modifier.weight(1f)) {
+            Text(server.title, style = happyTextStyle(fontSize = 18, lineHeight = 24, weight = FontWeight.SemiBold), color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("@${server.name}", style = happyTextStyle(fontSize = 15, lineHeight = 20), color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        // Roles are the server's since the roles cutover: an accounts service that still lists one shows it.
+        val role = when (server.role) {
+            null -> null
+            "owner" -> R.string.cloud_role_owner
+            "admin" -> R.string.cloud_role_admin
+            "viewer" -> R.string.cloud_role_viewer
+            else -> R.string.cloud_role_member
+        }
+        val roleText = roleName ?: role?.let { stringResource(it) }
+        if (roleText != null) Text(roleText, style = happyTextStyle(fontSize = 14, lineHeight = 18), color = colors.textSecondary)
+        val label = stringResource(if (opens) R.string.cloud_server_open_label else R.string.cloud_server_join_label, server.title)
+        RoundButton(
+            title = stringResource(if (opens) R.string.cloud_open_button else R.string.cloud_join_button),
+            onClick = onJoin,
+            size = RoundButtonSize.Normal,
+            enabled = enabled || join == CloudJoin.Joining,
+            loading = join == CloudJoin.Joining,
+            modifier = Modifier.width(CloudSpec.joinWidth).semantics { contentDescription = label }.testTag(CloudTags.join(server.name)),
+        )
+    }
+}
+
+/**
+ * A server's picture: its ThumbHash at once, the bytes dissolving in over it
+ * once fetched. Without a picture, the placeholder its bare name picks, as
+ * desktop's rail and iOS's list pick it, and as its connection will wear
+ * ([com.slopus.happy.connection.AgentConnections.placeholderSeed]).
+ */
+@Composable
+private fun ServerAvatar(server: CloudServer, image: suspend (String) -> ByteArray?, size: Dp) {
+    val picture = server.image
+    if (picture == null) {
+        PlaceholderAvatar(server.name, size, animated = false)
+        return
+    }
+    val bytes by produceState<ByteArray?>(null, picture.url) { value = image(picture.url) }
+    val placeholder = rememberThumbHash(picture.thumbhash)
+    Box(Modifier.size(size).clip(CircleShape).background(HappyTheme.colors.surfaceHigh)) {
+        when {
+            bytes != null -> RemoteImage(bytes, null, Modifier.matchParentSize(), cacheKey = picture.url, placeholder = placeholder)
+            placeholder != null -> Image(placeholder, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+/**
+ * Create your server, desktop's step 0 (CloudConnectScreen.tsx): the
+ * server's picture over the title, a rounded square, the placeholder
+ * [seed] picks until one is set ("Set server avatar"); its name, typed as
+ * `@name` like a username, said to be free or not as the person pauses, in
+ * a line whose room is always kept, so nothing moves as it changes; then
+ * Create. The account's [first] server says so.
+ */
+@Composable
+fun CloudCreateScreen(
+    name: String,
+    availability: CloudName?,
+    busy: Boolean,
+    failure: CloudException.Reason?,
+    onName: (String) -> Unit,
+    onCreate: () -> Unit,
+    onBack: () -> Unit,
+    first: Boolean = false,
+    seed: String = "",
+    picture: ImageBitmap? = null,
+    onChoosePicture: () -> Unit = {},
+) {
+    val colors = HappyTheme.colors
+    CloudFrame(
+        title = stringResource(R.string.cloud_create),
+        body = stringResource(if (first) R.string.cloud_create_first_detail else R.string.cloud_create_detail),
+        primary = CloudAction(stringResource(R.string.cloud_create_button), onCreate, enabled = availability == CloudName.Available && !busy, loading = busy),
+        onBack = onBack,
+        columnMaxWidth = CloudProfileSpec.columnMaxWidth,
+        // Create held above the keyboard, as Create your profile's Continue.
+        pinActions = true,
+        top = {
+            ProfilePicturePicker(
+                picture, seed, enabled = !busy, onChoosePicture,
+                shape = RoundedCornerShape(percent = 25),
+                labels = R.string.cloud_create_set_picture to R.string.cloud_create_change_picture,
+            )
+        },
+    ) {
+        CloudField(name, onName, "@" + stringResource(R.string.cloud_name_placeholder), CloudTags.NAME, !busy, KeyboardType.Uri, ImeAction.Done, AtPrefix, statusBelow = CloudSpec.statusRoom)
+        val handle = "@$name"
+        val (note, color) = when {
+            failure != null && failure != CloudException.Reason.Taken -> stringResource(cloudFailureText(failure)) to colors.textDestructive
+            name.isEmpty() -> null to null
+            !CloudNames.valid(name) -> stringResource(R.string.cloud_name_rules) to colors.textDestructive
+            availability == null -> stringResource(R.string.cloud_name_checking) to null
+            availability == CloudName.Available -> stringResource(R.string.cloud_name_available, handle) to colors.success
+            availability == CloudName.Taken -> stringResource(R.string.cloud_name_taken, handle) to colors.textDestructive
+            availability == CloudName.Reserved -> stringResource(R.string.cloud_name_reserved, handle) to colors.textDestructive
+            else -> stringResource(R.string.cloud_name_rules) to colors.textDestructive
+        }
+        // Its room is kept whatever it says, nothing included.
+        Box(Modifier.fillMaxWidth().heightIn(min = CloudSpec.statusRoom), contentAlignment = Alignment.TopCenter) {
+            if (note != null) NotePill(note, color)
+        }
+    }
+}
+
+/**
+ * An invite link's screen, in desktop's words (CloudInviteScreen.tsx): the
+ * server's picture in the scene's place, "Join <server>", its `@name` and
+ * the role it gives, who invited the person and when the invite runs out
+ * ("Expires …"), all before any sign-in, then Join, or "Sign in to join"
+ * when [signedIn] isn't, which signs in to Happy Cloud first, and Not now.
+ * While it is asked for: "Opening your invitation". An invite that can't be used is titled by why
+ * (invalid, expired, revoked, used up, already accepted), with the
+ * service's own sentence for it under the details (the app's own where it
+ * sent none, or nothing was asked) and OK as its one way out; another
+ * address's offers signing in with another email. That sentence is where
+ * the invite ended, the screen's own words: in the text's colour, in its
+ * place under the details, no warning.
+ *
+ * What only didn't work this time (Happy Cloud out of reach for the
+ * preview or the accept, the sign-in over) is a toast over the top of the
+ * screen instead ([Toast]), until it is closed ([onCloseFailure], after
+ * which [failureClosed]) or the person presses again; an accept that
+ * couldn't be asked reads Try again on the same button meanwhile. Every
+ * step keeps one layout, so nothing jumps as it loads, joins or fails:
+ * room for the picture, a title, a two-line body, a line for the inviter,
+ * a note's room for the expiry or for why the invite is over, and two
+ * buttons as wide as the column.
+ */
+@Composable
+fun CloudInviteScreen(
+    step: CloudInviteStep,
+    signedIn: Boolean,
+    image: suspend (String) -> ByteArray?,
+    onJoin: () -> Unit,
+    onRetry: () -> Unit,
+    onOtherAccount: () -> Unit,
+    onBack: () -> Unit,
+    /** The failure's toast was closed: it stays away until something fails anew. */
+    failureClosed: Boolean = false,
+    onCloseFailure: () -> Unit = {},
+) {
+    val colors = HappyTheme.colors
+    val preview = when (step) {
+        is CloudInviteStep.Ready -> step.preview
+        is CloudInviteStep.Refused -> step.preview
+        else -> null
+    }
+    val server = preview?.server ?: (step as? CloudInviteStep.Joined)?.server
+    val refusal = (step as? CloudInviteStep.Refused)?.refusal
+    val failure = (step as? CloudInviteStep.Unloaded)?.reason ?: (step as? CloudInviteStep.Ready)?.failure
+    // Why the invite is over, under the details: the service's own sentence where it answered with one; the app's where nothing was
+    // asked (a link with no usable token) or nothing came. Another address's keeps the app's, which names the address and what to do.
+    val sentence = (step as? CloudInviteStep.Refused)?.sentence
+    val problem = when (refusal) {
+        null -> null
+        CloudInviteRefusal.Expired -> sentence ?: stringResource(R.string.cloud_invite_expired)
+        CloudInviteRefusal.Revoked -> sentence ?: stringResource(R.string.cloud_invite_revoked)
+        CloudInviteRefusal.UsedUp -> sentence ?: stringResource(R.string.cloud_invite_used_up)
+        CloudInviteRefusal.Accepted -> sentence ?: stringResource(R.string.cloud_invite_accepted)
+        CloudInviteRefusal.Unknown -> sentence ?: stringResource(R.string.cloud_invite_unknown)
+        is CloudInviteRefusal.EmailMismatch -> refusal.emailHint?.let { stringResource(R.string.cloud_invite_email_mismatch, CloudEmail.unbroken(it)) }
+            ?: stringResource(R.string.cloud_invite_email_mismatch_unknown)
+    }
+    // The offer says when it runs out, before any sign-in, in the room a problem would take: nothing moves as one comes.
+    val locale = LocalConfiguration.current.locales[0]
+    val expiry = (step as? CloudInviteStep.Ready)?.preview?.expiresAt?.let { stringResource(R.string.cloud_invite_expires, inviteExpiry(it, locale)) }
+    val note = problem?.let { InviteNote(it, problem = true) } ?: expiry?.let { InviteNote(it, problem = false) }
+    val joining = (step as? CloudInviteStep.Ready)?.joining == true || step is CloudInviteStep.Joined
+    val join = stringResource(
+        when {
+            !signedIn -> R.string.cloud_invite_sign_in
+            // The accept couldn't be asked (offline, the service down): the same press asks it again.
+            step is CloudInviteStep.Ready && step.failure != null && step.failure != CloudException.Reason.SignInRequired -> R.string.team_server_try_again
+            else -> R.string.cloud_join_button
+        },
+    )
+    val notNow = CloudAction(stringResource(R.string.cloud_invite_not_now), onBack, enabled = !joining)
+    val (primary, secondary) = when {
+        refusal is CloudInviteRefusal.EmailMismatch -> CloudAction(stringResource(R.string.cloud_invite_other_email), onOtherAccount) to notNow
+        refusal != null -> CloudAction(stringResource(R.string.common_ok), onBack) to null
+        step is CloudInviteStep.Unloaded -> CloudAction(stringResource(R.string.team_server_try_again), onRetry) to notNow
+        else -> CloudAction(join, onJoin, enabled = step is CloudInviteStep.Ready && !joining, loading = joining) to notNow
+    }
+    val line = happyTextStyle(fontSize = 15, lineHeight = 20)
+    CloudFrame(
+        // What didn't work this time, and may the next: over the top, where it moves nothing.
+        notice = failure?.takeIf { !failureClosed }?.let { CloudNotice(stringResource(cloudFailureText(it)), onCloseFailure) },
+        title = when {
+            refusal == null && server != null -> stringResource(R.string.cloud_invite_title, server.title)
+            refusal == null -> stringResource(if (step is CloudInviteStep.Unloaded) R.string.cloud_invite_failed_title else R.string.cloud_invite_loading_title)
+            else -> stringResource(
+                when (refusal) {
+                    // The invite is fine; it's the account that isn't the one invited.
+                    is CloudInviteRefusal.EmailMismatch -> R.string.cloud_invite_wrong_email
+                    CloudInviteRefusal.Unknown -> R.string.cloud_invite_title_invalid
+                    CloudInviteRefusal.Expired -> R.string.cloud_invite_title_expired
+                    CloudInviteRefusal.Revoked -> R.string.cloud_invite_title_revoked
+                    CloudInviteRefusal.UsedUp -> R.string.cloud_invite_title_used_up
+                    CloudInviteRefusal.Accepted -> R.string.cloud_invite_title_accepted
+                },
+            )
+        },
+        // Desktop's line: the server's `@name` and the role it gives.
+        body = when {
+            preview != null -> preview.roleName?.let { stringResource(R.string.cloud_invite_detail, "@${preview.server.name}", it) } ?: "@${preview.server.name}"
+            step is CloudInviteStep.Loading -> stringResource(R.string.cloud_invite_loading)
+            else -> ""
+        },
+        bodyMinLines = 2,
+        top = {
+            Box(Modifier.size(CloudSpec.art), contentAlignment = Alignment.Center) {
+                Crossfade(preview?.server, animationSpec = tween(CloudSpec.SWAP_MILLIS), label = "invite server") { server ->
+                    if (server != null) {
+                        ServerAvatar(server, image, CloudSpec.inviteServerAvatar)
+                    } else {
+                        Box(Modifier.size(CloudSpec.inviteServerAvatar).clip(CircleShape).background(colors.surface.copy(alpha = CloudSpec.SURFACE_ALPHA)), contentAlignment = Alignment.Center) {
+                            if (step is CloudInviteStep.Loading) Spinner() else Icon(Ionicon.LinkOutline, CloudSpec.inviteServerAvatar / 3, colors.textSecondary)
+                        }
+                    }
+                }
+            }
+        },
+        primary = primary,
+        secondary = secondary,
+        steadyButtons = true,
+        onBack = onBack,
+    ) {
+        Crossfade(preview, animationSpec = tween(CloudSpec.SWAP_MILLIS), label = "invite details") { shown ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.height(CloudSpec.inviterAvatar).testTag(CloudTags.INVITER),
+                ) {
+                    val inviter = shown?.inviter
+                    if (inviter != null) {
+                        InviterAvatar(inviter.name, inviter.image, image, CloudSpec.inviterAvatar)
+                        Text(stringResource(R.string.cloud_invite_inviter, inviter.name), style = line, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().heightIn(min = CloudSpec.inviteNote), contentAlignment = Alignment.TopCenter) {
+            Crossfade(note, animationSpec = tween(CloudSpec.SWAP_MILLIS), label = "invite note") { shown ->
+                when {
+                    shown == null -> Unit
+                    // The invite's own end: plain words, the screen's, in the text's colour.
+                    shown.problem -> Text(
+                        shown.text,
+                        // Its lines of a length: no last word alone under the rest.
+                        style = line.copy(lineBreak = LineBreak.Heading),
+                        color = if (colors.dark) StartSpec.darkText else StartSpec.lightText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().testTag(CloudTags.INVITE_PROBLEM),
+                    )
+                    else -> Box(Modifier.testTag(CloudTags.INVITE_EXPIRY)) { NotePill(shown.text, null) }
+                }
+            }
+        }
+    }
+}
+
+/** The line under an invite's details: why the invite is over ([problem]), else when the offer runs out. */
+private data class InviteNote(val text: String, val problem: Boolean)
+
+/** When an invite runs out, as [locale] writes a date and a time, in the phone's time zone ([zone]). */
+internal fun inviteExpiry(at: Long, locale: java.util.Locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
+    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, locale).apply { timeZone = zone }.format(java.util.Date(at))
+
+/** Who sent an invite: their picture, or their initials on the surface without one. */
+@Composable
+private fun InviterAvatar(name: String, picture: String?, image: suspend (String) -> ByteArray?, size: Dp) {
+    val colors = HappyTheme.colors
+    val bytes by produceState<ByteArray?>(null, picture) { value = picture?.let { image(it) } }
+    Box(Modifier.size(size).clip(CircleShape).background(colors.surfaceHigh), contentAlignment = Alignment.Center) {
+        val shown = bytes
+        if (shown != null) {
+            RemoteImage(shown, null, Modifier.matchParentSize(), cacheKey = picture)
+        } else {
+            val initials = remember(name) { name.trim().split(Regex("\\s+")).filter(String::isNotEmpty).take(2).joinToString("") { it.take(1) }.uppercase() }
+            Text(initials, style = happyTextStyle(fontSize = 11, lineHeight = 14, weight = FontWeight.SemiBold), color = colors.textSecondary)
+        }
+    }
+}
+
+/**
+ * Continue with email, its first step: the address, then Send code, which
+ * mails a one-time code to it (`POST /v2/auth/email/start`) and goes on to
+ * [CloudEmailCodeScreen]. Why it was refused is said over the top of the
+ * screen ([emailNotice]), which moves nothing, until it is closed
+ * ([onDismiss]) or the address is typed at again. While the service asks
+ * to wait ([wait], seconds), Send code says how long.
+ */
+@Composable
+fun CloudEmailScreen(
+    email: String,
+    busy: Boolean,
+    outcome: EmailSignIn?,
+    wait: Long,
+    onEmail: (String) -> Unit,
+    onSend: () -> Unit,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit = {},
+) {
+    CloudFrame(
+        title = stringResource(R.string.cloud_email_title),
+        body = stringResource(R.string.cloud_email_detail),
+        art = R.raw.state_closed_lock,
+        primary = CloudAction(
+            if (wait > 0) stringResource(R.string.cloud_email_wait, CloudEmail.countdown(wait)) else stringResource(R.string.cloud_email_send),
+            onSend,
+            enabled = CloudEmail.plausible(email) && wait <= 0 && !busy,
+            loading = busy,
+        ),
+        notice = emailNotice(outcome, onDismiss),
+        onBack = onBack,
+    ) {
+        CloudField(email, onEmail, stringResource(R.string.cloud_email_placeholder), CloudTags.EMAIL, !busy, KeyboardType.Email, ImeAction.Done, autofill = ContentType.EmailAddress)
+    }
+}
+
+/**
+ * Continue with email, its second step: the 6-digit code mailed to [email],
+ * checked as its sixth digit comes, or with Verify (`POST
+ * /v2/auth/email/verify`). The field stays enabled through a check, so the
+ * keyboard stays up for the next try.
+ *
+ * The field is all there is to fill, and the app never reads the clipboard
+ * itself. It carries the one-time-code autofill hint
+ * ([ContentType.SmsOtpCode]), and whatever arrives in it by the system's
+ * own means (the keyboard's clipboard suggestion, a long-press Paste,
+ * autofill) is read for its code ([CloudEmail.entered]): the first run of
+ * exactly six digits in it, so a whole "Your code is 493021" pasted there
+ * is checked as typing it would be.
+ *
+ * At the bottom, Verify, then Resend code, which waits a minute after each
+ * code ([resendWait]), then Change email, which goes back to the address.
+ * While the service asks to wait ([wait]), Verify and Resend both say how
+ * long.
+ *
+ * Nothing said moves anything: why a code was refused, a wait, a failed
+ * resend, and a resend's "We sent you a new code." are a toast over the
+ * top of the screen ([emailNotice]), there until it is closed
+ * ([onDismiss]) or the person types or presses again.
+ */
+@Composable
+fun CloudEmailCodeScreen(
+    email: String,
+    code: String,
+    busy: Boolean,
+    outcome: EmailSignIn?,
+    wait: Long,
+    resendWait: Long,
+    onCode: (String) -> Unit,
+    onVerify: () -> Unit,
+    onResend: () -> Unit,
+    onChangeEmail: () -> Unit,
+    onBack: () -> Unit,
+    onDismiss: () -> Unit = {},
+) {
+    val resendIn = maxOf(wait, resendWait)
+    CloudFrame(
+        title = stringResource(R.string.cloud_email_code_title),
+        body = stringResource(R.string.cloud_email_code_detail, CloudEmail.unbroken(email)),
+        art = R.raw.state_tickets,
+        primary = CloudAction(
+            if (wait > 0) stringResource(R.string.cloud_email_wait, CloudEmail.countdown(wait)) else stringResource(R.string.cloud_email_verify),
+            onVerify,
+            enabled = code.length == CloudEmail.CODE_LENGTH && wait <= 0 && !busy,
+            loading = busy,
+        ),
+        secondary = CloudAction(
+            if (resendIn > 0) stringResource(R.string.cloud_email_resend_in, CloudEmail.countdown(resendIn)) else stringResource(R.string.cloud_email_resend),
+            onResend,
+            enabled = resendIn <= 0 && !busy,
+        ),
+        tertiary = CloudAction(stringResource(R.string.cloud_email_change), onChangeEmail, enabled = !busy),
+        notice = emailNotice(outcome, onDismiss),
+        onBack = onBack,
+    ) {
+        CloudField(
+            code,
+            { onCode(CloudEmail.entered(code, it)) },
+            stringResource(R.string.cloud_email_code_placeholder),
+            CloudTags.EMAIL_CODE,
+            // Never disabled: the keyboard stays up through a check, for the next try.
+            true,
+            KeyboardType.NumberPassword,
+            ImeAction.Done,
+            autofill = ContentType.SmsOtpCode,
+        )
+    }
+}
+
+/**
+ * What an email step says over its top: why it was refused, as a warning;
+ * a resend's new code, quietly. In our words, or the service's own where
+ * it gave some, shown as they came.
+ */
+@Composable
+private fun emailNotice(outcome: EmailSignIn?, onClose: () -> Unit): CloudNotice? {
+    val text = when (outcome) {
+        EmailSignIn.Sent -> return CloudNotice(stringResource(R.string.cloud_email_resent), onClose, ToastTone.Notice)
+        EmailSignIn.InvalidEmail -> stringResource(R.string.cloud_email_invalid)
+        EmailSignIn.InvalidCode -> stringResource(R.string.cloud_email_code_wrong)
+        EmailSignIn.Unavailable -> stringResource(R.string.cloud_email_unavailable)
+        is EmailSignIn.Unsupported -> outcome.message ?: stringResource(R.string.cloud_email_unsupported)
+        is EmailSignIn.RateLimited -> outcome.message ?: stringResource(R.string.cloud_email_rate_limited)
+        is EmailSignIn.Failed -> stringResource(cloudFailureText(outcome.reason))
+        EmailSignIn.SignedIn, null -> return null
+    }
+    return CloudNotice(text, onClose)
+}
+
+/** Continue with email's rules: what may be sent, what is typed, and how a wait reads. */
+internal object CloudEmail {
+    const val CODE_LENGTH = 6
+    /** A new code waits this long after the last one. */
+    const val RESEND_SECONDS = 60L
+
+    /** Worth asking the service about: something, an @, something; it decides the rest (`invalid_email`). */
+    fun plausible(email: String): Boolean {
+        val at = email.trim().indexOf('@')
+        return at > 0 && at < email.trim().length - 1
+    }
+
+    /** A code as typed into the field: its digits, at most six. */
+    fun typedCode(text: String): String = text.filter { it in '0'..'9' }.take(CODE_LENGTH)
+
+    /**
+     * The code in a text that came whole (a mail's line, its subject, the
+     * code alone): the first run of exactly six digits, never six out of a
+     * longer number. Null when there is none.
+     */
+    fun pastedCode(text: CharSequence?): String? = text?.let(SIX_DIGITS::find)?.value
+
+    /**
+     * What the code field holds once its text is [text], having shown
+     * [shown]. A key at a time, it is what was typed ([typedCode]). More
+     * than one character arriving at once is the system's doing (the
+     * keyboard's clipboard suggestion, Paste, autofill): the code in what
+     * arrived ([pastedCode]) takes the field's place, whatever was there;
+     * with none in it, the code the whole text now makes; with none there
+     * either, its digits as typed.
+     */
+    fun entered(shown: String, text: String): String {
+        val before = text.commonPrefixWith(shown).length
+        val after = text.substring(before).commonSuffixWith(shown.substring(before)).length
+        val arrived = text.substring(before, text.length - after)
+        if (arrived.length <= 1) return typedCode(text)
+        return pastedCode(arrived) ?: pastedCode(text) ?: typedCode(text)
+    }
+
+    private val SIX_DIGITS = Regex("(?<![0-9])[0-9]{$CODE_LENGTH}(?![0-9])")
+
+    /** [email] kept on one line: word joiners between its characters, so it never breaks at its dot or @. */
+    fun unbroken(email: String): String = email.toList().joinToString("\u2060")
+
+    /** A wait as m:ss, the same in every language. */
+    fun countdown(seconds: Long): String = "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
+}
+
+/**
+ * A Happy Cloud server's sign-in, in place of the plain team server screen:
+ * "Connecting to @name…" while the server is found, the browser comes back
+ * by itself and the code is exchanged; or why it failed, with Try again
+ * and the way back to Your servers. Should the browser stay open (closed by
+ * hand), it can be opened again. Never a wait without end: after
+ * [ServerSignInFlow.CONNECT_MILLIS] outside the browser it says the server
+ * didn't answer. Failing moves nothing: the title, the line's room and the
+ * actions' are kept either way.
+ */
+@Composable
+fun CloudConnectingScreen(handle: String, failed: ServerAuthException.Reason?, inBrowser: Boolean, onOpenBrowser: () -> Unit, onRetry: () -> Unit, onBack: () -> Unit) {
+    var tries by remember { mutableIntStateOf(0) }
+    var timedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(failed, inBrowser, tries) {
+        timedOut = false
+        if (failed != null || inBrowser) return@LaunchedEffect
+        delay(ServerSignInFlow.CONNECT_MILLIS)
+        timedOut = true
+    }
+    val back = CloudAction(stringResource(R.string.cloud_back_to_servers), onBack)
+    if (failed != null || timedOut) {
+        // Connecting's art stays: the step failed in place.
+        CloudFrame(
+            title = stringResource(R.string.team_server_failed),
+            body = if (failed != null && failed != ServerAuthException.Reason.TimedOut) stringResource(failureText(failed)) else stringResource(R.string.cloud_connect_timed_out, handle),
+            art = R.raw.state_boba,
+            primary = CloudAction(stringResource(R.string.team_server_try_again), {
+                tries++
+                onRetry()
+            }),
+            secondary = back,
+            steadyButtons = true,
+            onBack = onBack,
+        ) { Box(Modifier.size(CloudSpec.spinner)) }
+        return
+    }
+    CloudFrame(
+        title = stringResource(R.string.cloud_connecting, handle),
+        body = "",
+        art = R.raw.state_boba,
+        secondary = if (inBrowser) CloudAction(stringResource(R.string.team_server_reopen), onOpenBrowser) else null,
+        steadyButtons = true,
+        keepsPrimaryRoom = true,
+        onBack = onBack,
+    ) { Spinner() }
+}
+
+/**
+ * Create your profile: a new member's name and picture on a Happy Cloud
+ * server, on the gradient as the screens before it, its column at most
+ * [CloudProfileSpec.columnMaxWidth]. The server has no profile for them
+ * until it is named (`userId: null`). Their picture 120 round over the
+ * title, the placeholder [seed] picks until one is chosen (the server's
+ * own, as its connection will wear it: never the name, which may arrive
+ * late or be typed over), with a camera
+ * badge; it and "Add photo" (then "Change photo") under it open the
+ * picker. The field starts from [suggested] (the server's, on Happy Cloud
+ * the account's) with the keyboard up; Continue saves the name, then the
+ * picture, which is optional, spinning through both. [failed]: the name
+ * wasn't saved, said in plain words.
+ */
+@Composable
+internal fun CloudProfileScreen(
+    /** The server as its team sees it: its display name, else its bare name, in bold. */
+    server: String,
+    seed: String,
+    suggested: String?,
+    photo: ImageBitmap?,
+    saving: Boolean,
+    failed: Boolean,
+    onChoosePhoto: () -> Unit,
+    onSubmit: (String) -> Unit,
+    onBack: (() -> Unit)?,
+    /** Onboarding's Save and exit, or Exit ([CloudFrame]'s closeAction). */
+    closeAction: CloudAction? = null,
+) {
+    // The cursor after a suggested name, as iOS: ready to add to it or take it.
+    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(suggested.orEmpty().let { TextFieldValue(it, TextRange(it.length)) }) }
+    // A suggestion arriving after the screen opened fills the field while it is still empty, as iOS.
+    LaunchedEffect(suggested) { if (field.text.isEmpty() && !suggested.isNullOrBlank()) field = TextFieldValue(suggested, TextRange(suggested.length)) }
+    val name = field.text
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // The server's name in bold, then the Joy sentence in the same paragraph (desktop's).
+    val detail = stringResource(R.string.cloud_profile_detail, server)
+    val later = stringResource(R.string.cloud_profile_change_later)
+    val body = remember(detail, later, server) {
+        buildAnnotatedString {
+            append(detail)
+            val at = detail.indexOf(server)
+            if (at >= 0) addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), at, at + server.length)
+            append(" ")
+            append(later)
+        }
+    }
+    CloudFrame(
+        title = stringResource(R.string.cloud_profile_title),
+        richBody = body,
+        primary = CloudAction(stringResource(R.string.common_continue), { onSubmit(name) }, enabled = name.isNotBlank() && !saving, loading = saving),
+        onBack = onBack,
+        columnMaxWidth = CloudProfileSpec.columnMaxWidth,
+        top = { ProfilePicturePicker(photo, seed, enabled = !saving, onChoosePhoto) },
+        // Continue held above the keyboard, as onboarding's steps are.
+        pinActions = true,
+        closeAction = closeAction,
+    ) {
+        CloudNameField(
+            field,
+            { field = it },
+            enabled = !saving,
+            onDone = { if (name.isNotBlank() && !saving) onSubmit(name) },
+            modifier = Modifier.focusRequester(focus),
+        )
+        // Its room is kept, so saying it moves nothing.
+        Box(Modifier.fillMaxWidth().heightIn(min = CloudSpec.statusRoom), contentAlignment = Alignment.TopCenter) {
+            if (failed) NotePill(stringResource(R.string.cloud_profile_name_failed), HappyTheme.colors.textDestructive)
+        }
+    }
+}
+
+object CloudProfileTags {
+    const val PICTURE = "cloudProfile.picture"
+    const val PHOTO = "cloudProfile.photo"
+}
+
+object CloudProfileSpec {
+    val picture = 120.dp
+    val badge = 36.dp
+    val badgeIcon = 18.dp
+    val buttonGap = 6.dp
+    val buttonHeight = 32.dp
+    /** Narrower than the other Cloud screens': a field and a picture, not a list. */
+    val columnMaxWidth = 420.dp
+}
+
+/**
+ * The picture, round (a person's) or in [shape] (a server's), with its
+ * camera badge bottom-right, and the text button under it: both open the
+ * picker.
+ */
+@Composable
+internal fun ProfilePicturePicker(
+    photo: ImageBitmap?,
+    seed: String,
+    enabled: Boolean,
+    onChoose: () -> Unit,
+    /** Add photo or Change photo under it; off where the screen's own words say it (onboarding's Add a photo). */
+    caption: Boolean = true,
+    shape: Shape = CircleShape,
+    /** The button's words before a picture is picked, and after. */
+    labels: Pair<Int, Int> = R.string.cloud_profile_add_photo to R.string.cloud_profile_change_photo,
+) {
+    val colors = HappyTheme.colors
+    val text = if (colors.dark) StartSpec.darkText else StartSpec.lightText
+    val label = stringResource(if (photo == null) labels.first else labels.second)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .size(CloudProfileSpec.picture)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onChoose)
+                .semantics { contentDescription = label }
+                .testTag(CloudProfileTags.PICTURE),
+        ) {
+            when {
+                shape == CircleShape -> PersonPicture(photo, seed, CloudProfileSpec.picture)
+                photo != null -> Image(photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(CloudProfileSpec.picture).clip(shape))
+                else -> PlaceholderAvatar(seed, CloudProfileSpec.picture, shape = shape)
+            }
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(CloudProfileSpec.badge)
+                    .clip(CircleShape)
+                    .background(colors.surface),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.material3.Icon(MaterialSymbols.PhotoCamera, contentDescription = null, tint = colors.text, modifier = Modifier.size(CloudProfileSpec.badgeIcon))
+            }
+        }
+        if (caption) Box(
+            Modifier
+                .padding(top = CloudProfileSpec.buttonGap)
+                .heightIn(min = CloudProfileSpec.buttonHeight)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = enabled, role = Role.Button, onClick = onChoose)
+                .testTag(CloudProfileTags.PHOTO)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, style = happyTextStyle(fontSize = 16, lineHeight = 20, weight = FontWeight.SemiBold), color = text)
+        }
+    }
+}
+
+/** A large field on the gradient: the theme's surface, a little see-through, 18 type. */
+@Composable
+internal fun CloudField(
+    value: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    tag: String,
+    enabled: Boolean,
+    keyboard: KeyboardType,
+    ime: ImeAction,
+    transformation: VisualTransformation = VisualTransformation.None,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
+    /** What autofill may offer here: an email address, a one-time code. */
+    autofill: ContentType? = null,
+    /** The keyboard's action key. */
+    onIme: (() -> Unit)? = null,
+    /** The status line's room under it, kept in view with it while typing. */
+    statusBelow: Dp = 0.dp,
+) {
+    Box(Modifier.fillMaxWidth().clearOfFades(statusBelow).clip(RoundedCornerShape(CloudSpec.fieldRadius)).background(HappyTheme.colors.surface.copy(alpha = CloudSpec.SURFACE_ALPHA))) {
+        HappyTextField(
+            value = value,
+            onValueChange = onChange,
+            placeholder = placeholder,
+            textStyle = happyTextStyle(fontSize = 18, lineHeight = 24),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+            minHeight = CloudSpec.fieldMinHeight,
+            cornerRadius = CloudSpec.fieldRadius,
+            singleLine = true,
+            enabled = enabled,
+            keyboardOptions = KeyboardOptions(capitalization = capitalization, autoCorrectEnabled = false, keyboardType = keyboard, imeAction = ime),
+            visualTransformation = transformation,
+            keyboardActions = KeyboardActions(onAny = { onIme?.invoke() }),
+            modifier = Modifier.testTag(tag).then(if (autofill == null) Modifier else Modifier.semantics { contentType = autofill }),
+        )
+    }
+}
+
+/** [CloudField] for a name: its own cursor (a prefilled one at the end, as iOS), words capitalized, Done sending it. */
+@Composable
+private fun CloudNameField(value: TextFieldValue, onChange: (TextFieldValue) -> Unit, enabled: Boolean, onDone: () -> Unit, modifier: Modifier) {
+    Box(Modifier.fillMaxWidth().clearOfFades(CloudSpec.statusRoom).clip(RoundedCornerShape(CloudSpec.fieldRadius)).background(HappyTheme.colors.surface.copy(alpha = CloudSpec.SURFACE_ALPHA))) {
+        HappyTextField(
+            value = value,
+            onValueChange = onChange,
+            placeholder = stringResource(R.string.team_server_name_placeholder),
+            textStyle = happyTextStyle(fontSize = 18, lineHeight = 24),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+            minHeight = CloudSpec.fieldMinHeight,
+            cornerRadius = CloudSpec.fieldRadius,
+            singleLine = true,
+            enabled = enabled,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false, keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
+            modifier = modifier.testTag(ServerSignInTags.NAME),
+        )
+    }
+}
+
+/** A note that reads on any part of the gradient: on the fields' surface, in [color] or the secondary text. */
+@Composable
+internal fun NotePill(text: String, color: Color?) {
+    val colors = HappyTheme.colors
+    Box(Modifier.clip(RoundedCornerShape(50)).background(colors.surface.copy(alpha = CloudSpec.SURFACE_ALPHA)).padding(horizontal = 14.dp, vertical = 8.dp)) {
+        Text(text, style = happyTextStyle(fontSize = 14, lineHeight = 18, weight = FontWeight.Medium), color = color ?: colors.textSecondary, textAlign = TextAlign.Center)
+    }
+}
+
+/** `@` before what is typed; nothing while empty, so the placeholder shows alone. */
+private object AtPrefix : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        if (text.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        return TransformedText(
+            AnnotatedString("@") + text,
+            object : OffsetMapping {
+                override fun originalToTransformed(offset: Int) = offset + 1
+                override fun transformedToOriginal(offset: Int) = (offset - 1).coerceIn(0, text.length)
+            },
+        )
+    }
+}
+
+internal fun cloudFailureText(reason: CloudException.Reason): Int = when (reason) {
+    // Create shows a taken name as its availability, with the name.
+    CloudException.Reason.Taken -> R.string.cloud_failed
+    CloudException.Reason.Invalid -> R.string.cloud_name_rules
+    CloudException.Reason.NotFound -> R.string.cloud_failed
+    CloudException.Reason.SignInRequired -> R.string.team_server_error_sign_in_required
+    CloudException.Reason.Unreachable -> R.string.cloud_unreachable
+    CloudException.Reason.Failed -> R.string.cloud_failed
+}

@@ -1,0 +1,385 @@
+#if canImport(UIKit) && (DEBUG || HAPPY_FIXTURES)
+import Foundation
+@testable import HappyCore
+@testable import HappyUI
+import HappyWire
+import UIKit
+
+private struct GenUIChatHTTP: HTTPTransport {
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse { throw URLError(.notConnectedToInternet) }
+}
+
+private struct GenUIChatSockets: WebSocketConnector {
+    func connect(to url: URL) async throws -> WebSocketConnection { throw URLError(.notConnectedToInternet) }
+}
+
+/// The secrets the harness's computer keeps: names and versions, never
+/// values, which it drops as it reads them.
+private final class GenUIChatSecrets: @unchecked Sendable {
+    private let lock = NSLock()
+    private var secrets: [String: JSONValue] = [:]
+
+    func secret(_ id: String) -> JSONValue? { lock.withLock { secrets[id] } }
+
+    /// The actions route: a whole bundle makes the secret, a patch with the
+    /// stored version changes it.
+    func save(_ body: JSONValue) -> (status: Int, answer: JSONValue) {
+        lock.withLock {
+            guard let form = body["secret"], let id = form["id"]?.stringValue, let environment = form["environment"]?.objectValue else {
+                return (400, .object(["error": .string("Bad form"), "code": .string("invalid_request")]))
+            }
+            let stored = secrets[id]
+            if let stored, stored["version"] != body["ifMatch"] { return (409, .object(["error": .string("Changed"), "code": .string("conflict")])) }
+            var names = Set(stored?["environmentVariables"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+            for (name, value) in environment { if value == .null { names.remove(name) } else { names.insert(name) } }
+            let number = Int(stored?["version"]?.stringValue?.dropFirst() ?? "0") ?? 0
+            let secret: JSONValue = .object([
+                "id": .string(id), "description": form["description"] ?? .string(""), "environmentVariables": .array(names.sorted().map(JSONValue.string)),
+                "managed": .bool(false), "availableToAgents": .bool(true), "version": .string("v\(number + 1)"),
+            ])
+            secrets[id] = secret
+            return (200, .object(["secret": secret, "outcome": .string(stored == nil ? "created" : "updated")]))
+        }
+    }
+}
+
+/// The secrets the harness's Happy Cloud keeps (API.md, "Gen UI actions"):
+/// their public metadata, never values, which it drops as it reads them.
+/// `stripesecret000000000001` is stored from the start, for an action that changes it.
+private final class GenUIChatClusterSecrets: @unchecked Sendable {
+    private let lock = NSLock()
+    private var secrets: [String: JSONValue] = ["stripesecret000000000001": .object([
+        "id": .string("stripesecret000000000001"), "type": .string("endpoint"), "name": .string("Stripe API"), "description": .string("Stripe live key"),
+        "owner": .string("team"), "uses": .array([.string("egress")]), "version": .string("1"),
+        "public": .object([
+            "targets": .array([.object(["host": .string("api.stripe.com"), "pathPrefixes": .array([.string("/v1/")])])]),
+            "algorithm": .object(["kind": .string("headers"), "headers": .array([.object(["name": .string("Authorization"), "prefix": .string("Bearer ")])])]),
+        ]),
+    ])]
+    /// The secret each element's form made, and the answer to each submission.
+    private var made: [String: String] = [:]
+    private var answers: [String: JSONValue] = [:]
+    /// The stored secret an element's action names (`secret.id`).
+    static let names = ["cluster-change": "stripesecret000000000001"]
+
+    func secret(_ id: String) -> JSONValue? { lock.withLock { secrets[id] } }
+
+    func save(_ body: JSONValue) -> (status: Int, answer: JSONValue) {
+        lock.withLock {
+            guard let submission = body["id"]?.stringValue, let element = body["element"]?.stringValue, let form = body["secret"]?.objectValue,
+                  form["material"]?.objectValue != nil, let name = form["name"]?.stringValue else {
+                return (400, .object(["error": .string("secret: a form needs a name and material."), "code": .string("invalid_request")]))
+            }
+            if let answer = answers[submission] { return (200, answer) }
+            let id: String
+            if let named = Self.names[element] {
+                guard let stored = secrets[named], form["version"] == stored["version"] else {
+                    return (409, .object(["error": .string("The secret changed since it was read."), "code": .string("stale")]))
+                }
+                id = named
+            } else {
+                id = made[element] ?? "csec_\(secrets.count + 1)"
+            }
+            let stored = secrets[id]
+            var secret = stored?.objectValue ?? ["id": .string(id), "type": form["type"] ?? .null, "owner": form["owner"] ?? .string("me")]
+            secret["name"] = .string(name)
+            secret["description"] = form["description"] ?? .string("")
+            secret["uses"] = form["uses"] ?? .array([])
+            if let metadata = form["public"] { secret["public"] = metadata }
+            secret["version"] = .string(String((Int(stored?["version"]?.stringValue ?? "0") ?? 0) + 1))
+            secrets[id] = .object(secret)
+            if Self.names[element] == nil { made[element] = id }
+            let answer: JSONValue = .object(["secret": .object(secret), "secretId": .string(id), "granted": .bool(true), "messageId": .string("m-\(submission)")])
+            answers[submission] = answer
+            return (stored == nil ? 201 : 200, answer)
+        }
+    }
+}
+
+/// One agent, `harness`, whose every turn shows a `gen_ui` artifact: the
+/// compiled examples in turn, each its own artifact, served with their
+/// pictures as a daemon serves a version's files.
+private struct GenUIChatComputer: AgentTransport {
+    let count: Int
+    let folder: URL
+    let examples: [String]
+    /// Happy Cloud's manifest: each artifact at its second version, whose
+    /// files leave out the render document it serves all the same.
+    let unlisted: Bool
+    let secrets = GenUIChatSecrets()
+    let clusterSecrets = GenUIChatClusterSecrets()
+
+    static let examples = [
+        "01-stats", "02-chart-line", "03-chart-bar", "04-chart-donut", "05-gallery-grid", "06-gallery-carousel",
+        "07-list", "08-table", "09-steps", "10-choices", "11-release", "12-labels", "gen-7-02", "gen-7-05", "icons-and-colours",
+    ]
+
+    private static func message(_ id: String, role: String, _ content: [JSONValue]) -> JSONValue {
+        MessageSchema.withUserFields(.object(["id": .string(id), "role": .string(role), "createdAt": .number(1), "metadata": .object([:]), "content": .array(content)]))
+    }
+
+    private func example(_ id: String) -> String? {
+        guard id.hasPrefix("genui-"), let index = Int(id.dropFirst(6)) else { return nil }
+        return examples[index % examples.count]
+    }
+
+    private var runs: [JSONValue] {
+        (0..<count).map { index in
+            let name = examples[index % examples.count]
+            let call: JSONValue = .object([
+                "type": .string("tool_call"), "id": .string("t\(index)"), "name": .string("create_artifact"), "status": .string("completed"),
+                "presentation": .object([
+                    "type": .string("artifact"), "artifactId": .string("genui-\(index)"), "artifactType": .string("gen_ui"),
+                    "title": .string(name), "version": .number(1), "shows": .string("latest"),
+                ]),
+            ])
+            return .object([
+                "id": .string("r\(index)"), "status": .string("completed"), "startedAt": .number(1_000), "endedAt": .number(2_000), "reason": .string("completed"),
+                "messages": .array([
+                    Self.message("u\(index)", role: "user", [.object(["type": .string("text"), "text": .string("Show me \(name).")])]),
+                    Self.message("m\(index)", role: "agent", [.object(["type": .string("text"), "text": .string("Here it is.")]), call]),
+                ]),
+            ])
+        }
+    }
+
+    private func file(_ path: String, _ mimeType: String, size known: Int? = nil) -> JSONValue {
+        let size = known ?? (try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(path).path)[.size] as? Int) ?? 0
+        return .object(["path": .string(path), "mimeType": .string(mimeType), "size": .number(Double(size)), "sha256": .string("0")])
+    }
+
+    /// A compiled example, `actions`, the action conformance document, or
+    /// `cluster-secrets`, a Happy Cloud form of every type and one changing
+    /// a stored secret.
+    private func document(_ name: String) -> Data? {
+        if name == "cluster-secrets" { return Data(Self.clusterSecrets.utf8) }
+        guard name == "actions" else { return try? Data(contentsOf: folder.appendingPathComponent("\(name).render.json")) }
+        let file = (try? Data(contentsOf: folder.appendingPathComponent("conformance/actions.json"))).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
+        return file?["document"].flatMap { try? JSONEncoder().encode($0) }
+    }
+
+    private static let clusterSecrets = #"""
+    {"genuiRender":1,"compiler":"harness","fallback":"Secrets to add.","root":"secrets","elements":{
+     "secrets":{"type":"box","props":{"role":"plain","direction":"column","gap":"items"},
+      "children":["cluster-endpoint","cluster-ssh","cluster-git","cluster-environment","cluster-change"]},
+     "cluster-endpoint":{"type":"button","props":{"label":"Add Stripe key","variant":"secondary","action":{"type":"cluster_secret","secret":{
+      "type":"endpoint","name":"Stripe API","description":"Stripe test-mode key","uses":["egress"],"owner":"team",
+      "public":{"targets":[{"host":"api.stripe.com","pathPrefixes":["/v1/"]}],"algorithm":{"kind":"headers","headers":[{"name":"Authorization","prefix":"Bearer "}]}}}}}},
+     "cluster-ssh":{"type":"button","props":{"label":"Add deploy key","variant":"secondary","action":{"type":"cluster_secret","secret":{
+      "type":"ssh_key","name":"Deploy key","uses":["ssh"],"public":{"hosts":["deploy.example.com"],"ports":[22]}}}}},
+     "cluster-git":{"type":"button","props":{"label":"Add GitHub token","variant":"secondary","action":{"type":"cluster_secret","secret":{
+      "type":"git_credential","name":"GitHub","description":"Pushes to slopus/happy","uses":["git"],
+      "public":{"server":"github.com","method":{"kind":"token"},"repos":["slopus/happy"],"operations":["read","write"]}}}}},
+     "cluster-environment":{"type":"button","props":{"label":"Add OpenAI keys","variant":"secondary","action":{"type":"cluster_secret","secret":{
+      "type":"environment","name":"OpenAI","uses":["environment"],"public":{"variables":["OPENAI_API_KEY","OPENAI_ORG"]}}}}},
+     "cluster-change":{"type":"button","props":{"label":"Rotate Stripe key","variant":"secondary","action":{"type":"cluster_secret","secret":{
+      "type":"endpoint","id":"stripesecret000000000001","name":"Stripe API"}}}}
+    }}
+    """#
+
+    func request(method: String, path: String, credential: String, body: Data?, headers: [String: String]) async throws -> HTTP1Response {
+        if path.hasPrefix("/v0/cluster/secrets/") {
+            let id = String(path.dropFirst("/v0/cluster/secrets/".count))
+            guard let secret = clusterSecrets.secret(id) else { return HTTP1Response(status: 404, body: Data(#"{"error":"Not found","code":"not_found"}"#.utf8)) }
+            return try Self.json(.object(["secret": secret]))
+        }
+        if method == "POST", path.hasSuffix("/actions"), let body, let form = try? JSONDecoder().decode(JSONValue.self, from: body), form["grant"] != nil {
+            let (status, answer) = clusterSecrets.save(form)
+            return HTTP1Response(status: status, body: try JSONEncoder().encode(answer))
+        }
+        if path.hasPrefix("/v0/secrets/") {
+            let id = String(path.dropFirst("/v0/secrets/".count))
+            guard let secret = secrets.secret(id) else { return HTTP1Response(status: 404, body: Data(#"{"error":"Not found","code":"not_found"}"#.utf8)) }
+            return try Self.json(.object(["secret": secret]))
+        }
+        if method == "POST", path.hasSuffix("/actions"), let body {
+            let (status, answer) = secrets.save(try JSONDecoder().decode(JSONValue.self, from: body))
+            return HTTP1Response(status: status, body: try JSONEncoder().encode(answer))
+        }
+        if path == "/v0/health" {
+            return try Self.json(.object(["ready": .bool(true), "capabilities": .object(["plugins": .bool(true), "artifactSecretActions": .bool(true)])]))
+        }
+        if path.contains("/agents/harness/messages?") {
+            return try Self.json(.object(["hasMore": .bool(false), "runs": .array(runs)]))
+        }
+        if path.hasSuffix("/agents/harness/bootstrap") {
+            return try Self.json(.object(["agent": .object(["id": .string("harness"), "workspaceId": .string("w"), "status": .string("idle")]), "pending": .array([]), "slashCommands": .array([])]))
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 3, parts[0] == "v0", parts[1] == "artifacts", let name = example(parts[2]) else { throw URLError(.cannotConnectToHost) }
+        let id = parts[2]
+        if parts.count == 3 {
+            return try Self.json(.object(["artifact": .object([
+                "id": .string(id), "type": .string("gen_ui"), "title": .string(name), "latestVersion": .number(unlisted ? 2 : 1), "status": .string("active"),
+                "entry": file(GenUIRenderDocument.path, "application/json"),
+            ])]))
+        }
+        if parts.count == 5, parts[3] == "versions" {
+            let assets = ((try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("assets").path)) ?? []).sorted()
+            let render = unlisted ? [] : [file(GenUIRenderDocument.path, "application/json", size: document(name)?.count)]
+            return try Self.json(.object(["version": .object([
+                "artifactId": .string(id), "number": .number(Double(Int(parts[4]) ?? (unlisted ? 2 : 1))), "title": .string(name), "entry": file("index.genui.json", "application/json"),
+                "createdBy": .object(["kind": .string("agent"), "agentId": .string("harness"), "botId": .null]),
+                "files": .array(render + assets.map { file("assets/\($0)", "image/jpeg") }),
+            ])]))
+        }
+        if parts.count > 6, parts[3] == "versions", parts[5] == "files" {
+            let wanted = parts[6...].joined(separator: "/").removingPercentEncoding ?? ""
+            // Unlisted, only the second version's document is there to read.
+            let data = wanted == GenUIRenderDocument.path ? (unlisted && parts[4] != "2" ? nil : document(name)) : try? Data(contentsOf: folder.appendingPathComponent(wanted))
+            guard let data else { return HTTP1Response(status: 404, body: Data(#"{"error":"not found"}"#.utf8)) }
+            return Self.serve(data, range: headers["Range"])
+        }
+        throw URLError(.cannotConnectToHost)
+    }
+
+    private static func json(_ value: JSONValue) throws -> HTTP1Response {
+        HTTP1Response(status: 200, body: try JSONEncoder().encode(value))
+    }
+
+    /// The file route: the range asked for, or the whole file.
+    private static func serve(_ data: Data, range: String?) -> HTTP1Response {
+        let total = data.count
+        guard let range, range.hasPrefix("bytes=") else { return HTTP1Response(status: 200, headers: ["content-length": "\(total)"], body: data) }
+        let bounds = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2, let start = Int(bounds[0]), start < total else {
+            return HTTP1Response(status: 416, headers: ["content-range": "bytes */\(total)"], body: Data())
+        }
+        let end = min(total - 1, Int(bounds[1]) ?? total - 1)
+        return HTTP1Response(status: 206, headers: ["content-range": "bytes \(start)-\(end)/\(total)", "content-length": "\(end - start + 1)"], body: data.subdata(in: start..<(end + 1)))
+    }
+
+    func stream(path: String, credential: String, headers: [String: String]) async throws -> HTTP1Stream {
+        throw URLError(.cannotConnectToHost)
+    }
+
+    func reset() async {}
+    func close() async {}
+}
+
+/// A conversation of Gen UI (`-screen genuiChat`, `-genuiCount N`, 50 by
+/// default, `-genuiExamples a,b` to show only those, `actions` among them
+/// the action conformance document; `-genuiCloud` on a Happy Cloud server,
+/// whose `cluster_secret` forms it serves; `-genuiUnlisted` each artifact at a
+/// second version whose files don't list its render document; `-genuiLanguage` its screens' language): every turn a call that shows a `gen_ui` artifact, drawn under
+/// its card. With `HAPPY_GYM_METER=1` it runs the gym's scroll script
+/// (`HAPPY_GYM_SCRIPT`) once the rows are in and prints the meter's reading
+/// as `GENUI_GYM key=value…`, also written to `Documents/genui-gym.txt`.
+/// `-genuiShot name` (`-genuiTap label` first) keeps the window as
+/// `Documents/name.png`, for a device the UI tests can't drive.
+@MainActor
+final class GenUIChatHarness {
+    private var account: AccountController?
+
+    init(window: HarnessWindow, arguments: [String]) {
+        Task { await open(window: window, arguments: arguments) }
+    }
+
+    private func open(window: HarnessWindow, arguments: [String]) async {
+        let count = arguments.firstIndex(of: "-genuiCount").flatMap { arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil } ?? 50
+        let folder = Bundle.main.resourceURL!.appendingPathComponent("GenUI")
+        let examples = arguments.firstIndex(of: "-genuiExamples").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1].split(separator: ",").map(String.init) : nil }
+            ?? GenUIChatComputer.examples
+        let unlisted = arguments.contains("-genuiUnlisted")
+        let account = AccountController(
+            serverConfig: ServerConfig(storage: InMemoryKeyValueStore()), clientID: "ios/genui-chat",
+            credentialStore: InMemoryCredentialStore(), storeDirectory: nil,
+            agentConnectionCredentialStore: InMemoryAgentConnectionCredentialStore(), agentTransport: { _ in GenUIChatComputer(count: count, folder: folder, examples: examples, unlisted: unlisted) },
+            rnServerImport: { .confirmed(ServerConfig.defaultServerURL) }, transport: GenUIChatHTTP(), connector: GenUIChatSockets()
+        )
+        self.account = account
+        // `-genuiLanguage ru`: the screens speak that language.
+        if let language = arguments.firstIndex(of: "-genuiLanguage").flatMap({ arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }) {
+            AppLocalization.use(await TranslationCatalog.load(language))
+        }
+        do {
+            await account.agentConnections.setForeground(false)
+            let connection: AgentConnection
+            if arguments.contains("-genuiCloud") {
+                let origin = HappyCloud.server(named: "acme")
+                connection = try await account.agentConnections.addServer(AgentOrigin(origin),
+                    signIn: ServerSignInRecord(method: HappyCloud.method(server: origin), grant: OAuthGrant(clientId: "harness"), userId: "steve"),
+                    access: OAuthAccess(token: "harness", expiresAt: nil), name: "Acme")
+            } else {
+                connection = try await account.agentConnections.add(.init(address: "genui-chat", port: 1, deviceID: UUID().uuidString, deviceToken: "fixture"), name: "Studio Mac")
+            }
+            let context = AppContext(account: account, variant: .development, version: "genui-chat")
+            guard let session = Session.session(for: connection.id, context: context) else { return }
+            // Its stream never opens, so no read of home tells the store what
+            // health says (`SyncEngine.reconcile`): told here, the same way.
+            // `-genuiUntold` leaves it untold, as a store that read health
+            // before the server served what it does now.
+            if !arguments.contains("-genuiUntold"), let health = try? await session.client.health() { await session.store.externalCapabilities(health.capabilities) }
+            let home = AgentHomeViewController(context: context, id: connection.id)
+            let navigation = UINavigationController(rootViewController: home)
+            AppCoordinator.applyAppearance(to: navigation.navigationBar)
+            window.rootViewController = navigation
+            window.layoutIfNeeded()
+            let chat = ChatViewController(session: session, agentId: "harness", title: "Gen UI", spaceId: nil, intro: nil)
+            navigation.pushViewController(chat, animated: false)
+            GymFrameMeter.installIfAsked(in: window)
+            if let shot = value("-genuiShot", in: arguments) {
+                try await Task.sleep(for: .seconds(6))
+                if let label = value("-genuiTap", in: arguments) {
+                    _ = Self.element(label, in: window)?.accessibilityActivate()
+                    try await Task.sleep(for: .seconds(3))
+                }
+                Self.keep(window, as: shot)
+                return
+            }
+            guard GymFrameMeter.shared != nil else { return }
+            // The rows and their documents in, then the script, then its reading.
+            try await Task.sleep(for: .seconds(6))
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            CFNotificationCenterPostNotification(center, CFNotificationName(GymFrameMeter.runNotification as CFString), nil, nil, true)
+            try await Task.sleep(for: .seconds(1))
+            while let reading = Self.reading(in: window), reading.contains("scripting=1") {
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            let reading = Self.reading(in: window) ?? "no meter"
+            print("GENUI_GYM \(reading)")
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? reading.write(to: documents.appendingPathComponent("genui-gym.txt"), atomically: true, encoding: .utf8)
+        } catch {
+            print("GENUI_CHAT error: \(error)")
+        }
+    }
+
+    private func value(_ name: String, in arguments: [String]) -> String? {
+        arguments.firstIndex(of: name).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+    }
+
+    /// The accessibility element labelled `label`, as VoiceOver finds it.
+    private static func element(_ label: String, in view: UIView) -> NSObject? {
+        func search(_ object: NSObject) -> NSObject? {
+            if object.isAccessibilityElement, object.accessibilityLabel == label { return object }
+            if let view = object as? UIView {
+                for sub in view.subviews { if let found = search(sub) { return found } }
+            }
+            for element in (object.accessibilityElements ?? []).compactMap({ $0 as? NSObject }) where element !== object {
+                if let found = search(element) { return found }
+            }
+            return nil
+        }
+        return search(view)
+    }
+
+    /// The window as drawn, in Documents/`name`.png: a device run's
+    /// screenshot (`-genuiShot name`), copied off with devicectl.
+    private static func keep(_ window: UIWindow, as name: String) {
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? image.pngData()?.write(to: documents.appendingPathComponent("\(name).png"))
+        print("GENUI_SHOT \(name)")
+    }
+
+    private static func reading(in window: UIWindow) -> String? {
+        func find(_ view: UIView) -> UIView? {
+            if view.accessibilityIdentifier == "gym-meter" { return view }
+            for sub in view.subviews { if let found = find(sub) { return found } }
+            return nil
+        }
+        return find(window)?.accessibilityValue
+    }
+}
+#endif

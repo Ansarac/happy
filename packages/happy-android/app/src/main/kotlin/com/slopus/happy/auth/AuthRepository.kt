@@ -9,6 +9,7 @@ import com.slopus.happy.crypto.SecureRandomSource
 import com.slopus.happy.crypto.decodeBase64
 import com.slopus.happy.crypto.encodeBase64
 import com.slopus.happy.net.HappyJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,9 @@ sealed interface AuthState {
 /** The secret key the user typed is not one. */
 class InvalidSecretKeyException(cause: Throwable? = null) : IllegalArgumentException("Invalid secret key", cause)
 
+/** The server gave the account a token, but this phone couldn't keep the credentials (the Keystore, the preferences). */
+class CredentialStorageException(cause: Throwable) : IllegalStateException("Could not store the credentials", cause)
+
 /**
  * Account sign-in, as in happy-app: the account *is* a random 32-byte secret.
  * Creating an account and restoring one are the same exchange
@@ -48,8 +52,17 @@ class AuthRepository(
     private val mutableState = MutableStateFlow(signedIn(credentialStore.read()))
     val state: StateFlow<AuthState> = mutableState.asStateFlow()
 
-    /** index.tsx createAccount */
-    suspend fun createAccount() = login(random.nextBytes(32))
+    /**
+     * index.tsx createAccount. [prepare] runs with the new account before it
+     * is stored or opened: the first screen approves a terminal there, so a
+     * failed approval leaves nothing signed in.
+     */
+    suspend fun createAccount(prepare: suspend (AuthState.SignedIn) -> Unit = {}) {
+        val secret = random.nextBytes(32)
+        val token = api.getToken(AuthChallenge.create(secret, random))
+        prepare(signedIn(AuthCredentials(token = token, secret = encodeBase64(secret, Base64Variant.Url))) as AuthState.SignedIn)
+        signIn(token, secret)
+    }
 
     /** restore/manual.tsx: accepts the dashed backup format or the raw base64url secret. */
     suspend fun restore(secretKey: String) {
@@ -70,7 +83,15 @@ class AuthRepository(
     suspend fun signIn(token: String, secret: ByteArray) {
         require(secret.size == 32) { "Invalid secret" }
         val credentials = AuthCredentials(token = token, secret = encodeBase64(secret, Base64Variant.Url))
-        withContext(io) { credentialStore.write(credentials) }
+        withContext(io) {
+            try {
+                credentialStore.write(credentials)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw CredentialStorageException(e)
+            }
+        }
         mutableState.value = signedIn(credentials)
     }
 
@@ -78,10 +99,20 @@ class AuthRepository(
         signIn(api.getToken(AuthChallenge.create(secret, random)), secret)
     }
 
-    /** Forgets the credentials. Clearing local data is the caller's job (AppGraph.logout). */
+    /**
+     * Forgets the open account's credentials; another signed-in account, if
+     * any, opens. Clearing local data is the caller's job (AppGraph.logout).
+     */
     suspend fun logout() {
-        withContext(io) { credentialStore.clear() }
-        mutableState.value = AuthState.SignedOut
+        mutableState.value = withContext(io) {
+            credentialStore.clear()
+            signedIn(credentialStore.read())
+        }
+    }
+
+    /** The open account changed in [credentialStore] (a switch): reads it again. */
+    suspend fun reload() {
+        mutableState.value = withContext(io) { signedIn(credentialStore.read()) }
     }
 
     private fun signedIn(credentials: AuthCredentials?): AuthState {

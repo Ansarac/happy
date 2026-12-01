@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
+import com.slopus.happy.ui.components.PageProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -91,6 +91,10 @@ fun Item(
     detailColor: Color = Color.Unspecified,
     /** `subtitleStyle`, e.g. the monospaced ids on the machine screen. */
     subtitleStyle: TextStyle? = null,
+    /** Unspecified keeps the secondary text colour. */
+    subtitleColor: Color = Color.Unspecified,
+    /** Zero lets a long preference title wrap in full, including at large font sizes. */
+    titleLines: Int = if (subtitle != null) 1 else 2,
 ) {
     val colors = HappyTheme.colors
     val interactive = onClick != null || onLongClick != null
@@ -135,7 +139,7 @@ fun Item(
                 text = title,
                 style = ItemSpec.title,
                 color = titleColor.takeOrElse { if (destructive) colors.textDestructive else colors.text },
-                maxLines = if (subtitle != null) 1 else 2,
+                maxLines = if (titleLines <= 0) Int.MAX_VALUE else titleLines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag(ItemTags.TITLE),
             )
@@ -143,7 +147,7 @@ fun Item(
                 Text(
                     text = subtitle,
                     style = subtitleStyle ?: ItemSpec.subtitle,
-                    color = colors.textSecondary,
+                    color = subtitleColor.takeOrElse { colors.textSecondary },
                     maxLines = if (subtitleLines <= 0) Int.MAX_VALUE else subtitleLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag(ItemTags.SUBTITLE),

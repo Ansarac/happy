@@ -1,5 +1,7 @@
 package com.slopus.happy.ui.attachments
 
+import androidx.compose.ui.res.stringResource
+import com.slopus.happy.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,39 +76,56 @@ object AttachmentStripTags {
  * 64x64, radius 8, a 1 divider border, the image cropped to fill. Its
  * remove button is an 18 circle in surfaceHigh straddling the top right
  * corner (6 outside on both edges), close 10 in text, at 0.7 while
- * pressed. Nothing when there are no images.
+ * pressed. Nothing when there are no images. Pictures grow in and shrink
+ * out ([PictureStripMotion]).
  */
 @Composable
 fun AttachmentStrip(images: List<AttachmentPreview>, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
-    if (images.isEmpty()) return
-    LazyRow(
-        modifier = modifier
+    val strip = rememberPictureStrip(images)
+    PictureStripVisibility(images.isNotEmpty()) { AttachmentRow(images, strip, onRemove, modifier) }
+}
+
+@Composable
+private fun AttachmentRow(images: List<AttachmentPreview>, strip: PictureStripState, onRemove: (String) -> Unit, modifier: Modifier) {
+    PictureStripFrame(
+        strip,
+        modifier
             .testTag(AttachmentStripTags.STRIP)
             .fillMaxWidth()
             .padding(horizontal = AttachmentStripSpec.marginHorizontal)
             .padding(bottom = AttachmentStripSpec.marginBottom),
-        // Room above for the remove buttons, which stick out of each thumbnail.
-        contentPadding = PaddingValues(horizontal = AttachmentStripSpec.contentPaddingHorizontal, vertical = AttachmentStripSpec.removeOffset),
-        horizontalArrangement = Arrangement.spacedBy(AttachmentStripSpec.gap),
+        thumb = { AttachmentThumbnail(it, onRemove = {}) },
     ) {
-        items(images, key = { it.id }) { image -> AttachmentThumbnail(image, onRemove) }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            // Room above for the remove buttons, which stick out of each thumbnail.
+            contentPadding = PaddingValues(horizontal = AttachmentStripSpec.contentPaddingHorizontal, vertical = AttachmentStripSpec.removeOffset),
+            horizontalArrangement = Arrangement.spacedBy(AttachmentStripSpec.gap),
+        ) {
+            items(images, key = { it.id }) { image -> AttachmentThumbnail(image, onRemove, pictureMotion(image.id, strip)) }
+        }
     }
 }
 
 @Composable
-private fun AttachmentThumbnail(image: AttachmentPreview, onRemove: (String) -> Unit) {
+private fun AttachmentThumbnail(image: AttachmentPreview, onRemove: (String) -> Unit, motion: Modifier = Modifier) {
     val colors = HappyTheme.colors
     val shape = RoundedCornerShape(AttachmentStripSpec.radius)
-    Box(modifier = Modifier.size(AttachmentStripSpec.thumb).testTag(AttachmentStripTags.THUMB)) {
+    Box(modifier = motion.size(AttachmentStripSpec.thumb).testTag(AttachmentStripTags.THUMB)) {
         Box(
             modifier = Modifier
                 .size(AttachmentStripSpec.thumb)
                 .clip(shape)
                 .border(AttachmentStripSpec.border, colors.divider, shape),
         ) {
-            RemoteImage(image.uri, contentDescription = image.name, contentScale = ContentScale.Crop, modifier = Modifier.size(AttachmentStripSpec.thumb))
+            if (image.mimeType.startsWith("image/")) {
+                RemoteImage(image.uri, contentDescription = image.name, contentScale = ContentScale.Crop, modifier = Modifier.size(AttachmentStripSpec.thumb))
+            } else {
+                com.slopus.happy.ui.attach.AttachedFileTile(image.name, Modifier.size(AttachmentStripSpec.thumb))
+            }
         }
         val interaction = remember { MutableInteractionSource() }
+        val removeLabel = stringResource(R.string.chat_remove_image, image.name)
         val pressed by interaction.collectIsPressedAsState()
         Box(
             modifier = Modifier
@@ -118,7 +137,7 @@ private fun AttachmentThumbnail(image: AttachmentPreview, onRemove: (String) -> 
                 .alpha(if (pressed) AttachmentStripSpec.PRESSED_OPACITY else 1f)
                 .background(colors.surfaceHigh, CircleShape)
                 .clickable(interaction, indication = null, role = Role.Button) { onRemove(image.id) }
-                .semantics { contentDescription = "Remove ${image.name}" },
+                .semantics { contentDescription = removeLabel },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Ionicon.Close, AttachmentStripSpec.removeIcon, colors.text)
@@ -136,6 +155,7 @@ private fun AttachmentThumbnail(image: AttachmentPreview, onRemove: (String) -> 
 fun AddImageButton(attached: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = HappyTheme.colors
     val interaction = remember { MutableInteractionSource() }
+    val addLabel = stringResource(R.string.chat_add_photo)
     val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = modifier
@@ -145,13 +165,20 @@ fun AddImageButton(attached: Boolean, onClick: () -> Unit, modifier: Modifier = 
             .clip(RoundedCornerShape(AttachmentStripSpec.addRadius))
             .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = AttachmentStripSpec.addPaddingHorizontal, vertical = AttachmentStripSpec.addPaddingVertical)
-            .semantics { contentDescription = "Add photo" },
+            .semantics { contentDescription = addLabel },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            Ionicon.ImageOutline,
-            AttachmentStripSpec.addIcon,
-            if (attached) AttachmentStripSpec.radioActive(colors.dark) else colors.button.secondaryTint,
-        )
+        AddImageGlyph(attached)
     }
+}
+
+/** The add button's icon, tinted while images are attached; the attach sheet grows out of it. */
+@Composable
+fun AddImageGlyph(attached: Boolean) {
+    val colors = HappyTheme.colors
+    Icon(
+        Ionicon.ImageOutline,
+        AttachmentStripSpec.addIcon,
+        if (attached) AttachmentStripSpec.radioActive(colors.dark) else colors.button.secondaryTint,
+    )
 }

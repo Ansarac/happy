@@ -22,6 +22,8 @@ import com.slopus.happy.ui.assertDp
 import com.slopus.happy.ui.bounds
 import com.slopus.happy.ui.node
 import com.slopus.happy.ui.setHappyContent
+import com.slopus.happy.ui.session.PermissionModeMenu
+import com.slopus.happy.ui.session.SessionInfoTags
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -59,17 +61,19 @@ class ComposerPickerLayoutTest {
         }
     }
 
-    // [permission ......... model · effort] [send]: 2 apart, 40 high in the 42 row.
+    /** The permission modes as session info's row opens them (iOS da5fda505 moved them off the header). */
+    private fun showHeader(modes: ComposerModes, metadata: SessionMetadata? = this.metadata) {
+        rule.setHappyContent { Box(Modifier.fillMaxSize()) { PermissionModeMenu(modes, metadata) { _, _ -> } } }
+        rule.waitForIdle()
+    }
+
+    // [......... model · effort] [send]: 2 apart, 40 high in the 42 row.
     @Test
     fun chipsFillTheActionRowMiddle() {
         showComposer(modes())
         val row = rule.node(ComposerTags.ACTION_ROW).bounds
         val primary = rule.node(ComposerTags.PRIMARY).bounds
-        val permission = rule.node(ComposerPickerTags.PERMISSION).bounds
-        assertDp("permission at the row start", row.left, permission.left)
-        assertDp("permission 40 high", 40, permission.height)
-        assertDp("centred in the 42 row", row.top + 1.dp, permission.top)
-        rule.onNodeWithText("Auto", useUnmergedTree = true).assertExists()
+        rule.node(ComposerPickerTags.PERMISSION).assertDoesNotExist()
 
         val effort = rule.node(ComposerPickerTags.EFFORT).bounds
         // The middle ends 10 before send: the 8 margin plus the row's 2 gap.
@@ -120,16 +124,13 @@ class ComposerPickerLayoutTest {
     @Test
     fun thePermissionSheetListsAnUnknownPickDisabled() {
         val modes = modes(ComposerMirror(permissionMode = "plan_only"))
-        showComposer(modes)
-        // The unknown pick leads the list and names the chip.
-        rule.onNodeWithText("plan_only", useUnmergedTree = true).assertExists()
-        rule.node(ComposerPickerTags.PERMISSION).performClick()
-        rule.waitForIdle()
+        showHeader(modes)
+        // The unknown pick remains in the list, disabled.
         rule.onNodeWithText("PERMISSION MODE", useUnmergedTree = true).assertExists()
         rule.node(PickerSheetTags.option("plan_only")).assertIsNotEnabled()
         rule.onNodeWithText("Uses the workspace sandbox.", useUnmergedTree = true).assertExists()
         // The kind's 14 glyph 6 before the label, after the 20 radio and its 16 gap.
-        assertDp("label after the kind glyph", 24 + 20 + 16 + 14 + 6, rule.onNodeWithText("Read only", useUnmergedTree = true).bounds.left)
+        assertDp("label after the kind glyph", rule.node(SessionInfoTags.PERMISSION_MENU).bounds.left + (24 + 20 + 16 + 14 + 6).dp, rule.onNodeWithText("Read only", useUnmergedTree = true).bounds.left)
     }
 
     @Test
@@ -138,11 +139,7 @@ class ComposerPickerLayoutTest {
             SessionMetadata.parse("""{"path":"/repo","host":"h","flavor":"codex","sandbox":{"enabled":true}}"""),
         )
         val modes = modes(metadata = sandboxed)
-        rule.setHappyContent {
-            ChatComposer("", {}, null, PrimaryAction.Idle, {}, middle = { ComposerModeChips(modes, sandboxed, { _, _ -> }) })
-        }
-        rule.node(ComposerPickerTags.PERMISSION).performClick()
-        rule.waitForIdle()
+        showHeader(modes, sandboxed)
         rule.onNodeWithText("CODEX PERMISSION MODE", useUnmergedTree = true).assertExists()
         rule.onNodeWithText("Yolo (sandboxed)", useUnmergedTree = true).assertExists()
         rule.onNodeWithText("Read", useUnmergedTree = true).assertExists()

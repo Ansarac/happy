@@ -2,33 +2,37 @@
 import HappyCore
 import HappyLayout
 import HappyStore
+import HappyWire
 import UIKit
 
 /// Signed in: app/(app)/index.tsx and SessionsListWrapper.tsx. Home stays
 /// the navigation root for the whole session and swaps its content as the
 /// store changes (`HomeState`):
-///   - a spinner until the machines are known;
-///   - Link Your Computer while none is linked;
-///   - the offline checklist while none is reachable and nothing is listed;
+///   - until the machines are known, no computer, or none reachable with
+///     nothing listed: a notice in home (`HomeNoticeViewController`),
+///     never an onboarding screen;
 ///   - "No sessions yet" on a reachable computer with nothing on it;
 ///   - the session list otherwise.
 ///
-/// Link Your Computer keeps the onboarding header in the navigation bar.
-/// Every other state is MainView.tsx's phone home: the bar is hidden, and
-/// the home header floats over content that scrolls under it.
+/// Every state has home's bar: the account switcher at the left, its name
+/// giving way to the link's status while the account isn't live
+/// (`AccountSwitcher.link`), and the filter menu and settings at the right.
+/// As the iPad's sidebar (`SidebarColumnTrait`) settings and compose are
+/// the sidebar's own bar at its foot instead (`SidebarBottomBar`).
 ///
-/// The dock sits at the foot of every state but Link Your Computer, which
-/// is not MainView in happy-app; content leaves it 108pt.
+/// Nothing is typed here: compose in the bar (`compose()`) opens an empty
+/// chat, whose first send starts the session (`LegacyComposeStart`). It is
+/// offered in every state but Link Your Computer and, where a computer is
+/// a home of its own (`Preference`), the offline checklist: with no
+/// computer to reach there is nothing to start work on. There, the
+/// account's picture leads to the profiles' settings, where a computer is
+/// chosen instead.
 ///
 /// Screens pushed over it (settings, server, troubleshoot) stay where they
 /// are when a computer arrives, as they do in happy-app.
-public final class HomeViewController: UIViewController {
+public final class LegacyHomeViewController: UIViewController, ComposeHosting {
     private let context: AppContext
     private let session: AccountSession
-    private let titleView = NavigationTitleView()
-    private let header = HomeHeaderView()
-    private let dockView = HomeDockView()
-    private var dock: HomeDockController?
     /// Home's content worked out off the main thread from the account's
     /// home feed (`HomeDerivation`); only what changed is applied here.
     private var pipeline: ApplyPipeline<HomeDerivation.Input, HomeDerivation.Applied, HomeUpdate>?
@@ -40,10 +44,23 @@ public final class HomeViewController: UIViewController {
     /// The home filter's choice, as last derived.
     private var grouping: SessionListGrouping = .flat
     private var content: UIViewController?
-    /// The last content derived, kept while Stem Cells shows instead of it.
-    private var lastUpdate: HomeUpdate?
+    /// The session the main panel beside home shows, on an iPad.
+    private var shownSessionId: String?
     private var preparesArchives = false
-    private var accountControl: HomeAccountControl?
+    private var switcher: AccountSwitcher?
+    /// The list's room under the bar and above the toolbar, as home last
+    /// stood with it (`HomeListRoom`).
+    private var room: HomeListRoom?
+    /// On top of the stack, neither coming nor going.
+    private var standing = false
+    /// Settings and compose at the foot, as the iPad's sidebar has them.
+    private(set) lazy var bottomBar = SidebarBottomBar(
+        composeTitle: Strings.Tablet.newSession,
+        onSettings: { [weak self] in self?.openSettings() },
+        onCompose: { [weak self] in self?.compose() }
+    )
+    /// The list whose foot the bottom bar shades.
+    private weak var barFollows: UIScrollView?
 
     public init(context: AppContext, session: AccountSession) {
         self.context = context
@@ -58,27 +75,19 @@ public final class HomeViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(Palette.groupedBackground)
-        // OnboardingHeader's title, which scales; the rows below don't yet.
-        setScaledTitleView(titleView)
-        showsBackTitle()
-        header.isHidden = true
-        header.settingsButton.addAction(UIAction { [weak self] _ in self?.openSettings() }, for: .primaryActionTriggered)
-        header.searchButton.accessibilityIdentifier = "stem-search"
-        header.searchButton.addAction(UIAction { [weak self] _ in
-            (self?.content as? StemCellsHomeViewController)?.openSearch()
-        }, for: .primaryActionTriggered)
-        header.filterButton.menu = filterMenu()
-        header.filterButton.showsMenuAsPrimaryAction = true
-        header.filterButton.preferredMenuElementOrder = .fixed
-        dockView.isHidden = true
-        view.addSubview(dockView)
-        view.addSubview(header)
-        accountControl = HomeAccountControl(context: context, controller: self, header: header)
+        // No ground as the iPad's sidebar, where the system's sidebar shows.
+        applyGround()
+        registerForTraitChanges([SidebarColumnTrait.self]) { (self: Self, _) in
+            self.applyGround()
+            self.updateNavigation(animated: false)
+        }
+        bottomBar.isHidden = true
+        view.addSubview(bottomBar)
+        minimalBackButton()
+        switcher = AccountSwitcher(context: context, controller: self)
         let pipeline = ApplyPipeline<HomeDerivation.Input, HomeDerivation.Applied, HomeUpdate>(
             input: HomeDerivation.Input(
                 expandedProjects: context.account.localSettings.expandedProjects,
-                includesDock: true,
                 // In the screens' language; a new one builds home again.
                 unknownMachine: Strings.Home.unknownMachine
             ),
@@ -98,17 +107,25 @@ public final class HomeViewController: UIViewController {
         pipeline.followDrafts(session.homeFeed, into: \.draftSessionIds)
         self.pipeline = pipeline
         observation = pipeline.observation
-        // Tablet (HappyUI/Tablet): the shell flips this with the window's width.
-        registerForTraitChanges([TabletLayoutTrait.self]) { (self: Self, _) in self.updateNavigation(animated: false) }
-        // A new text size: the dock's text heights are made again.
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) { (self: Self, _) in
-            self.view.setNeedsLayout()
+        // The link as home's title says it, and as this account's chats do.
+        linkWatch = LegacyLink.link(for: session).watch { [weak self] in self?.headerState = $0 }
+        networkWatch = NetworkPath.shared.watch { [weak self] satisfied in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let back = satisfied && !self.networkPath
+                self.networkPath = satisfied
+                // Back from airplane mode: reconnect, and send what waited, now.
+                if back, self.isCurrentAccount { Task { [session = self.session] in await session.networkReturned() } }
+            }
         }
-        // The stream ends when the session stops.
-        let statusUpdates = session.statusUpdates
+        // An archive, leave or delete refused with no screen waiting on it
+        // (sent after a relaunch, or once back online): put back already,
+        // and said here, once. The stream ends when the session stops.
+        let intents = session.sync.intents
         Task { @MainActor [weak self] in
-            for await status in statusUpdates {
-                self?.header.status = status
+            for await rejection in await intents.rejections() where !rejection.heard {
+                guard let self, self.isCurrentAccount, let front = HomeSessionActions.front(of: self.view.window) else { continue }
+                Alerts.show(Strings.Common.error, HomeSessionActions.message(SessionActionError(refusal: rejection.reason), rejection.intent.kind), on: front)
             }
         }
         // sync.ts `nativeUpdateSync`: asked at start and whenever the app
@@ -118,14 +135,21 @@ public final class HomeViewController: UIViewController {
         // Midnight, a new time zone, a clock set by hand: the stamps are
         // written again, off the main thread.
         NotificationCenter.default.addObserver(self, selector: #selector(clockChanged), name: UIApplication.significantTimeChangeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(rendererChanged), name: HomeRendererPreference.didChange, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(stemCellsChanged), name: StemCellsPreference.didChange, object: nil)
     }
 
-    /// The filter's third choice, this phone's own and never in production:
-    /// a paired computer's Stem Cells sidebar instead of the session list.
-    private var showsStemCells: Bool {
-        StemCellsPreference(variant: context.variant).isEnabled
+    private func applyGround() {
+        view.backgroundColor = traitCollection.isSidebarColumn ? .clear : UIColor(Palette.groupedBackground)
+    }
+
+    /// Something can be started from compose: a computer is linked and,
+    /// where a computer is a home of its own, one is reachable. The bar
+    /// shows compose only then.
+    var canCompose: Bool {
+        switch state {
+        case nil, .link?: false
+        case .offline?: !Preference(variant: context.variant).isAvailable
+        default: true
+        }
     }
 
     deinit {
@@ -149,33 +173,49 @@ public final class HomeViewController: UIViewController {
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        rendererChanged()
+        prepareArchivesIfNeeded()
         // The server may have changed on a screen pushed from here.
         updateNavigation(animated: animated)
+        HomeToolbar.show(for: self, animated: animated)
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        #if DEBUG
+        launchCall()
+        #endif
+        standing = true
+        // The bar and the toolbar are where home rests: the list's room is
+        // read from them again.
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        // Screens pushed from here have the ordinary bar.
-        if navigationController?.topViewController !== self {
-            navigationController?.setNavigationBarHidden(false, animated: animated)
-        }
+        standing = false
+        HomeToolbar.leave(self, animated: animated)
+    }
+
+    public override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        // UIKit doesn't always lay home out after the toolbar's return.
+        view.setNeedsLayout()
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // The dock's text heights for this width and text size, made off
-        // the main thread before the composer opens.
-        dock?.prepareText(width: view.bounds.width, text: TextEnvironment(traitCollection))
-        let showsDock = showsStemCells || (state != nil && state != .link)
-        let layout = HomeScreenLayout(
-            size: view.bounds.size,
-            safeArea: LayoutInsets(view.safeAreaInsets),
-            dock: showsDock ? HomeDockLayout.Metrics.contentInset : 0
-        )
-        header.frame = layout.header
-        dockView.frame = view.bounds
-        applyInsets(layout.insets)
+        switcher?.layout()
+        var control: CGRect?
+        if !bottomBar.isHidden {
+            let bar = bottomBar.layout(size: view.bounds.size, safeArea: LayoutInsets(view.safeAreaInsets))
+            bottomBar.apply(bar, in: view.bounds)
+            control = bar.bar
+        }
+        followList()
+        let room = HomeListRoom(size: view.bounds.size, safeArea: LayoutInsets(view.safeAreaInsets), control: control, standing: standing, kept: room)
+        self.room = room
+        applyInsets(room.insets)
     }
 
     private var isCurrentAccount: Bool {
@@ -185,14 +225,6 @@ public final class HomeViewController: UIViewController {
     /// Returns how many rows it touched.
     private func apply(_ update: HomeUpdate) -> Int {
         grouping = update.grouping
-        if let snapshot = update.dock {
-            if let dock {
-                dock.update(snapshot)
-            } else {
-                dock = HomeDockController(restingView: dockView, host: self, context: context, session: session, snapshot: snapshot)
-                view.setNeedsLayout()
-            }
-        }
         let touched = update.contentChanged ? show(update) : 0
         (content as? SessionListViewController)?.setArchiveModels(update.archiveModels, settings: update.archiveSettings)
         prepareArchivesIfNeeded()
@@ -200,7 +232,7 @@ public final class HomeViewController: UIViewController {
     }
 
     private func prepareArchivesIfNeeded() {
-        let wanted = state?.kind == .list && context.account.localSettings.homeListRenderer == .ultraList && !traitCollection.isTabletLayout
+        let wanted = state?.kind == .list
         guard wanted != preparesArchives else { return }
         preparesArchives = wanted
         pipeline?.update { $0.preparesArchives = wanted }
@@ -216,14 +248,10 @@ public final class HomeViewController: UIViewController {
     /// padding as safe area, as SessionsListWrapper pads them.
     private func applyInsets(_ insets: HomeContentInsets) {
         guard let content else { return }
-        let floating = showsStemCells || state != .link
+        let floating = true
         if let list = content as? SessionListViewController {
             list.contentInsets = insets
             setAdditionalSafeArea(.zero, on: list)
-        } else if let stemCells = content as? StemCellsHomeViewController {
-            stemCells.header = header
-            stemCells.contentInsets = insets
-            setAdditionalSafeArea(.zero, on: stemCells)
         } else {
             let extra = floating ? UIEdgeInsets(insets.additionalSafeArea(over: LayoutInsets(view.safeAreaInsets))) : .zero
             setAdditionalSafeArea(extra, on: content)
@@ -238,20 +266,12 @@ public final class HomeViewController: UIViewController {
         let state = update.content
         let previous = self.state
         self.state = state
-        lastUpdate = update
-        if showsStemCells {
-            if !(content is StemCellsHomeViewController) { embed(StemCellsHomeViewController(context: context), animated: previous != nil) }
-            if update.kindChanged || previous == nil { updateNavigation(animated: previous != nil) }
-            return 0
-        }
-        // The scrim is for a list that scrolls under the dock.
-        dockView.showsScrim = state.kind == .list
         var rows = 0
         switch (previous, state) {
-        case (.offline?, .offline(let choices, let hasArchived)):
-            let checklist = content as? OfflineChecklistViewController
-            if checklist?.choices != choices { checklist?.choices = choices }
-            if checklist?.hasArchived != hasArchived { checklist?.hasArchived = hasArchived }
+        case (.loading?, .loading), (.link?, .link), (.offline?, .offline), (.loading?, .link), (.link?, .loading),
+             (.loading?, .offline), (.offline?, .loading), (.link?, .offline), (.offline?, .link):
+            // One notice in place, its words changed.
+            (content as? HomeNoticeViewController)?.kind = Self.notice(state)
         case (.list?, .list(let model)):
             rows = (content as? SessionListViewController)?.apply(model, changeset: update.changeset, animated: view.window != nil) ?? 0
         default:
@@ -259,17 +279,16 @@ public final class HomeViewController: UIViewController {
             rows = state.list?.rows.count ?? 0
         }
         if update.kindChanged { updateNavigation(animated: previous != nil) }
+        #if DEBUG
+        if standing { launchCall() }
+        #endif
         return rows
     }
 
     private func makeContent(for update: HomeUpdate) -> UIViewController {
         switch update.content {
-        case .loading:
-            LoadingViewController()
-        case .link:
-            LinkComputerViewController(context: context, session: session)
-        case .offline(let choices, let hasArchived):
-            OfflineChecklistViewController(context: context, session: session, choices: choices, hasArchived: hasArchived)
+        case .loading, .link, .offline:
+            HomeNoticeViewController(context: context, session: session, kind: Self.notice(update.content))
         case .noSessions:
             NoSessionsViewController(context: context, session: session)
         case .list(let model):
@@ -277,43 +296,35 @@ public final class HomeViewController: UIViewController {
         }
     }
 
+    /// What home says in place of the list, under its own bar.
+    private static func notice(_ content: HomeContent) -> HomeNoticeViewController.Kind {
+        switch content {
+        case .link: .noComputer
+        case .offline(let choices, let hasArchived): .offline(choices, hasArchived: hasArchived)
+        default: .connecting
+        }
+    }
+
     private func makeList(_ model: HomeListModel, changeset: RowChangeset) -> SessionListViewController {
         let controller = SessionListViewController(context: context, session: session)
+        controller.selectedSessionId = shownSessionId
+        // ProjectRow's `+` (ProjectHomeList.tsx `createWorkspace`): the
+        // draft moves to the project, asking for a new workspace, and an
+        // empty chat opens on it.
         controller.onCreateWorkspace = { [weak self] origin in
-            self?.dock?.createWorkspace(origin) ?? false
+            guard let self, canCompose else { return false }
+            NewSessionDraftStore.shared(for: context.account.localSettings).prepareWorkspace(origin)
+            compose()
+            return true
         }
         controller.onExpandedProjectsChange = { [weak self] in self?.expandedProjectsChanged() }
         controller.apply(model, changeset: changeset, animated: false)
         return controller
     }
 
-    @objc private func stemCellsChanged() {
-        guard let lastUpdate else { return }
-        if showsStemCells {
-            guard !(content is StemCellsHomeViewController) else { return }
-            embed(StemCellsHomeViewController(context: context), animated: true)
-        } else {
-            guard content is StemCellsHomeViewController else { return }
-            if case .list(let model) = lastUpdate.content {
-                embed(makeList(model, changeset: RowChangeset()), animated: true)
-            } else {
-                embed(makeContent(for: lastUpdate), animated: true)
-            }
-        }
-        updateNavigation(animated: false)
-    }
-
-    @objc private func rendererChanged() {
-        prepareArchivesIfNeeded()
-        guard isCurrentAccount, let list = content as? SessionListViewController,
-              list.rendererPreference != context.account.localSettings.homeListRenderer else { return }
-        embed(makeList(list.model, changeset: RowChangeset()), animated: false)
-        updateNavigation(animated: false)
-    }
-
     private func embed(_ next: UIViewController, animated: Bool) {
         let previous = content
-        (previous as? SessionListViewController)?.deactivateRenderer()
+        (previous as? SessionListViewController)?.deactivate()
         content = next
         previous?.willMove(toParent: nil)
         addChild(next)
@@ -321,7 +332,7 @@ public final class HomeViewController: UIViewController {
         next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let swap = {
             previous?.view.removeFromSuperview()
-            self.view.insertSubview(next.view, belowSubview: self.dockView)
+            self.view.insertSubview(next.view, at: 0)
         }
         if animated {
             UIView.transition(with: view, duration: 0.25, options: .transitionCrossDissolve, animations: swap)
@@ -333,39 +344,45 @@ public final class HomeViewController: UIViewController {
         view.setNeedsLayout()
     }
 
-    /// The link screen has happy-app's onboarding header: no title, the
-    /// custom server under it, and a gear to the onboarding settings. Every
-    /// other state hides the bar for the floating home header.
+    /// Home's own title and buttons in the bar, whatever it shows.
     private func updateNavigation(animated: Bool) {
         guard let state else { return }
-        let floating = showsStemCells || state != .link
-        // Tablet (HappyUI/Tablet): beside the sidebar the index route draws
-        // nothing, nor its header and dock (MainView.tsx `isTablet`).
-        let blank = floating && traitCollection.isTabletLayout
-        content?.view.isHidden = blank
-        header.isHidden = !floating || blank
-        // Stem Cells: search and the filter in the pill, settings behind the mark.
-        header.stemCellsActions = showsStemCells
-        if showsStemCells != (accountControl?.opensSettings != nil) {
-            accountControl?.opensSettings = showsStemCells ? { [weak self] in self?.openSettings() } : nil
-        }
-        dock?.isAvailable = floating && !blank && !showsStemCells
-        if navigationController?.topViewController === self {
-            navigationController?.setNavigationBarHidden(floating, animated: animated)
-        }
+        let floating = true
         if floating {
-            titleView.title = nil
-            titleView.subtitle = nil
-            navigationItem.rightBarButtonItem = nil
-        } else {
-            titleView.title = nil
-            titleView.subtitle = context.customServerHost
-            navigationItem.rightBarButtonItem = settingsBarButton(action: #selector(openOnboardingSettings))
+            let sidebar = traitCollection.isSidebarColumn
+            navigationItem.leftBarButtonItem = switcher?.barItem
+            var items: [HeaderBar.Trailing: UIBarButtonItem] = sidebar ? [.filter: filterItem] : [.filter: filterItem, .settings: settingsItem]
+            // Voice, as on an agent's home: once a computer is linked.
+            if !sidebar, mayCall { items[.call] = callItem }
+            bottomBar.isHidden = !sidebar
+            bottomBar.showsCompose = canCompose
+            // The same items each time: a button rebuilt under a finger
+            // drops its tap, and home updates with every connection change.
+            let toolbar = canCompose && !sidebar ? composeItems : nil
+            if toolbarItems != toolbar { toolbarItems = toolbar }
+            navigationItem.rightBarButtonItems = HeaderBar.trailing(items)
+            if navigationController?.topViewController === self { HomeToolbar.show(for: self, animated: animated) }
         }
-        // Not `sizeToFit`, which would hold a longer server to the width of
-        // the one before it.
-        titleView.frame.size = titleView.intrinsicContentSize
         view.setNeedsLayout()
+    }
+
+    /// The bottom bar shades the foot of the list on show, the first
+    /// scroll view in it (UltraList's own, which a toolbar finds too).
+    private func followList() {
+        let list = bottomBar.isHidden ? nil : content.flatMap { Self.firstScrollView(in: $0.view) }
+        guard list !== barFollows else { return }
+        barFollows = list
+        bottomBar.follow(list)
+    }
+
+    private static func firstScrollView(in view: UIView) -> UIScrollView? {
+        var queue = [view]
+        while !queue.isEmpty {
+            let next = queue.removeFirst()
+            if let scroll = next as? UIScrollView { return scroll }
+            queue.append(contentsOf: next.subviews)
+        }
+        return nil
     }
 
     /// MainView.tsx `HeaderRight`: the grouping choice and a way to the
@@ -385,24 +402,10 @@ public final class HomeViewController: UIViewController {
             (.flat, Strings.SessionsFilter.flatList),
             (.project, Strings.SessionsFilter.groupByProject),
         ]
-        // Stem Cells, where this build offers it, stands in for the list
-        // while it is on; picking a grouping goes back to the list.
-        let stemCells = StemCellsPreference(variant: context.variant)
-        var choices: [UIMenuElement] = options.map { mode, title in
-            UIAction(title: title, state: !stemCells.isEnabled && current == mode ? .on : .off) { [weak self] _ in
-                if stemCells.isEnabled {
-                    stemCells.isEnabled = false
-                    NotificationCenter.default.post(name: StemCellsPreference.didChange, object: nil)
-                }
+        let choices: [UIMenuElement] = options.map { mode, title in
+            UIAction(title: title, state: current == mode ? .on : .off) { [weak self] _ in
                 self?.session.updateSettings(["sessionListGrouping": .string(mode.rawValue)])
             }
-        }
-        if stemCells.isAvailable {
-            choices.append(UIAction(title: Strings.StemCells.filterTitle, state: stemCells.isEnabled ? .on : .off) { _ in
-                guard !stemCells.isEnabled else { return }
-                stemCells.isEnabled = true
-                NotificationCenter.default.post(name: StemCellsPreference.didChange, object: nil)
-            })
         }
         let grouping = UIMenu(
             title: Strings.SessionsFilter.groupingTitle,
@@ -417,243 +420,96 @@ public final class HomeViewController: UIViewController {
         return [grouping, UIMenu(options: .displayInline, children: [appearance])]
     }
 
-    @objc private func openOnboardingSettings() {
-        navigationController?.pushViewController(OnboardingSettingsViewController(context: context), animated: true)
+    /// What the title says of the account's link (`LegacyLink`): the
+    /// account's name while it is online, else the status in its place.
+    /// Not private, so a test can flip it.
+    var headerState: Strings.HeaderStatus.State = .online {
+        didSet { if headerState != oldValue { switcher?.link = headerState } }
     }
+    private var linkWatch: Watch?
+
+    /// Whether the phone has a way out at all (`NetworkPath`): its return
+    /// reconnects at once.
+    private var networkPath = NetworkPath.shared.isSatisfied
+    private var networkWatch: NetworkPathWatch?
+
+    private lazy var settingsItem = HeaderBar.settingsItem { [weak self] in self?.openSettings() }
+    private lazy var callItem = HeaderBar.callItem { [weak self] in self?.startCall() }
+
+    /// A call has something to talk about once a computer is linked.
+    private var mayCall: Bool {
+        switch state {
+        case nil, .link?: false
+        default: true
+        }
+    }
+
+    private func startCall() {
+        CallController.shared.start(account: session, from: self)
+    }
+
+    #if DEBUG
+    /// Screenshots, as on an agent's home: `HAPPY_CALL_FIXTURE` draws the
+    /// bar from a script, `HAPPY_CALL_TAP` presses the voice button once.
+    private static var launchedCall = false
+    private func launchCall() {
+        guard !Self.launchedCall, mayCall else { return }
+        defer { Self.launchedCall = true }
+        let environment = ProcessInfo.processInfo.environment
+        CallController.shared.applyTestEnvironment { [weak self] in self?.startCall() }
+        let delay = environment["HAPPY_CALL_DELAY"].flatMap(Double.init) ?? 0
+        if let fixture = environment["HAPPY_CALL_FIXTURE"] {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self else { return }
+                CallController.shared.showFixture(fixture, from: self)
+            }
+        } else if environment["HAPPY_CALL_TAP"] == "1" {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                self?.startCall()
+            }
+        }
+    }
+    #endif
+
+    private lazy var composeItems: [UIBarButtonItem] = {
+        let item = HeaderBar.composeItem { [weak self] in self?.compose() }
+        item.sharesBackground = false
+        return [.flexibleSpace(), item]
+    }()
+
+    private lazy var filterItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(image: .icon(.ionicons("filter"), size: 22), menu: filterMenu())
+        item.accessibilityLabel = Strings.Home.filterTitle
+        // As `HeaderBar`'s own items are named, so a test finds it without
+        // depending on the label's language.
+        item.accessibilityIdentifier = "filter"
+        item.preferredMenuElementOrder = .fixed
+        return item
+    }()
 
     private func openSettings() {
         push(.settings, context: context)
     }
-}
 
-final class LoadingViewController: UIViewController {
-    override func loadView() {
-        view = LoadingView()
+    /// The bar's compose: an empty chat, whose first send starts the
+    /// session on the machine and folder picked last.
+    func compose() {
+        guard canCompose, let navigation = navigationController, navigation.topViewController === self,
+              navigation.transitionCoordinator == nil else { return }
+        let chat = LegacyChatViewController(context: context, session: session, sessionId: ComposeChat.makeId())
+        // The keyboard first, then the push in its frame (`KeyboardPush`).
+        KeyboardPush.push(chat, on: navigation)
     }
 }
 
-/// OnboardingLinkComputer from components/onboarding/LinkComputer.tsx.
-/// Scanning opens once both boxes are ticked, and the ticks are kept until
-/// logout. A link that went through keeps the button busy until the
-/// computer arrives and home swaps this screen out, or for ten seconds if
-/// it never does. A failed one says so on the line above the button. The
-/// only way back is the gear's "Log out and start over".
-final class LinkComputerViewController: UIViewController {
-    static let machineArrivalTimeout: Duration = .seconds(10)
-
-    private let context: AppContext
-    private let session: AccountSession
-    private let content = LinkComputerContentView()
-    private lazy var screen = OnboardingScreenView(
-        content: content,
-        primary: RoundButton(title: Strings.Onboarding.scanButton),
-        secondary: RoundButton(title: Strings.Onboarding.pasteLink, size: .normal, display: .inverted)
-    )
-    /// The approval request is in flight.
-    private var linking = false
-    /// Approved; waiting for the computer to sync in.
-    private var approved = false
-    private var approvalTimeout: Task<Void, Never>?
-
-    init(context: AppContext, session: AccountSession) {
-        self.context = context
-        self.session = session
-        super.init(nibName: nil, bundle: nil)
-        followsTextSize()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func loadView() {
-        view = screen
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        screen.primary.loadingTitle = Strings.Onboarding.linking
-        screen.primary.onTap = { [weak self] in self?.scan() }
-        screen.secondary.onTap = { [weak self] in self?.paste() }
-        screen.help.onTap = { [weak self] in
-            guard let self else { return }
-            Alerts.help(on: self)
-        }
-        content.onOpenWebsite = {
-            UIApplication.shared.open(Strings.Onboarding.desktopURL)
-        }
-        let saved = context.account.localSettings.linkComputerChecklist
-        content.ticked = Set(LinkComputerContentView.Step.allCases.filter {
-            $0 == .install ? saved.install : saved.open
-        })
-        content.onToggle = { [weak self] ticked in
-            self?.context.account.localSettings.linkComputerChecklist = LinkChecklist(
-                install: ticked.contains(.install),
-                open: ticked.contains(.open)
-            )
-            self?.update()
-        }
-        update()
-    }
-
-    private var busy: Bool {
-        linking || approved
-    }
-
-    private func update() {
-        let ready = content.ticked == Set(LinkComputerContentView.Step.allCases)
-        screen.primary.isLoading = busy
-        screen.primary.isEnabled = !busy && ready
-        screen.secondary.isEnabled = !busy
-        content.isEnabled = !busy
-    }
-
-    private func scan() {
-        content.error = nil
-        Task { @MainActor in
-            guard let text = await PairingFlow.scan(.terminal, from: self) else { return }
-            await link(text)
-        }
-    }
-
-    private func paste() {
-        content.error = nil
-        Task { @MainActor in
-            let text = await Alerts.prompt(
-                Strings.Onboarding.pasteLinkTitle,
-                Strings.Onboarding.pasteLinkMessage,
-                placeholder: "happy://terminal?...",
-                confirmTitle: Strings.Onboarding.pasteLinkConfirm,
-                on: self
-            )
-            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
-            await link(text)
-        }
-    }
-
-    private func link(_ text: String) async {
-        guard !busy else { return }
-        if DirectPairingFlow.openIfDirect(text, context: context, on: self) { return }
-        linking = true
-        update()
-        let outcome = await PairingFlow.approve(text, expecting: .terminal, session: session)
-        linking = false
-        switch outcome {
-        case .approved:
-            PairingFlow.report(outcome, kind: .terminal, on: self)
-            approved = true
-            approvalTimeout?.cancel()
-            approvalTimeout = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: Self.machineArrivalTimeout)
-                guard !Task.isCancelled, let self else { return }
-                approved = false
-                update()
-            }
-        case .failed:
-            content.error = Strings.Onboarding.linkFailed
-            UIAccessibility.post(notification: .announcement, argument: Strings.Onboarding.linkFailed)
-        case .invalidLink, .terminalNeedsUpdate:
-            // These need more than one line, and scanning again won't help.
-            PairingFlow.report(outcome, kind: .terminal, on: self)
-        }
-        update()
-    }
-}
-
-/// LinkComputerChecklist from components/onboarding/LinkComputer.tsx:
-/// computers are linked but none is reachable. The install box is already
-/// ticked; the job now is to get Happy running again.
-final class OfflineChecklistViewController: UIViewController {
-    var choices: [MachineChoice] {
-        didSet { applyChoices() }
-    }
-
-    /// Offers "Show archived", which turns the archive on and so lists it.
-    var hasArchived: Bool {
-        didSet { applyChoices() }
-    }
-
-    private let context: AppContext
-    private let session: AccountSession
-    private let checklist = OfflineChecklistView()
-    private var linking = false
-    private var approved = false
-    private var approvalTimeout: Task<Void, Never>?
-
-    init(context: AppContext, session: AccountSession, choices: [MachineChoice], hasArchived: Bool = false) {
-        self.context = context
-        self.session = session
-        self.choices = choices
-        self.hasArchived = hasArchived
-        super.init(nibName: nil, bundle: nil)
-        followsTextSize()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func loadView() {
-        view = checklist
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        checklist.troubleshoot.onTap = { [weak self] in
-            guard let self else { return }
-            navigationController?.pushViewController(TroubleshootViewController(context: context, session: session), animated: true)
-        }
-        checklist.linkAnother.onTap = { [weak self] in self?.scan() }
-        checklist.showArchived.onTap = { [weak self] in
-            self?.session.updateSettings(["hideInactiveSessions": .bool(false)])
-        }
-        applyChoices()
-        update()
-    }
-
-    private func applyChoices() {
-        guard isViewLoaded else { return }
-        checklist.showsArchivedButton = hasArchived
-        if choices.count == 1 {
-            checklist.title = Strings.Onboarding.offlineTitleOne(name: choices[0].name)
-            checklist.linkedTitle = Strings.Onboarding.offlineLinkedStep(name: choices[0].name)
-        } else {
-            checklist.title = Strings.Onboarding.offlineTitleMany
-            checklist.linkedTitle = Strings.Onboarding.offlineLinkedStepMany(count: choices.count)
-        }
-    }
-
-    private func update() {
-        checklist.linkAnother.isLoading = linking || approved
-        checklist.linkAnother.title = approved ? Strings.Onboarding.linking : Strings.Onboarding.linkAnother
-    }
-
-    private func scan() {
-        Task { @MainActor in
-            guard let text = await PairingFlow.scan(.terminal, from: self), !linking, !approved else { return }
-            if DirectPairingFlow.openIfDirect(text, context: context, on: self) { return }
-            linking = true
-            update()
-            let outcome = await PairingFlow.approve(text, expecting: .terminal, session: session)
-            linking = false
-            // No inline error line here: failures are alerts, as in happy-app.
-            PairingFlow.report(outcome, kind: .terminal, on: self)
-            if outcome == .approved { startWaitingForComputer() }
-            update()
-        }
-    }
-
-    private func startWaitingForComputer() {
-        approved = true
-        approvalTimeout?.cancel()
-        approvalTimeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: LinkComputerViewController.machineArrivalTimeout)
-            guard !Task.isCancelled, let self else { return }
-            approved = false
-            update()
-        }
+extension LegacyHomeViewController: MainPanelFollowing {
+    /// Beside the main panel, the chat it shows keeps its row selected
+    /// (SessionsList.tsx `selectedSessionId`).
+    func mainPanelDidShow(_ root: UIViewController?) {
+        shownSessionId = root.flatMap(TabletRoutes.route(of:))?.sessionId
+        (content as? SessionListViewController)?.selectedSessionId = shownSessionId
     }
 }
 
@@ -701,8 +557,8 @@ final class TroubleshootViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = Strings.Troubleshoot.title
-        guide.onOpenWebsite = {
-            UIApplication.shared.open(Strings.Onboarding.desktopURL)
+        guide.onOpenWebsite = { [weak self] in
+            self?.openBrowser(Strings.Onboarding.desktopURL)
         }
         prompt.button.onTap = { [weak self] in self?.copyPrompt() }
     }

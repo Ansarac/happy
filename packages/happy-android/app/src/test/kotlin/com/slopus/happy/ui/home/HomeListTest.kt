@@ -123,14 +123,15 @@ class HomeListTest {
         assertNull(derive(inputs(listOf(cli("a", noon)))).offlineBanner)
     }
 
-    /** index.tsx shouldShowFirstRunInstall: no computer at all, and the link page takes over even with sessions listed. */
-    @Test fun noComputerLinkedShowsTheLinkPageOverSessions() {
+    /**
+     * Unlike happy-app's shouldShowFirstRunInstall, no computer linked takes nothing over:
+     * cached sessions list, and only an empty home gets the link state.
+     */
+    @Test fun noComputerLinkedStillListsSessions() {
         val unlinked = derive(inputs(listOf(cli("a", noon)), machines = emptyList()))
         assertEquals(HomeEmptyState.List, unlinked.emptyState)
-        assertTrue(unlinked.showsInstallStep)
-        assertTrue(derive(inputs(emptyList(), machines = emptyList())).showsInstallStep)
-        // An offline computer is still linked.
-        assertFalse(derive(inputs(listOf(cli("a", noon)), machines = listOf(offline))).showsInstallStep)
+        assertTrue(unlinked.rows.isNotEmpty())
+        assertEquals(HomeEmptyState.Link, derive(inputs(emptyList(), machines = emptyList())).emptyState)
     }
 
     @Test fun offlinePlaqueNamesNoMachineWhenThereAreSeveral() {
@@ -198,6 +199,35 @@ class HomeListTest {
         assertTrue(live.active)
         assertTrue(live.thinking)
         assertSame(live, live.withPresence(com.slopus.happy.sync.SessionPresence(true, 5, true, 5)))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun leavingTheHappyAccountReleasesItsListAndDoesNotReviveItOnSettingsChanges() = runTest {
+        val snapshots = MutableStateFlow<HomeSnapshot?>(null)
+        val settings = MutableStateFlow(Settings.Defaults)
+        val model = HomeListModel(
+            snapshots = snapshots,
+            settings = settings,
+            localSettings = MutableStateFlow(LocalSettingsValues.Defaults),
+            unreadSessionIds = MutableStateFlow(emptySet()),
+            archivingSessionIds = MutableStateFlow(emptySet()),
+            scope = backgroundScope,
+            dispatcher = UnconfinedTestDispatcher(testScheduler),
+            zone = { zone },
+        )
+        snapshots.value = HomeSnapshot(listOf(cli("account-a", noon)), listOf(online))
+        assertEquals(listOf("chat:account-a:last"), shape(model.state.value!!))
+
+        // Opening an agent connection must release the old sessions and their metadata.
+        snapshots.value = null
+        assertNull(model.state.value)
+        settings.value = Settings.Defaults.copy(hideInactiveSessions = false)
+        assertNull(model.state.value)
+
+        snapshots.value = HomeSnapshot(emptyList(), emptyList(), ready = false)
+        assertNull(model.state.value)
+        snapshots.value = HomeSnapshot(listOf(cli("account-b", noon)), listOf(online))
+        assertEquals(listOf("chat:account-b:last"), shape(model.state.value!!))
     }
 
     private class FakeActions(
@@ -310,11 +340,4 @@ class HomeListTest {
         assertEquals("12/31/25", formatSessionListTimestamp(LocalDate.of(2025, 12, 31).atStartOfDay(zone).toInstant().toEpochMilli(), now, zone, Locale.US))
     }
 
-    @Test fun headerShowsOnlyAnUnhealthySocket() {
-        assertFalse(shouldShowHomeConnectionStatus(ConnectionStatus.CONNECTED))
-        assertTrue(shouldShowHomeConnectionStatus(ConnectionStatus.CONNECTING))
-        assertTrue(shouldShowHomeConnectionStatus(ConnectionStatus.DISCONNECTED))
-        assertTrue(shouldShowHomeConnectionStatus(ConnectionStatus.ERROR))
-        assertFalse(shouldShowHomeConnectionStatus(ConnectionStatus.ERROR, hasCustomSubtitle = true))
-    }
 }

@@ -15,13 +15,14 @@ import com.slopus.happy.diff.DiffLayout
 import com.slopus.happy.diff.DiffLineType
 import com.slopus.happy.diff.SpanKind
 import com.slopus.happy.ui.theme.HappyTheme
-import com.slopus.happy.ui.theme.PlexMono
+import com.slopus.happy.ui.theme.AppMono
 import com.slopus.happy.ui.theme.RnLineHeightStyle
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 object DiffTags {
     const val CHUNK = "diff.chunk"
+    const val NEW_FILE = "diff.newFile"
     const val FILE = "diff.file"
     const val GUTTER = "diff.gutter"
     const val LINE = "diff.line"
@@ -33,6 +34,10 @@ object DiffTags {
     const val IMAGE = "diff.image"
     const val CHEVRON = "diff.chevron"
     const val SIZE_HINT = "diff.sizeHint"
+    const val OPEN_FILE = "diff.openFile"
+    const val COPYABLE = "diff.copyable"
+    const val COPY = "diff.copy"
+    const val MARKDOWN_FACE = "diff.markdownFace"
     const val SPINNER = "diff.spinner"
     const val SYNTAX_PENDING = "diff.syntaxPending"
     const val SYNTAX_READY = "diff.syntaxReady"
@@ -128,7 +133,7 @@ fun diffPalette(): DiffPalette {
 @Immutable
 data class DiffMetrics(val fontSize: Float, val lineHeight: Dp, val charWidth: Dp) {
     /** Mono at [fontSize], every line [lineHeight] high. */
-    val code: TextStyle get() = TextStyle(fontFamily = PlexMono, fontSize = fontSize.sp, lineHeight = lineHeight.value.sp, lineHeightStyle = RnLineHeightStyle)
+    val code: TextStyle get() = TextStyle(fontFamily = AppMono, fontSize = fontSize.sp, lineHeight = lineHeight.value.sp, lineHeightStyle = RnLineHeightStyle)
 
     /** Line numbers and hunk headers: one size down, same line height. */
     val small: TextStyle get() = code.copy(fontSize = (fontSize - 1).sp)

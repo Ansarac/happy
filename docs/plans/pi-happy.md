@@ -242,6 +242,17 @@ the Expo project belongs to upstream.
 - One Happy session per pi session file across `/resume`.
 - Images typed in pi's terminal are not forwarded to the phone.
 
+### Next: stop depending on `packages/happy-agent`
+Upstream deleted `packages/happy-agent` (e46a907d2, 2026-11-05, with the React
+Native app). The fork kept it when `main` was synced to upstream only because
+pi-happy imports it: `extensions/credentials.ts`,
+`extensions/happy-session-client.ts` (encryption, credentials), its build,
+typecheck and test scripts (`pnpm --filter happy-agent run build`),
+`scripts/bundle.mjs`, and the path filter in
+`.github/workflows/pi-happy-package.yml`. Move the few pieces pi-happy uses into
+`packages/pi-happy` (or `packages/happy-wire` where upstream already has them),
+then remove `packages/happy-agent` and its line in `pnpm-workspace.yaml`.
+
 ## Open questions
 
 - Should phone RPC (bash, file write) be opt-in for pi sessions? Today Claude

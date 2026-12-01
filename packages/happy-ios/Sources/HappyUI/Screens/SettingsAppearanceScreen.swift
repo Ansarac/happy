@@ -7,11 +7,15 @@ import UIKit
 
 /// Settings › Appearance (app/(app)/settings/appearance.tsx), iOS rows only:
 /// theme, language, chat, avatars, input and display. The web-only rows
-/// (Enter to send, command palette) are left out, as on an iPhone.
+/// (Enter to send, command palette) are left out, as on an iPhone. So is
+/// Avatar Style: every avatar without a picture wears its placeholder
+/// (`AvatarPlaceholder`) whichever style is set, so only Black & White
+/// Avatars changes how they look, and this app's own Animated Avatars
+/// (`LiveAvatars`, off by default), which moves them. Display ends with
+/// this app's Shimmer in Low Power Mode (`LowPowerShimmer`, off by default).
 public final class SettingsAppearanceViewController: UIViewController {
     private enum Dropdown {
         case bubbleColor
-        case avatarStyle
     }
 
     private let context: AppContext
@@ -41,7 +45,7 @@ public final class SettingsAppearanceViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = Strings.Settings.appearance
-        showsBackTitle()
+        minimalBackButton()
         observation = session.store.observeSettings { [weak self] snapshot in
             let settings = AccountSettings(snapshot)
             guard let self, settings != self.settings else { return }
@@ -84,48 +88,6 @@ public final class SettingsAppearanceViewController: UIViewController {
                 self?.cycleTheme()
             },
         ]))
-
-        let renderer = context.account.localSettings.homeListRenderer
-        let rendererRow = ItemRowView(
-            title: Strings.HomeRenderer.title,
-            subtitle: Strings.HomeRenderer.description,
-            detail: renderer.rawValue,
-            icon: ItemIcon(.ionicons("list-outline"), tint: connecting)
-        ) { [weak self] in
-            guard let self else { return }
-            let alert = UIAlertController(title: Strings.HomeRenderer.title, message: nil, preferredStyle: .alert)
-            for choice in HomeListRenderer.allCases {
-                let action = UIAlertAction(title: choice.rawValue, style: .default) { [weak self] _ in
-                    guard let self else { return }
-                    HomeRendererPreference.set(choice, settings: self.context.account.localSettings)
-                    self.rebuild()
-                }
-                alert.addAction(action)
-            }
-            alert.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel))
-            self.present(alert, animated: true)
-        }
-        sections.append(ItemGroupView(rows: [rendererRow]))
-
-        let chatRenderer = ItemRowView(
-            title: Strings.ChatRenderer.title,
-            subtitle: Strings.ChatRenderer.description,
-            detail: context.account.localSettings.chatListRenderer.rawValue,
-            icon: ItemIcon(.ionicons("chatbubbles-outline"), tint: connecting)
-        ) { [weak self] in
-            guard let self else { return }
-            let alert = UIAlertController(title: Strings.ChatRenderer.title, message: nil, preferredStyle: .alert)
-            for choice in ChatListRenderer.allCases {
-                alert.addAction(UIAlertAction(title: choice.rawValue, style: .default) { [weak self] _ in
-                    guard let self else { return }
-                    self.context.account.localSettings.chatListRenderer = choice
-                    self.rebuild()
-                })
-            }
-            alert.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel))
-            self.present(alert, animated: true)
-        }
-        sections.append(ItemGroupView(rows: [chatRenderer]))
 
         sections.append(ItemGroupView(title: Strings.SettingsLanguage.title, footer: Strings.SettingsLanguage.description, rows: [
             ItemRowView(
@@ -186,48 +148,21 @@ public final class SettingsAppearanceViewController: UIViewController {
         // `showDivider={open}`: the line under the row only while it is open.
         bubbleRow.showsDivider = bubbleOpen
 
-        let avatarStyle = settings.avatarStyle
-        let monochrome = settings.avatarMonochrome
-        let avatarOpen = openDropdown == .avatarStyle
-        let avatarValue = DropdownValueView(
-            preview: avatarPreview(avatarStyle, monochrome: monochrome),
-            previewSize: Self.avatarPreviewSize,
-            text: Strings.SettingsAppearance.avatarStyleName(avatarStyle.rawValue)
-        )
-        avatarValue.isExpanded = avatarOpen
-        let avatarRow = ItemRowView(
-            title: Strings.SettingsAppearance.avatarStyle,
-            icon: ItemIcon(.ionicons("person-circle-outline"), tint: connecting)
-        ) { [weak self] in
-            self?.toggleDropdown(.avatarStyle)
-        }
-        avatarRow.trailingView = avatarValue
-        var avatarRows: [UIView] = [avatarRow]
-        if avatarOpen {
-            avatarRows.append(OptionListView(options: AvatarStyle.allCases.map { style in
-                OptionRowView(
-                    preview: avatarPreview(style, monochrome: monochrome),
-                    previewSize: Self.avatarPreviewSize,
-                    title: Strings.SettingsAppearance.avatarStyleName(style.rawValue),
-                    selected: style == avatarStyle
-                ) { [weak self] in
-                    self?.openDropdown = nil
-                    self?.set("avatarStyle", .string(style.rawValue))
-                    self?.rebuild()
-                }
-            }))
-        }
-        avatarRows.append(toggle(
+        sections.append(ItemGroupView(title: Strings.SettingsAppearance.avatars, rows: [toggle(
             "avatarMonochrome",
             title: Strings.SettingsAppearance.avatarMonochrome,
             subtitle: Strings.SettingsAppearance.avatarMonochromeDescription,
             icon: "contrast-outline",
             tint: connecting
-        ))
-        sections.append(ItemGroupView(title: Strings.SettingsAppearance.avatars, footer: Strings.SettingsAppearance.avatarsDescription, rows: avatarRows))
-        // `showDivider={open}` here too: closed, the style row has no line
-        // above Black & White Avatars in happy-app.
-        avatarRow.showsDivider = avatarOpen
+        ), toggles.row(
+            LiveAvatars.key,
+            title: Strings.LiveAvatars.title,
+            subtitle: Strings.LiveAvatars.description,
+            icon: ItemIcon(.ionicons("sparkles-outline"), tint: purple),
+            isOn: LiveAvatars.isEnabled
+        ) { on in
+            LiveAvatars.isEnabled = on
+        }]))
 
         let contextSize = toggle(
             "alwaysShowContextSize",
@@ -293,22 +228,20 @@ public final class SettingsAppearanceViewController: UIViewController {
                 icon: "apps-outline",
                 tint: purple
             ),
+            toggles.row(
+                LowPowerShimmer.key,
+                title: Strings.LowPowerShimmer.title,
+                subtitle: Strings.LowPowerShimmer.description,
+                icon: ItemIcon(.ionicons("flash-outline"), tint: Palette.statusConnecting),
+                isOn: ShimmerClock.shared.shimmersInLowPower
+            ) { on in
+                ShimmerClock.shared.shimmersInLowPower = on
+            },
         ]))
         list.sections = sections
     }
 
-    /// AvatarStylePreview: every style drawn from one fixed id, so the three
-    /// compare like for like.
-    private static let avatarPreviewID = "avatar-style-preview"
-    private static let avatarPreviewSize = CGSize(width: 28, height: 28)
-
-    private func avatarPreview(_ style: AvatarStyle, monochrome: Bool) -> UIView {
-        let view = AvatarView(frame: CGRect(origin: .zero, size: Self.avatarPreviewSize))
-        view.content = AvatarView.Content(avatar: SessionAvatar(seed: Self.avatarPreviewID), style: style, monochrome: monochrome)
-        return view
-    }
-
-    /// Opening one dropdown closes the other.
+    /// Opens the dropdown, or closes it when it is open.
     private func toggleDropdown(_ dropdown: Dropdown) {
         openDropdown = openDropdown == dropdown ? nil : dropdown
         rebuild()

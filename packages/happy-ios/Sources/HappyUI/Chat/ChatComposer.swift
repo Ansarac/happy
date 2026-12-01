@@ -10,7 +10,7 @@ import UIKit
 // owns everything inside its own bounds: the text, the draft, attachments,
 // the mode chips, the context meter, send and stop.
 //
-//     ChatViewController
+//     LegacyChatViewController
 //       ├─ list (flipped collection view)
 //       └─ dock ─┬─ accessories (the screen's)
 //                └─ composer: any ChatComposerView   ← ChatComposerFactory.make
@@ -36,19 +36,23 @@ public struct ChatComposerEnvironment {
     /// Where the draft is kept. `account.sender` for a session; a chat still
     /// being started (`pending-chat:`) keeps it in its own record.
     public var draftStorage: any ComposerStorage
+    /// Before the first send, mode picks belong to the creation draft.
+    public var newSession: NewSessionComposer?
 
     public init(
         sessionId: String,
         account: AccountSession,
         sender: any ChatSending,
         controls: any ChatControls,
-        draftStorage: (any ComposerStorage)? = nil
+        draftStorage: (any ComposerStorage)? = nil,
+        newSession: NewSessionComposer? = nil
     ) {
         self.sessionId = sessionId
         self.account = account
         self.sender = sender
         self.controls = controls
         self.draftStorage = draftStorage ?? account.sender
+        self.newSession = newSession
     }
 }
 
@@ -58,22 +62,34 @@ public struct ChatComposerState: Equatable, Sendable {
     /// The session record (metadata, agent state, thinking, active) and the
     /// account settings.
     public var session: ChatSessionState
-    /// The latest model usage, for the context meter (`ChatSnapshot.usage`).
+    /// The latest model usage, for the context meter (`LegacyChatSnapshot.usage`).
     public var usage: ChatUsage?
-    /// Unsent messages by local id (`ChatSnapshot.delivery`).
+    /// Unsent messages by local id (`LegacyChatSnapshot.delivery`).
     public var delivery: [String: OutboxDelivery]
-    /// The chat has been read at least once (`ChatSnapshot.isLoaded`).
+    /// The chat has been read at least once (`LegacyChatSnapshot.isLoaded`).
     public var isLoaded: Bool
     /// The agent is waiting on a question the person can answer by typing
     /// (AskUserQuestion / request_user_input); sending answers it.
     public var hasPendingQuestion: Bool
+    public var newSessionChoices: NewSessionChoices?
+    /// What the empty chat's first message asks for: a task's, or the
+    /// harness's ("Ask Claude Code").
+    public var newSessionPlaceholder: String?
+    public var isStartingNewSession: Bool
+    /// The empty chat's first send can carry pictures and files: "+" shows
+    /// before there is a session to ask (`canUseAttachments(starting:)`).
+    public var newSessionTakesAttachments: Bool
 
-    public init(session: ChatSessionState, usage: ChatUsage? = nil, delivery: [String: OutboxDelivery] = [:], isLoaded: Bool = false, hasPendingQuestion: Bool = false) {
+    public init(session: ChatSessionState, usage: ChatUsage? = nil, delivery: [String: OutboxDelivery] = [:], isLoaded: Bool = false, hasPendingQuestion: Bool = false, newSessionChoices: NewSessionChoices? = nil, newSessionPlaceholder: String? = nil, isStartingNewSession: Bool = false, newSessionTakesAttachments: Bool = false) {
         self.session = session
         self.usage = usage
         self.delivery = delivery
         self.isLoaded = isLoaded
         self.hasPendingQuestion = hasPendingQuestion
+        self.newSessionChoices = newSessionChoices
+        self.newSessionPlaceholder = newSessionPlaceholder
+        self.isStartingNewSession = isStartingNewSession
+        self.newSessionTakesAttachments = newSessionTakesAttachments
     }
 }
 
@@ -127,6 +143,38 @@ public protocol ChatComposerView: UIView {
     var isTextFocused: Bool { get }
     func focus()
     func blur()
+    var hasPermissionMenu: Bool { get }
+    /// The permission modes the session's profile offers; nil for none.
+    var permissionChoice: PermissionModeChoice? { get }
+    /// The session's status for the header's capsule, under its name
+    /// (online, last seen, thinking, waiting on the person); nil before
+    /// the session is known.
+    var headerStatus: ChatHeaderStatus? { get }
+}
+
+extension ChatComposerView {
+    public var hasPermissionMenu: Bool { false }
+    public var permissionChoice: PermissionModeChoice? { nil }
+    public var headerStatus: ChatHeaderStatus? { nil }
+}
+
+/// A session's status as its header says it: the words and their tone.
+public struct ChatHeaderStatus: Equatable {
+    public var text: String
+    public var color: UIColor
+    /// Work under way ("thinking…", a chat being started): the words carry
+    /// the sheen.
+    public var working = false
+    /// The account's link on its way ("connecting…"): the spinner before
+    /// the words, as home's title has it.
+    public var spins = false
+
+    public init(text: String, color: UIColor, working: Bool = false, spins: Bool = false) {
+        self.text = text
+        self.color = color
+        self.working = working
+        self.spins = spins
+    }
 }
 
 @MainActor
@@ -149,10 +197,19 @@ public protocol ChatComposerDelegate: AnyObject {
     /// the newest message and, as happy-app does, dismisses any question
     /// the agent was waiting on, since the message answers it.
     func composer(_ composer: any ChatComposerView, didSend localId: String)
+
+    /// A message is about to go, `card` still showing it: the screen may
+    /// take its words to fly them in (`ChatSendFlight`).
+    func composerWillSend(_ composer: any ChatComposerView, from card: AgentInputCardView)
+
+    /// `headerStatus` changed.
+    func composerDidChangeHeaderStatus(_ composer: any ChatComposerView)
 }
 
 extension ChatComposerDelegate {
     public func composerDidRestore(_ composer: any ChatComposerView, generation: Int) {}
+    public func composerDidChangeHeaderStatus(_ composer: any ChatComposerView) {}
+    public func composerWillSend(_ composer: any ChatComposerView, from card: AgentInputCardView) {}
 }
 
 /// How long the chat waits for its composer's opening draft.

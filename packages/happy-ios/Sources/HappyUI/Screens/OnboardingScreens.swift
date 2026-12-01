@@ -1,79 +1,8 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
-
-/// Signed out: create an account or restore one. app/(app)/index.tsx.
-public final class WelcomeViewController: UIViewController {
-    private let context: AppContext
-    private let titleView = NavigationTitleView()
-    private lazy var screen = OnboardingScreenView(
-        content: WelcomeContentView(),
-        primary: RoundButton(title: Strings.Onboarding.createAccount),
-        secondary: RoundButton(title: Strings.Onboarding.restoreExisting, size: .normal, display: .inverted)
-    )
-
-    public init(context: AppContext) {
-        self.context = context
-        super.init(nibName: nil, bundle: nil)
-        followsTextSize()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    public override func loadView() {
-        view = screen
-    }
-
-    public override func viewDidLoad() {
-        super.viewDidLoad()
-        // OnboardingHeader's title, which scales in a header that doesn't.
-        setScaledTitleView(titleView)
-        showsBackTitle()
-        // Signed out, the gear leads straight to the server: self-hosters
-        // set it before creating an account.
-        navigationItem.rightBarButtonItem = settingsBarButton(action: #selector(openServer), label: Strings.Server.title)
-        let pairComputer = UIBarButtonItem(title: "Pair computer", primaryAction: UIAction { [weak self] _ in
-            guard let self else { return }; DirectPairingFlow.scan(context: context, on: self)
-        })
-        if navigationItem.leftBarButtonItem == nil { navigationItem.leftBarButtonItem = pairComputer }
-        else if let settings = navigationItem.rightBarButtonItem { navigationItem.rightBarButtonItems = [settings, pairComputer] }
-        screen.primary.action = { [weak self] in await self?.createAccount() }
-        screen.secondary.onTap = { [weak self] in self?.openRestore() }
-        screen.help.onTap = { [weak self] in
-            guard let self else { return }
-            Alerts.help(on: self)
-        }
-    }
-
-    public override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        titleView.subtitle = context.customServerHost
-        // Not `sizeToFit`, which would hold a server chosen meanwhile to the
-        // width of the one before it.
-        titleView.frame.size = titleView.intrinsicContentSize
-    }
-
-    private func createAccount() async {
-        do {
-            let credentials = try await context.account.authService.createAccount()
-            try await context.account.signIn(credentials)
-        } catch {
-            Alerts.show(Strings.Common.error, Strings.Errors.authenticationFailed, on: self)
-        }
-    }
-
-    private func openRestore() {
-        navigationController?.pushViewController(RestoreQRViewController(context: context), animated: true)
-    }
-
-    @objc private func openServer() {
-        navigationController?.pushViewController(ServerConfigViewController(context: context), animated: true)
-    }
-}
 
 /// Restore by showing a QR code to the phone that has the account.
 /// app/(app)/restore/index.tsx.
@@ -111,7 +40,7 @@ public final class RestoreQRViewController: UIViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         title = Strings.Onboarding.restoreTitle
-        showsBackTitle()
+        minimalBackButton()
         view.backgroundColor = UIColor(Palette.groupedBackground)
         scrollView.contentInsetAdjustmentBehavior = .never
         view.addSubview(scrollView)
@@ -157,8 +86,9 @@ public final class RestoreQRViewController: UIViewController {
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // Popped back to Welcome: stop polling. Pushing the secret key
-        // screen on top keeps it running, so either way can finish.
-        if isMovingFromParent || navigationController == nil {
+        // screen on top keeps it running, so either way can finish. A
+        // sheet swiped away takes it with it.
+        if isMovingFromParent || navigationController == nil || navigationController?.isBeingDismissed == true {
             task?.cancel()
         }
     }
@@ -178,6 +108,7 @@ public final class RestoreQRViewController: UIViewController {
                 return
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                Analytics.shared.accountRestoreFailed(error, secretKey: false)
                 Alerts.show(Strings.Common.error, Strings.Errors.authenticationFailed, on: self)
             }
         }
@@ -316,6 +247,7 @@ public final class RestoreSecretKeyViewController: UIViewController, UITextViewD
             let credentials = try await context.account.authService.restore(secretKey: key)
             try await context.account.signIn(credentials)
         } catch {
+            Analytics.shared.accountRestoreFailed(error, secretKey: true)
             Alerts.show(Strings.Common.error, Strings.Connect.invalidSecretKey, on: self)
         }
     }

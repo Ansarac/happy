@@ -22,14 +22,27 @@ import com.slopus.happy.ui.theme.RnLineHeightStyle
  * (@expo/vector-icons 15.0.x, glyphmaps/Ionicons.json; MIT). Add entries as screens need them.
  */
 enum class Ionicon(val codepoint: Int) {
+    CardOutline(0xf1e8), // card-outline
+    CloudUploadOutline(0xf260), // cloud-upload-outline
+    Pin(0xf4ba), // pin
+    PinOutline(0xf4bb), // pin-outline
+    ShareOutline(0xf572), // share-outline
+    OpenOutline(0xf488), // open-outline
+    MoveOutline(0xf464), // move-outline
+    ArrowUndoOutline(0xf143), // arrow-undo-outline
+    SwapVerticalOutline(0xf5b4), // swap-vertical-outline
+    ArrowDown(0xf12d), // arrow-down
+    BrowsersOutline(0xf1b5), // browsers-outline
     Add(0xf103), // add
     AddOutline(0xf107), // add-outline
+    AlbumsOutline(0xf110), // albums-outline
     AlertCircleOutline(0xf114), // alert-circle-outline
     AnalyticsOutline(0xf11c), // analytics-outline
     AppsOutline(0xf122), // apps-outline
     Archive(0xf124), // archive
     ArchiveOutline(0xf125), // archive-outline
     ArrowBack(0xf127), // arrow-back
+    ArrowDownOutline(0xf131), // arrow-down-outline
     ArrowUp(0xf145), // arrow-up
     BugOutline(0xf1bb), // bug-outline
     BulbOutline(0xf1c1), // bulb-outline
@@ -41,6 +54,8 @@ enum class Ionicon(val codepoint: Int) {
     Checkmark(0xf21d), // checkmark
     CheckmarkCircle(0xf21e), // checkmark-circle
     CheckmarkCircleOutline(0xf21f), // checkmark-circle-outline
+    CheckmarkDoneOutline(0xf225), // checkmark-done-outline
+    CheckmarkOutline(0xf227), // checkmark-outline
     ChevronBack(0xf229), // chevron-back
     ChevronDown(0xf232), // chevron-down
     ChevronForward(0xf23b), // chevron-forward
@@ -48,8 +63,10 @@ enum class Ionicon(val codepoint: Int) {
     Close(0xf24a), // close
     CloseCircle(0xf24b), // close-circle
     CloudOfflineOutline(0xf25b), // cloud-offline-outline
+    CloudOutline(0xf25d), // cloud-outline
     CodeOutline(0xf26c), // code-outline
     CodeSlash(0xf26e), // code-slash
+    CodeSlashOutline(0xf26f), // code-slash-outline
     CodeWorkingOutline(0xf272), // code-working-outline
     ColorPaletteOutline(0xf27e), // color-palette-outline
     ConstructOutline(0xf287), // construct-outline
@@ -60,22 +77,29 @@ enum class Ionicon(val codepoint: Int) {
     CubeOutline(0xf299), // cube-outline
     DesktopOutline(0xf29f), // desktop-outline
     DiceOutline(0xf2a5), // dice-outline
+    DocumentOutline(0xf2b1), // document-outline
     DocumentTextOutline(0xf2b4), // document-text-outline
     DownloadOutline(0xf2ba), // download-outline
     EllipseOutline(0xf2cc), // ellipse-outline
+    EllipsisVertical(0xf2d4), // ellipsis-vertical
     ExitOutline(0xf2de), // exit-outline
+    ExpandOutline(0xf2e1), // expand-outline
     ExtensionPuzzleOutline(0xf2e4), // extension-puzzle-outline
     EyeOffOutline(0xf2e8), // eye-off-outline
     EyeOutline(0xf2ea), // eye-outline
+    FilmOutline(0xf2ff), // film-outline
     Filter(0xf301), // filter
     FingerPrintOutline(0xf308), // finger-print-outline
+    Flash(0xf316), // flash
     FlashOutline(0xf31a), // flash-outline
     FlaskOutline(0xf320), // flask-outline
     Folder(0xf325), // folder
     FolderOpenOutline(0xf327), // folder-open-outline
     FolderOutline(0xf329), // folder-outline
+    GiftOutline(0xf338), // gift-outline
     GitBranchOutline(0xf33b), // git-branch-outline
     GitCommitOutline(0xf33e), // git-commit-outline
+    GitCompareOutline(0xf341), // git-compare-outline
     GitNetworkOutline(0xf347), // git-network-outline
     GlobeOutline(0xf350), // globe-outline
     HardwareChipOutline(0xf365), // hardware-chip-outline
@@ -84,6 +108,7 @@ enum class Ionicon(val codepoint: Int) {
     HomeOutline(0xf383), // home-outline
     HourglassOutline(0xf386), // hourglass-outline
     ImageOutline(0xf38f), // image-outline
+    Images(0xf391), // images
     InformationCircle(0xf398), // information-circle
     InformationCircleOutline(0xf399), // information-circle-outline
     KeyOutline(0xf3a4), // key-outline
@@ -101,11 +126,14 @@ enum class Ionicon(val codepoint: Int) {
     LogoGithub(0xf3f3), // logo-github
     Mic(0xf454), // mic
     MicOutline(0xf45e), // mic-outline
+    MicOff(0xf458), // mic-off
     HeartOutline(0xf377), // heart-outline
     SearchOutline(0xf563), // search-outline
     MoonOutline(0xf461), // moon-outline
+    NewspaperOutline(0xf473), // newspaper-outline
     NotificationsOutline(0xf47f), // notifications-outline
     OptionsOutline(0xf48b), // options-outline
+    PaperPlaneOutline(0xf48e), // paper-plane-outline
     PauseOutline(0xf497), // pause-outline
     Pencil(0xf49c), // pencil
     PeopleOutline(0xf4a3), // people-outline
@@ -120,7 +148,9 @@ enum class Ionicon(val codepoint: Int) {
     Refresh(0xf514), // refresh
     RefreshOutline(0xf518), // refresh-outline
     ReloadOutline(0xf51e), // reload-outline
+    Remove(0xf520), // remove
     RemoveCircleOutline(0xf522), // remove-circle-outline
+    ReturnDownForwardOutline(0xf53c), // return-down-forward-outline
     ReturnUpBackOutline(0xf53f), // return-up-back-outline
     Search(0xf55f), // search
     ServerOutline(0xf569), // server-outline
@@ -133,14 +163,16 @@ enum class Ionicon(val codepoint: Int) {
     Stop(0xf59e), // stop
     StopCircle(0xf59f), // stop-circle
     TerminalOutline(0xf5c9), // terminal-outline
+    TextOutline(0xf5cc), // text-outline
     TimeOutline(0xf5de), // time-outline
     TimerOutline(0xf5e1), // timer-outline
     TrashOutline(0xf5f6), // trash-outline
+    Videocam(0xf60d), // videocam
     Warning(0xf628), // warning
     WarningOutline(0xf629), // warning-outline
 }
 
-private val IoniconsFamily = FontFamily(Font(R.font.ionicons))
+internal val IoniconsFamily = FontFamily(Font(R.font.ionicons))
 
 /**
  * One glyph in a [size] x [size] box, like `<Ionicons size={size} />`. Unlike

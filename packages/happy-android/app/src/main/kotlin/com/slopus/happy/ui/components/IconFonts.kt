@@ -17,10 +17,12 @@ import com.slopus.happy.R
 
 /** The Octicons glyphs happy-app uses (glyphmaps/Octicons.json). */
 enum class Octicon(val codepoint: Int) {
+    Alert(0xf102), // alert
     ArrowDown(0xf107), // arrow-down
     ArrowUp(0xf10d), // arrow-up
     Check(0xf11f), // check
     ChevronRight(0xf126), // chevron-right
+    Code(0xf12e), // code
     CommentDiscussion(0xf138), // comment-discussion
     Cpu(0xf13e), // cpu
     DiffRemoved(0xf14f), // diff-removed
@@ -33,6 +35,7 @@ enum class Octicon(val codepoint: Int) {
     LightBulb(0xf1ac), // light-bulb
     Pencil(0xf1d3), // pencil
     Plus(0xf1dd), // plus
+    Pulse(0xf1e3), // pulse
     Rocket(0xf1f3), // rocket
     ScreenFull(0xf1f7), // screen-full
     Search(0xf1f9), // search
@@ -43,6 +46,7 @@ enum class Octicon(val codepoint: Int) {
 
 /** The MaterialCommunityIcons glyphs happy-app uses (glyphmaps/MaterialCommunityIcons.json). */
 enum class MaterialCommunityIcon(val codepoint: Int) {
+    PhoneHangup(0xf03f5), // phone-hangup
     Tree(0xf0531), // tree
 }
 

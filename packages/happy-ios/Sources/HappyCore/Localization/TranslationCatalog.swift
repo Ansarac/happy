@@ -98,10 +98,15 @@ public final class TranslationCatalog: Sendable {
     public let language: String
     private let entries: [String: Entry]
 
-    init(language: String, json: String) {
+    /// `native` is this app's own words in the language (`nativeSources`),
+    /// beside happy-app's.
+    init(language: String, json: String, native: [String: String] = [:]) {
         self.language = language
         let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
         var entries: [String: Entry] = [:]
+        for (key, text) in native {
+            entries[key] = text.contains("${") ? .template(Template(text)) : .text(text)
+        }
         entries.reserveCapacity(object.count)
         for (key, value) in object {
             if let text = value as? String {
@@ -140,6 +145,18 @@ public final class TranslationCatalog: Sendable {
     }
 
     public static var english: TranslationCatalog { catalog(for: "en") }
+
+    /// The plural form a native key carries for `count` in `language`:
+    /// `one`/`other`, and `few`/`many` where Russian and Polish have them;
+    /// Chinese and Japanese say one form.
+    public static func pluralCategory(language: String, count: Int) -> String {
+        switch language {
+        case "ru": PluralRule.russian.category(count)
+        case "pl": PluralRule.polish.category(count)
+        case "ja", "zh-Hans", "zh-Hant": "other"
+        default: PluralRule.oneOther.category(count)
+        }
+    }
 
     /// `t(key)` and `t(key, params)` (text/index.ts): the language's words,
     /// and the key itself when the language lacks it; index.ts doesn't fall
@@ -195,7 +212,7 @@ public final class TranslationCatalog: Sendable {
             #endif
             let json = TranslationCatalog.sources.first { $0.code == code }?.json ?? "{}"
             // Decoded outside the lock; a race decodes twice and keeps one.
-            let made = TranslationCatalog(language: code, json: json)
+            let made = TranslationCatalog(language: code, json: json, native: TranslationCatalog.nativeSources[code] ?? [:])
             return lock.withLock {
                 if let cached = catalogs[code] { return cached }
                 catalogs[code] = made

@@ -10,7 +10,7 @@ import HappyWire
 @MainActor
 public final class NewSessionComposer {
     public let drafts: NewSessionDraftStore
-    public private(set) var snapshot: HomeSnapshot
+    public private(set) var snapshot: LegacyHomeSnapshot
     public private(set) var choices: NewSessionChoices
     /// `git worktree list` for the directory, while it is asked for.
     public private(set) var gitWorktrees: [Worktrees.Entry] = []
@@ -39,28 +39,29 @@ public final class NewSessionComposer {
         var path: String
     }
 
-    public convenience init(drafts: NewSessionDraftStore, snapshot: HomeSnapshot, ops: any HomeOps) {
+    public convenience init(drafts: NewSessionDraftStore, snapshot: LegacyHomeSnapshot, ops: any HomeOps) {
         self.init(drafts: drafts, snapshot: snapshot, ops: ops, deriver: NewSessionChoiceDeriver())
     }
 
-    init(drafts: NewSessionDraftStore, snapshot: HomeSnapshot, ops: any HomeOps, deriver: NewSessionChoiceDeriver) {
+    init(drafts: NewSessionDraftStore, snapshot: LegacyHomeSnapshot, ops: any HomeOps, deriver: NewSessionChoiceDeriver) {
         self.drafts = drafts
         self.snapshot = snapshot
         self.ops = ops
         self.deriver = deriver
         // A bounded empty catalog supplies initial labels until the actor
         // derives the account's choices. No account rows are read here.
-        choices = NewSessionChoices(.init(draft: drafts.draft, createsBot: drafts.createsBot, machines: [], sessions: []))
+        choices = NewSessionChoices(.init(draft: drafts.draft, createsBot: drafts.createsBot, createsTask: drafts.createsTask, machines: [], sessions: [],
+                                          machinesSynced: snapshot.machines.synced))
         draftObservation = drafts.observe { [weak self] _ in self?.draftChanged() }
         refresh()
     }
 
     /// The draft the choices were last built from. Names and faces remain
     /// immediate UI changes; they never enter the picker derivation actor.
-    private var builtFrom: (draft: NewSessionDraft, createsBot: Bool)?
+    private var builtFrom: (draft: NewSessionDraft, createsBot: Bool, createsTask: Bool)?
 
     private func draftChanged() {
-        if let built = builtFrom, built.draft == drafts.draft, built.createsBot == drafts.createsBot, !refreshing {
+        if let built = builtFrom, built.draft == drafts.draft, built.createsBot == drafts.createsBot, built.createsTask == drafts.createsTask, !refreshing {
             onChange?()
             return
         }
@@ -73,7 +74,7 @@ public final class NewSessionComposer {
         worktreeTask?.cancel()
     }
 
-    public func update(snapshot: HomeSnapshot) {
+    public func update(snapshot: LegacyHomeSnapshot) {
         self.snapshot = snapshot
         snapshotRevision &+= 1
         refresh()
@@ -98,8 +99,22 @@ public final class NewSessionComposer {
 
     // MARK: Picks
 
+    /// A computer picked. One that can't make the bot or task being made
+    /// was picked for a session: the kind goes back to Session. One that
+    /// can stays picked while its Happy Agent is offline.
     public func selectMachine(_ key: String) {
+        drafts.pickedMachineId = key
+        let kind = self.kind
+        if kind != .session, let target = choices.machines.first(where: { $0.id == key }), !target.makes(kind) {
+            drafts.setCreatesBot(false)
+            drafts.setCreatesTask(false)
+        }
         drafts.setMachineId(key)
+    }
+
+    /// What the first send makes, as the draft says.
+    public var kind: HomeDockKind {
+        HomeDockKind.current(createsBot: drafts.createsBot, createsTask: drafts.createsTask)
     }
 
     /// A project row. A catalog project is named by identity, and only
@@ -168,6 +183,44 @@ public final class NewSessionComposer {
         drafts.setEffortLevel(key)
     }
 
+    /// What the first send makes. A bot or a task is Happy Agent's
+    /// (`NewSessionLaunch.resolve`), made on a computer whose Happy Agent
+    /// advertises it, so picking one goes to such a computer
+    /// (`NewSessionChoices.preferredMachine`): the one chosen if it can and
+    /// answers, else one that answers. The harness moves to Happy Agent, as
+    /// a catalog project moves it: the model, permission and effort pickers
+    /// then offer Happy Agent's own, and what they pick is what the spawn
+    /// asks for. Back to Session, the computer and the harness stay until
+    /// others are picked.
+    public func selectKind(_ kind: HomeDockKind) {
+        // Picking the kind routes it by the rule, past a computer picked
+        // before.
+        drafts.pickedMachineId = nil
+        guard kind != .session else {
+            drafts.setCreatesBot(false)
+            drafts.setCreatesTask(false)
+            return
+        }
+        guard let target = choices.preferredMachine(for: kind) else {
+            // The computers are still arriving: it is a bot or a task now,
+            // and goes to a Happy Agent that makes it once one is in
+            // (`reconcile`).
+            guard !choices.machinesSynced else { return }
+            if kind == .bot { drafts.setCreatesBot(true) } else { drafts.setCreatesTask(true) }
+            return
+        }
+        let moves = target.id != choices.currentTarget?.id
+        if moves { drafts.setMachineId(target.id) }
+        if kind == .bot { drafts.setCreatesBot(true) } else { drafts.setCreatesTask(true) }
+        // Already Happy Agent's, the picks stay; the pickers read them
+        // against the Happy Agent it goes to.
+        guard drafts.draft.agentType != .rig else { return }
+        // Read on the computer it goes to: these choices are another's.
+        if let defaults = moves ? target.happyAgentDefaults : choices.defaults(for: .rig) {
+            drafts.selectAgent(.rig, picked: true, defaults: defaults)
+        }
+    }
+
     /// HomeDock.tsx `selectAgent`: the harness and the modes it starts on.
     /// `picked` is the person choosing it; the corrections below only
     /// follow what the computer can run and never set a pick.
@@ -190,13 +243,13 @@ public final class NewSessionComposer {
         )
     }
 
-    /// The bot the draft names: Happy Agent on the chosen computer, named
-    /// and wearing the picked face. A bot takes no first message.
+    /// The bot the draft names: Happy Agent on the chosen computer, named,
+    /// with no first message.
     public func launchBot() -> Result<NewSessionLaunch, NewSessionLaunch.Refusal> {
         NewSessionLaunch.resolve(
             draft: drafts.draft,
             pickedAgent: drafts.draft.pickedAgentType,
-            bot: (name: drafts.botName, faceSeed: drafts.botFaceSeed),
+            botName: drafts.botName,
             machines: snapshot.machines.machines,
             sessions: canonicalSessions,
             agentDefaultOverrides: AccountSettings(snapshot.settings).agentDefaultOverrides,
@@ -230,10 +283,12 @@ public final class NewSessionComposer {
                                     createsTask: true, prompt: prompt, attachments: attachments)
     }
 
-    public func launchBotPrepared() async -> Result<NewSessionLaunch, NewSessionLaunch.Refusal> {
+    /// The bot the draft names; `prompt` and `attachments`, when given, are
+    /// its first message, sent once it is open.
+    public func launchBotPrepared(prompt: String = "", attachments: [OutgoingAttachment] = []) async -> Result<NewSessionLaunch, NewSessionLaunch.Refusal> {
         await waitForIdle()
         return await deriver.launch(snapshot: snapshot, revision: snapshotRevision, draft: drafts.draft,
-                                    bot: (name: drafts.botName, faceSeed: drafts.botFaceSeed), prompt: "", attachments: [])
+                                    botName: drafts.botName, prompt: prompt, attachments: attachments)
     }
 
     // MARK: Refresh
@@ -248,13 +303,14 @@ public final class NewSessionComposer {
         let revision = snapshotRevision
         let draft = drafts.draft
         let createsBot = drafts.createsBot
+        let createsTask = drafts.createsTask
         let worktrees = gitWorktrees
         let deriver = self.deriver
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let next = await deriver.choices(snapshot: snapshot, revision: revision, generation: generation, draft: draft,
-                                             createsBot: createsBot, worktrees: worktrees)
+                                             createsBot: createsBot, createsTask: createsTask, worktrees: worktrees)
             guard !Task.isCancelled, let next, let self, self.refreshGeneration == generation else { return }
             self.canonicalSessions = next.sessions
             if next.revision != self.appliedChoiceRevision {
@@ -263,7 +319,7 @@ public final class NewSessionComposer {
                 self.pendingChoiceChange = self.pendingChoiceChange || next.renderedRevision != self.appliedRenderedRevision
                 self.appliedRenderedRevision = next.renderedRevision
             }
-            self.builtFrom = (draft, createsBot)
+            self.builtFrom = (draft, createsBot, createsTask)
             self.refreshing = true
             self.needsRefresh = false
             self.reconcile()
@@ -291,17 +347,36 @@ public final class NewSessionComposer {
         // catalog cannot establish that a persisted target disappeared.
         guard snapshot.machines.synced || !snapshot.machines.machines.isEmpty else { return }
         let draft = drafts.draft
-        // A draft from before the pair was coalesced names the computer
-        // under its other daemon's id; a computer that left is replaced by
-        // the first one offered.
-        if choices.resolvedMachineId != draft.selectedMachineId {
-            drafts.renameMachineId(choices.resolvedMachineId)
-        }
-        if drafts.createsBot && !choices.supportsBots {
-            drafts.setCreatesBot(false)
-        }
-        if drafts.createsTask && !choices.supportsTasks {
-            drafts.setCreatesTask(false)
+        let kind = self.kind
+        let current = choices.currentTarget
+        if kind != .session, current?.makes(kind) != true {
+            // A bot or a task whose computer can't make it (it left, or its
+            // Happy Agent stopped offering it, or hasn't arrived) goes to one
+            // that can; it waits while the list is still arriving, and only
+            // with none on the whole account does it become a session.
+            if let target = choices.preferredMachine(for: kind) {
+                drafts.setMachineId(target.id)
+            } else if snapshot.machines.synced {
+                drafts.setCreatesBot(false)
+                drafts.setCreatesTask(false)
+            }
+        } else if kind != .session, let current, !current.isOnline(for: kind), current.id != drafts.pickedMachineId,
+                  let target = choices.preferredMachine(for: kind), target.id != current.id {
+            // One that can, but whose Happy Agent doesn't answer (kept from
+            // an earlier compose, or every one looked offline when the kind
+            // was picked) goes to one that answers once there is one, as
+            // picking the kind does; never past one the person picked.
+            drafts.setMachineId(target.id)
+        } else if choices.resolvedMachineId != draft.selectedMachineId {
+            // A draft from before the pair was coalesced names the computer
+            // under its other daemon's id, and keeps its place; a computer
+            // that left is replaced by the first one offered, whose folders
+            // are its own, so the left one's place goes with it.
+            if choices.offersDraftMachine {
+                drafts.renameMachineId(choices.resolvedMachineId)
+            } else {
+                drafts.setMachineId(choices.resolvedMachineId)
+            }
         }
         if !choices.supportsWorktree && !choices.picksWorkspaces && draft.sessionType == .worktree {
             drafts.setSessionType(.simple)

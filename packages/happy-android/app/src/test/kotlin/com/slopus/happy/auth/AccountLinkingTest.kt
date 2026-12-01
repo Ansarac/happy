@@ -17,7 +17,6 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -71,12 +70,23 @@ class AccountLinkingTest {
     }
 
     @Test
-    fun anApprovalSealedToAnotherKeyIsNull() = runBlocking {
-        val newPhone = AccountLinkRequest(api)
-        newPhone.start()
+    fun anApprovalThatDoesNotOpenIsUnreadable() = runBlocking {
         val stranger = AccountLink.generateKeyPair()
-        server.approveAccountRequest(newPhone.keyPair.publicKey, AccountLink.sealSecret(server.secret, stranger.publicKey))
-        assertNull(newPhone.awaitApproval(pollInterval = 10.milliseconds))
+        // Sealed to another key, not base64, and a secret that isn't 32 bytes.
+        for (seal in listOf<(AccountLinkRequest) -> String>(
+            { encodeBase64(AccountLink.sealSecret(server.secret, stranger.publicKey)) },
+            { "not base64!" },
+            { encodeBase64(AccountLink.sealSecret(ByteArray(16), it.keyPair.publicKey)) },
+        )) {
+            val newPhone = AccountLinkRequest(api)
+            newPhone.start()
+            server.accountRequests[encodeBase64(newPhone.keyPair.publicKey)] = seal(newPhone)
+            try {
+                newPhone.awaitApproval(pollInterval = 10.milliseconds)
+                fail("expected an unreadable approval")
+            } catch (_: UnreadableApprovalException) {
+            }
+        }
     }
 
     @Test
@@ -155,6 +165,34 @@ class AccountLinkingTest {
         val unknown = TERMINAL_URL_PREFIX + encodeBase64(Sodium.boxKeypair().publicKey, Base64Variant.Url)
         approveTerminal(api, credentials, server.encryption, unknown)
         assertEquals(1, server.requestsTo("/v1/auth/response").size)
+    }
+
+    /** Only a 32-byte base64url key is a terminal's; anything else is refused before a request is made. */
+    @Test
+    fun aTerminalLinkWhoseKeyIsNotOneIsRefused() = runBlocking {
+        val (keyPair, url) = terminal(supportsV2 = true)
+        val key = encodeBase64(keyPair.publicKey, Base64Variant.Url)
+        // As iOS reads it: base64url, standard base64, and a wrapped line copied from a terminal.
+        for (same in listOf(url, TERMINAL_URL_PREFIX + encodeBase64(keyPair.publicKey), TERMINAL_URL_PREFIX + key.substring(0, 20) + "\n " + key.substring(20))) {
+            assertArrayEquals(same, keyPair.publicKey, terminalPublicKey(same))
+        }
+        for (broken in listOf(
+            "happy://terminal?abc",
+            TERMINAL_URL_PREFIX,
+            TERMINAL_URL_PREFIX + key.dropLast(4),
+            TERMINAL_URL_PREFIX + encodeBase64(keyPair.publicKey + byteArrayOf(0), Base64Variant.Url),
+            TERMINAL_URL_PREFIX + "not a key at all, not even base64!!!!!!!!",
+            AccountLink.linkUrl(keyPair.publicKey),
+        )) {
+            assertEquals(broken, null, terminalPublicKey(broken))
+            try {
+                approveTerminal(api, credentials, server.encryption, broken)
+                fail("accepted $broken")
+            } catch (_: InvalidLinkException) {
+            }
+        }
+        assertTrue(server.requestsTo("/v1/auth/request/status").isEmpty())
+        assertTrue(server.requestsTo("/v1/auth/response").isEmpty())
     }
 
     @Test

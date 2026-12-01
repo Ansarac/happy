@@ -9,15 +9,15 @@ extension SessionStarter {
     /// A starter on this account's machines, sessions and sender. Its spawn
     /// requests are the account's own unless a caller hands it a scope of
     /// that account's (a child scope, say).
-    static func make(for session: AccountSession, spawnRequests: SpawnRequests? = nil) -> SessionStarter {
+    static func make(for session: AccountSession, spawnRequests: SpawnRequests? = nil, sender: (any ChatSending)? = nil) -> SessionStarter {
         let sync = session.sync
         return SessionStarter(environment: .init(
             ops: session.homeOps,
             sessionOps: session.homeSessionOps,
-            sender: session.sender,
+            sender: sender ?? session.sender,
             metadataTransport: session.realtime,
+            saveInitialModes: { [sender = session.sender] in try await sender.saveInitialModes(sessionId: $0, patch: $1) },
             refreshSessions: { await sync.run(.sessions) },
-            paintBotFace: { try await BotFacePainter.png(seed: $0) },
             attachmentPlan: { [sender = session.sender] message, sessionId in
                 try await sender.attachmentPlan(for: message, sessionId: sessionId)
             },
@@ -102,7 +102,7 @@ final class NewSessionViewController: UIViewController {
         if let prompt { drafts.setInput(prompt) }
         // Nothing read on the main thread: the computers arrive from the
         // home feed (`viewDidLoad`), and until then the draft stays as saved.
-        let snapshot = HomeSnapshot(machines: MachinesSnapshot(synced: false, machines: []), sessions: [])
+        let snapshot = LegacyHomeSnapshot(machines: MachinesSnapshot(synced: false, machines: []), sessions: [])
         composer = NewSessionComposer(drafts: drafts, snapshot: snapshot, ops: session.homeOps)
         starter = SessionStarter.make(for: session)
         model = NewSessionScreenModel(
@@ -201,7 +201,7 @@ final class NewSessionViewController: UIViewController {
         composer.onChange = { [weak self] in self?.render() }
         // The pickers' snapshot from the account's shared feed, off the main
         // thread; a heartbeat or a cursor never reaches the composer.
-        let pipeline = ApplyPipeline<HomeSnapshot?, HomeSnapshot?, HomeSnapshot>(
+        let pipeline = ApplyPipeline<LegacyHomeSnapshot?, LegacyHomeSnapshot?, LegacyHomeSnapshot>(
             input: nil,
             state: nil,
             derive: { snapshot, applied in NewSessionSnapshot.derive(snapshot, applied: applied) },
@@ -528,7 +528,7 @@ final class NewSessionViewController: UIViewController {
         var list: [NewSessionPickerContentView.Row] = fixed.map { .option(optionRow($0, selected: selected, select: select)) }
         if !fixed.isEmpty && !filtered.isEmpty {
             let divider = UIView()
-            divider.backgroundColor = UIColor(Palette.divider)
+            divider.backgroundColor = UIColor(Palette.legacyDivider)
             list.append(.divider(divider))
         }
         var section: String?
@@ -820,17 +820,6 @@ extension NewSessionViewController: SessionStarterPresenter {
 
     func showAttachmentsNotSupported() {
         Alerts.show(Strings.ImageUpload.notSupportedTitle, Strings.ImageUpload.notSupportedMessage, on: self)
-    }
-
-    /// Never asked here: this screen starts sessions, not bots.
-    func offerBotFaceRetry(_ message: String) async -> Bool {
-        await Alerts.confirm(
-            Strings.Home.botFaceNotSet,
-            message,
-            confirmTitle: Strings.Home.botFaceTryAgain,
-            cancelTitle: Strings.Home.botFaceNotNow,
-            on: navigationController ?? self
-        )
     }
 }
 #endif

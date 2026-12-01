@@ -1,5 +1,7 @@
 package com.slopus.happy.ui.home
 
+import com.slopus.happy.text.Words
+import com.slopus.happy.R
 import com.slopus.happy.attachments.AttachmentNotice
 import com.slopus.happy.attachments.AttachmentPreview
 import com.slopus.happy.attachments.AttachmentUploadResult
@@ -30,7 +32,7 @@ class LiveMachineActions(private val ops: () -> MachineOps?) : MachineActions {
         ops()?.spawnSession(options) ?: SpawnSessionResult.Error(SIGNED_OUT)
 
     override suspend fun createWorktree(machineId: String, basePath: String): WorktreeOutcome {
-        val ops = ops() ?: return WorktreeOutcome.Failed(SIGNED_OUT)
+        val ops = ops() ?: return WorktreeOutcome.Failed(Words.ours(R.string.home_not_signed_in))
         return createWorktree(basePath) { command -> ops.bash(machineId, command, basePath) }
     }
 
@@ -87,18 +89,4 @@ class LiveFirstMessageSender(
             is SendResult.NotSent -> result.message?.let { throw SendException(it) } ?: FirstSend(false, plan.notices)
         }
     }
-}
-
-/** Which of the bot face's three steps failed (useStartSessionFromDraft's `BotFaceLeg`). */
-enum class BotFaceLeg { Painting, Uploading, Wearing }
-
-/** A face the bot could not be given: the bot is fine, and the face can be tried again on it. */
-data class BotFaceFailure(val leg: BotFaceLeg, val message: String)
-
-/**
- * wearBotFace: paint the seed's face, put it in the bot's attachments, ask
- * the bot to wear it. Null once it is worn; otherwise the step that failed.
- */
-fun interface BotFaceWearer {
-    suspend fun wear(sessionId: String, seed: String): BotFaceFailure?
 }
