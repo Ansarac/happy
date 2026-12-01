@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModel
@@ -52,7 +53,16 @@ import com.slopus.happy.connection.HappyCloud
 import com.slopus.happy.connection.ServerSignInFlow
 import com.slopus.happy.connection.ServerSignInState
 import com.slopus.happy.ui.HomeRoute
+import com.slopus.happy.ui.components.Alert
+import com.slopus.happy.ui.components.AlertButton
+import com.slopus.happy.ui.components.HappyAlert
 import com.slopus.happy.ui.components.Ionicon
+import com.slopus.happy.ui.components.Prompt
+import com.slopus.happy.ui.components.PromptModal
+import com.slopus.happy.ui.connect.DeepLinks
+import com.slopus.happy.ui.connect.ScanRequest
+import com.slopus.happy.ui.connect.ScanResult
+import com.slopus.happy.ui.connect.rememberQrScanner
 import com.slopus.happy.ui.settings.SettingsEntry
 import com.slopus.happy.ui.settings.SettingsSection
 import com.slopus.happy.ui.settings.SettingsTile
@@ -75,7 +85,7 @@ import kotlinx.serialization.Serializable
 /** Happy Cloud: the account's sign-in, then its servers. */
 @Serializable data object CloudRoute
 
-/** Bootstrap a server; [first] when the account has none, where Back signs out. */
+/** Create your server, over Your servers; [first] when the account has none yet. */
 @Serializable data class CloudCreateRoute(val first: Boolean = false)
 
 /** An invite link's Join screen; its token waits in [CloudInvites], never in the route. */
@@ -87,8 +97,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class CloudEmailCodeRoute(val email: String)
 
 /**
- * Happy Cloud's way in, provided at the app's root: the first screen's Use
- * Happy Cloud and the account menu's "Connect to Happy Cloud"; null while
+ * Happy Cloud's way in, provided at the app's root: Connect's choice (from the
+ * first screen's Start or the account menu); null while
  * Settings' Happy Cloud switch is off ([com.slopus.happy.config.HappyCloudSetting])
  * or the build has no Happy Cloud, and both are left out. The switch only hides
  * ways in (Kirill): a Cloud flow reached anyway (an invite link, a settings
@@ -196,9 +206,14 @@ fun NavGraphBuilder.cloudRoutes(graph: AppGraph, nav: NavHostController) {
     page<CloudRoute> { Cloud(graph, account, nav) }
     page<CloudCreateRoute> { entry -> CloudCreate(graph, account, nav, entry.toRoute<CloudCreateRoute>().first) }
     page<CloudInviteRoute> { entry -> CloudInviteEntry(graph, account, nav, entry) }
-    page<CloudEmailRoute> { CloudEmailStart(account, nav) }
+    page<CloudEmailRoute> { CloudEmailStart(account, nav, graph.cloudLastSignIn.label.value?.email) }
     page<CloudEmailCodeRoute> { entry -> CloudEmailCode(account, nav, entry.toRoute<CloudEmailCodeRoute>().email) }
     page<CloudMembersRoute> { entry -> CloudMembers(graph, nav, entry.toRoute<CloudMembersRoute>().connectionId) }
+    page<CloudTeamsRoute> { entry -> CloudTeams(graph, nav, entry.toRoute<CloudTeamsRoute>().connectionId, entry) }
+    page<CloudTeamRoute> { entry ->
+        val route = entry.toRoute<CloudTeamRoute>()
+        CloudTeam(graph, nav, route.connectionId, route.teamId, entry)
+    }
     page<MemberProfileRoute> { entry -> MemberProfileEntry(graph, nav, entry.toRoute<MemberProfileRoute>()) }
     page<CloudInstructionsRoute> { entry -> CloudInstructions(graph, nav, entry.toRoute<CloudInstructionsRoute>().connectionId) }
     page<PolicyDocumentRoute> { entry ->
@@ -222,11 +237,11 @@ fun NavHostController.openCloudServer(graph: AppGraph, server: CloudServer) {
     val existing = HappyCloud.connection(graph.agentConnections.accounts.value, origin, graph.openAgentId.value)
     when {
         existing == null -> {
-            graph.startServerSignIn(origin, cloudId = server.id)
+            graph.startServerSignIn(origin, cloudId = server.id, cloudTitle = server.title)
             navigate(ServerSignInRoute) { popUpTo(CloudRoute); launchSingleTop = true }
         }
         existing.signInRequired -> {
-            graph.startServerSignIn(origin, replacing = existing.id, cloudId = server.id)
+            graph.startServerSignIn(origin, replacing = existing.id, cloudId = server.id, cloudTitle = server.title)
             navigate(ServerSignInRoute) { popUpTo(CloudRoute); launchSingleTop = true }
         }
         // Already open: opening it changes nothing, so back to its home.
@@ -258,6 +273,7 @@ private fun Cloud(graph: AppGraph, account: CloudAccount, nav: NavHostController
         Unit
     }
     val accounts by graph.agentConnections.accounts.collectAsStateWithLifecycle()
+    val remembered by graph.cloudLastSignIn.label.collectAsStateWithLifecycle()
     LaunchedEffect(state) {
         if (state != CloudAccountState.SignedIn) return@LaunchedEffect
         // Signed in over an invite link: back to its Join screen, which accepts it if this sign-in was begun for it.
@@ -266,14 +282,8 @@ private fun Cloud(graph: AppGraph, account: CloudAccount, nav: NavHostController
         // Back from the browser, where an invite link may have added a server.
         serversOnReturn(graph.isForeground, account::servers).collect(picker::show)
     }
-    // No servers yet: Bootstrap leads, and its Back signs out (desktop's create with nothing to go back to).
-    LaunchedEffect(state, picker.servers) {
-        if (state == CloudAccountState.SignedIn && picker.servers?.isEmpty() == true && nav.currentDestination?.hasRoute<CloudRoute>() == true) {
-            // Not this empty list again on the way back: it loads anew, with any server joined in the browser meanwhile.
-            picker.clear()
-            nav.navigate(CloudCreateRoute(first = true)) { launchSingleTop = true }
-        }
-    }
+    // Who is signed in, by the email `GET /v1/me` gives.
+    LaunchedEffect(state) { if (state == CloudAccountState.SignedIn) picker.readAccount() }
     // A join from the list signs in here, without leaving it; what needs the person (a name, a failure) goes to the sign-in screen.
     val flow by graph.serverSignIn.collectAsStateWithLifecycle()
     val signIn = key(flow) { flow?.state?.collectAsStateWithLifecycle()?.value }
@@ -281,8 +291,17 @@ private fun Cloud(graph: AppGraph, account: CloudAccount, nav: NavHostController
         val server = picker.joining ?: return@LaunchedEffect
         when (signIn) {
             is ServerSignInState.Done -> {
+                val replacing = flow?.replacing
                 flow?.let(graph::endServerSignIn)
-                picker.joined(server)
+                if (picker.opening == server) {
+                    // Open: into the server, signed in again as this account.
+                    picker.gaveUp(server)
+                    if (graph.openAgentId.value == signIn.account.id) nav.popBackStack(HomeRoute, inclusive = false) else graph.open(signIn.account.id)
+                } else {
+                    // New to the phone: a join, which ends in Your Joy.
+                    if (replacing == null) signIn.account.server?.let(com.slopus.happy.ui.gates.CloudOnboardingJoins::add)
+                    picker.joined(server)
+                }
             }
             is ServerSignInState.NeedsName, is ServerSignInState.Failed, is ServerSignInState.Ready, is ServerSignInState.InBrowser -> {
                 picker.gaveUp(server)
@@ -299,7 +318,40 @@ private fun Cloud(graph: AppGraph, account: CloudAccount, nav: NavHostController
     }
     // Back leaves the account for the welcome while signed in, then leaves Happy Cloud.
     BackHandler(enabled = state == CloudAccountState.SignedIn) { signOut() }
+    // Scan or paste an invite: what is read opens its invite over this list, as the link from anywhere does.
+    val scanner = rememberQrScanner()
+    var pastingInvite by rememberSaveable { mutableStateOf(false) }
+    var notAnInvite by remember { mutableStateOf(false) }
+    val openInvite = { text: String -> if (!DeepLinks.offerCloudInvite(text.trim())) notAnInvite = true }
     CloudScreen(
+        onScanInvite = {
+            scope.launch {
+                when (val result = scanner.scan(ScanRequest())) {
+                    is ScanResult.Scanned -> openInvite(result.value)
+                    // No camera to scan with: the link, pasted.
+                    is ScanResult.Failed -> pastingInvite = true
+                    ScanResult.Cancelled, is ScanResult.Chose -> Unit
+                }
+            }
+        },
+        onPasteInvite = { pastingInvite = true },
+        email = picker.email,
+        remembered = remembered,
+        onForget = graph.cloudLastSignIn::forget,
+        onOpenServer = { server ->
+            val origin = server.origin
+            when {
+                origin == null || picker.joining != null -> Unit
+                // Joined here: the connection it was given.
+                picker.joins[server.id] == CloudJoin.Joined -> nav.openCloudServer(graph, server)
+                else -> {
+                    // Never a sign-in kept from before: a new one, as this account, in the old one's place.
+                    val existing = HappyCloud.connection(accounts, origin, graph.openAgentId.value)
+                    picker.open(server.id)
+                    graph.startServerSignIn(origin, replacing = existing?.id, cloudId = server.id, cloudTitle = server.title)
+                }
+            }
+        },
         state = state,
         servers = picker.servers,
         failure = picker.failure,
@@ -316,18 +368,31 @@ private fun Cloud(graph: AppGraph, account: CloudAccount, nav: NavHostController
             if (origin != null && picker.joining == null) {
                 val existing = HappyCloud.connection(accounts, origin, graph.openAgentId.value)
                 picker.join(server.id)
-                graph.startServerSignIn(origin, replacing = existing?.takeIf { it.signInRequired }?.id, cloudId = server.id)
+                graph.startServerSignIn(origin, replacing = existing?.takeIf { it.signInRequired }?.id, cloudId = server.id, cloudTitle = server.title)
             }
         },
-        onContinue = {
-            val servers = picker.servers.orEmpty()
-            val here = accounts.filter { !it.signInRequired }.mapNotNull { it.server }.toSet()
-            (servers.firstOrNull { it.id == picker.lastJoined } ?: servers.firstOrNull { it.origin in here })?.let { nav.openCloudServer(graph, it) }
-        },
-        onCreate = { nav.navigate(CloudCreateRoute()) },
         onSignOut = signOut,
+        onCreate = { if (picker.joining == null) nav.navigate(CloudCreateRoute(first = picker.servers.isNullOrEmpty())) { launchSingleTop = true } },
         onBack = { nav.popBackStack() },
     )
+    if (pastingInvite) {
+        PromptModal(
+            prompt = Prompt(
+                title = stringResource(R.string.cloud_invite_paste_title),
+                message = stringResource(R.string.cloud_invite_paste_message),
+                placeholder = "https://…",
+                confirmText = stringResource(R.string.cloud_invite_open),
+                onResult = { text -> text?.takeIf { it.isNotBlank() }?.let(openInvite) },
+            ),
+            onDismiss = { pastingInvite = false },
+        )
+    }
+    if (notAnInvite) {
+        HappyAlert(
+            Alert(stringResource(R.string.cloud_invite_scan_or_paste), stringResource(R.string.cloud_invite_not_an_invite), listOf(AlertButton(stringResource(R.string.common_ok)))),
+            onDismiss = { notAnInvite = false },
+        )
+    }
 }
 
 /**
@@ -353,9 +418,22 @@ private class CloudServers(private val account: CloudAccount) : ViewModel() {
     val joins = mutableStateMapOf<String, CloudJoin>()
     /** The server being joined now, by id: one sign-in at a time. */
     val joining: String? get() = joins.entries.firstOrNull { it.value == CloudJoin.Joining }?.key
-    /** The server joined last, which Continue opens. */
-    var lastJoined by mutableStateOf<String?>(null)
+    /** The server being opened (signed in to again), by id, rather than joined. */
+    var opening by mutableStateOf<String?>(null)
         private set
+    /** The signed-in account's email (`GET /v1/me`), for "Signed in as". */
+    var email by mutableStateOf<String?>(null)
+        private set
+
+    fun readAccount() {
+        viewModelScope.launch {
+            email = try {
+                account.me().email
+            } catch (_: CloudException) {
+                null
+            }
+        }
+    }
 
     fun load() {
         failure = null
@@ -384,40 +462,51 @@ private class CloudServers(private val account: CloudAccount) : ViewModel() {
         joins[id] = CloudJoin.Joining
     }
 
+    fun open(id: String) {
+        opening = id
+        joins[id] = CloudJoin.Joining
+    }
+
     fun joined(id: String) {
         joins[id] = CloudJoin.Joined
-        lastJoined = id
     }
 
     fun gaveUp(id: String) {
         joins.remove(id)
+        if (opening == id) opening = null
     }
 
     /** Signing out: the next account's joins are its own. */
     fun forget() {
         joins.clear()
-        lastJoined = null
+        opening = null
+        email = null
     }
 }
 
+/**
+ * Create your server: the name asked once the person pauses, then Create,
+ * which makes it, marks it created here with its picture (the one picked,
+ * else its placeholder's still) for once its creator's profile is saved
+ * ([com.slopus.happy.onboarding.CloudOnboardingMarks]), and signs in to it
+ * as a join does: its onboarding then walks the creator through, ending in
+ * the Chief of Staff.
+ */
 @Composable
 private fun CloudCreate(graph: AppGraph, account: CloudAccount, nav: NavHostController, first: Boolean) {
-    // The first server, with none to go back to: Back leaves the account for the welcome, as the list's does.
-    val back = { if (first) account.signOut(); nav.popBackStack(); Unit }
-    BackHandler(enabled = first) { back() }
-    // The account's first server, joined from an invite link in the browser meanwhile: Join a server takes this one's place, still signed in.
-    if (first) LaunchedEffect(Unit) {
-        serversOnReturn(graph.isForeground, account::servers).first { it.isNotEmpty() }
-        nav.popBackStack(CloudRoute, inclusive = false)
-    }
     var name by remember { mutableStateOf("") }
     var availability by remember { mutableStateOf<CloudName?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<CloudException.Reason?>(null) }
+    // A new server's own placeholder, as desktop's: not its name, which is still being typed.
+    val seed = rememberSaveable { java.util.UUID.randomUUID().toString() }
+    var picked by remember { mutableStateOf<ByteArray?>(null) }
+    val choose = rememberProfilePhotoPicker(onPicked = { picked = it }, onFailed = {})
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(name) {
         availability = null
-        if (name.length < 3) return@LaunchedEffect
+        if (!CloudNames.valid(name)) return@LaunchedEffect
         // Asked once the person pauses typing, not per keystroke.
         delay(300)
         availability = try {
@@ -437,7 +526,13 @@ private fun CloudCreate(graph: AppGraph, account: CloudAccount, nav: NavHostCont
             busy = true
             scope.launch {
                 try {
-                    nav.openCloudServer(graph, account.create(name))
+                    val server = account.create(name)
+                    server.origin?.let { origin ->
+                        graph.cloudOnboardingMarks.create(origin, picked ?: placeholderJpeg(context, seed))
+                        // New to the phone, as a join is: its walk ends in a landing.
+                        com.slopus.happy.ui.gates.CloudOnboardingJoins.add(origin)
+                    }
+                    nav.openCloudServer(graph, server)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: CloudException) {
@@ -449,9 +544,21 @@ private fun CloudCreate(graph: AppGraph, account: CloudAccount, nav: NavHostCont
                 }
             }
         },
-        onBack = back,
+        onBack = { nav.popBackStack() },
         first = first,
+        seed = seed,
+        picture = rememberPhoto(picked),
+        onChoosePicture = choose,
     )
+}
+
+/** [seed]'s placeholder as a still JPEG, the picture a server made without one is given. */
+private suspend fun placeholderJpeg(context: android.content.Context, seed: String): ByteArray? {
+    val pixels = com.slopus.happy.ui.components.avatar.AvatarPlaceholderImages.MAX_PIXELS
+    val image = com.slopus.happy.ui.components.avatar.AvatarPlaceholderImages.load(context, com.slopus.happy.ui.components.avatar.AvatarPlaceholder.index(seed), pixels) ?: return null
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        java.io.ByteArrayOutputStream().also { image.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    }
 }
 
 /**
@@ -562,7 +669,7 @@ private val NavDestination.signInStep: Boolean
  */
 internal fun NavHostController.joinCloudServer(graph: AppGraph, server: CloudServer, signIn: Long) {
     val origin = server.origin ?: return
-    graph.startServerSignIn(origin, cloudId = server.id, cloudSignIn = signIn)
+    graph.startServerSignIn(origin, cloudId = server.id, cloudSignIn = signIn, cloudTitle = server.title)
     navigate(ServerSignInRoute) { popUpTo(CloudRoute); launchSingleTop = true }
 }
 
@@ -623,8 +730,9 @@ private fun CloudInviteEntry(graph: AppGraph, account: CloudAccount, nav: NavHos
  * opens its code step. A 429 holds Send code for its `Retry-After`.
  */
 @Composable
-private fun CloudEmailStart(account: CloudAccount, nav: NavHostController) {
-    var email by rememberSaveable { mutableStateOf("") }
+private fun CloudEmailStart(account: CloudAccount, nav: NavHostController, remembered: String? = null) {
+    // The last sign-in's email, filled in; Forget on the welcome drops it.
+    var email by rememberSaveable { mutableStateOf(remembered.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var outcome by remember { mutableStateOf<EmailSignIn?>(null) }
     var waitUntil by rememberSaveable { mutableLongStateOf(0L) }
@@ -761,7 +869,12 @@ internal fun CloudBrowserReturn(account: CloudAccount) {
 
 /** Server names as typed: lower case, only what a name may hold, at most 32. */
 internal object CloudNames {
+    private val rule = Regex("^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$")
+
     fun typed(text: String): String = text.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' }.take(32)
+
+    /** 3 to 32 of them, not starting or ending with a dash: the accounts service's rule. */
+    fun valid(name: String): Boolean = rule.matches(name)
 }
 
 /**

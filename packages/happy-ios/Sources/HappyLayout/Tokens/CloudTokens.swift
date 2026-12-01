@@ -22,8 +22,20 @@ extension Palette {
     public static let googleGreen = ColorToken("#34A853")
     public static let googleYellow = ColorToken("#FBBC05")
     public static let googleRed = ColorToken("#EA4335")
+    /// The "Last used" badge on the last sign-in's pill: the gradient's
+    /// text as its fill, the words in the pill's colour.
+    public static let cloudBadge = ColorToken("#14112E", "#FFFFFF")
+    public static let cloudBadgeInk = ColorToken("#FFFFFF", "#14112E")
 
     public static let cloud: [ColorToken] = [
         cloudPill, cloudPillLine, cloudPillPressed, cloudPillLinePressed, cloudApplePill, cloudAppleInk, googleBlue, googleGreen, googleYellow, googleRed,
+        cloudBadge, cloudBadgeInk,
     ]
+}
+
+extension TextStyles {
+    /// The "Last used" badge's words.
+    public static let cloudBadge = TextStyle(.semiBold, size: 12, lineHeight: 16)
+    /// The last sign-in's email under the welcome's buttons, beside Forget.
+    public static let cloudRemembered = TextStyle(.regular, size: 15, lineHeight: 20)
 }

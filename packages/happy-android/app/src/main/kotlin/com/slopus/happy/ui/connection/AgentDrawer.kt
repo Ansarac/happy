@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalDrawerSheet
@@ -25,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -38,7 +39,6 @@ import androidx.navigation.NavGraph
 import androidx.navigation.NavHostController
 import com.slopus.happy.AppGraph
 import com.slopus.happy.R
-import com.slopus.happy.ui.connect.LocalAddFlow
 import com.slopus.happy.ui.backStackEntries
 import com.slopus.happy.ui.rememberHomeAccountSwitch
 import com.slopus.happy.ui.home.rememberAccountMenu
@@ -52,6 +52,7 @@ import com.slopus.happy.ui.components.Icon
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.home.AccountMenu
 import com.slopus.happy.ui.home.AccountMenuDropdown
+import com.slopus.happy.ui.home.rememberConnectAction
 import com.slopus.happy.ui.tablet.MainPanelKey
 import com.slopus.happy.ui.theme.HappyTheme
 
@@ -135,8 +136,7 @@ fun AgentDrawer(
     items: AgentDrawerItems,
     selected: String,
     onSwitchAccount: (String) -> Unit,
-    onAdd: () -> Unit,
-    onCloud: (() -> Unit)?,
+    onConnect: () -> Unit,
     onHome: () -> Unit,
     onPlace: (AgentFeedRow) -> Unit,
     onSettings: () -> Unit,
@@ -148,7 +148,7 @@ fun AgentDrawer(
         drawerContentColor = colors.text,
     ) {
         Column(Modifier.fillMaxHeight()) {
-            AgentDrawerHeader(name, accounts, onSwitchAccount, onAdd, onCloud)
+            AgentDrawerHeader(name, accounts, onSwitchAccount, onConnect)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = AgentDrawerSpec.inset)) {
                 DrawerItem(stringResource(R.string.common_home), { TileMark(Ionicon.HomeOutline, RowTile.Gray) }, selected == AgentDrawerItems.HOME, AgentDrawerItems.HOME, onHome)
                 for (row in items.places) {
@@ -169,10 +169,14 @@ object AgentDrawerSpec {
     val width = 320.dp
     val inset = 12.dp
     val headerAvatar = 40.dp
+    /** Material's drawer item, 56 high; the header's switcher is one too. */
+    val itemHeight = 56.dp
+    /** Fully round at any height (Material's active indicator), never a card's 26 on a 56 pill. */
+    val itemShape = CircleShape
 }
 
 @Composable
-private fun AgentDrawerHeader(name: String, accounts: AccountMenu, onSwitch: (String) -> Unit, onAdd: () -> Unit, onCloud: (() -> Unit)?) {
+private fun AgentDrawerHeader(name: String, accounts: AccountMenu, onSwitch: (String) -> Unit, onConnect: () -> Unit) {
     val colors = HappyTheme.colors
     var open by remember { mutableStateOf(false) }
     val active = accounts.active
@@ -181,7 +185,9 @@ private fun AgentDrawerHeader(name: String, accounts: AccountMenu, onSwitch: (St
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
+                .heightIn(min = AgentDrawerSpec.itemHeight)
+                // Pressed, it lights as the items' pill does, not a square box.
+                .clip(AgentDrawerSpec.itemShape)
                 .clickable(role = Role.Button, onClickLabel = label) { open = true }
                 .semantics { contentDescription = "$label, $name" }
                 .padding(horizontal = 12.dp)
@@ -203,7 +209,7 @@ private fun AgentDrawerHeader(name: String, accounts: AccountMenu, onSwitch: (St
             )
             Icon(Ionicon.ChevronDown, 18.dp, colors.textSecondary)
         }
-        AccountMenuDropdown(accounts, open, { open = false }, onSwitch, onAdd, onCloud)
+        AccountMenuDropdown(accounts, open, { open = false }, onSwitch, onConnect)
     }
 }
 
@@ -224,7 +230,7 @@ private fun DrawerItem(
         badge = count?.let { { Text(it.toString(), style = AgentHomeSpec.title, color = colors.textSecondary) } },
         selected = selected,
         onClick = onClick,
-        shape = RoundedCornerShape(AgentHomeSpec.cardRadius),
+        shape = AgentDrawerSpec.itemShape,
         colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = colors.surfaceSelected, unselectedContainerColor = colors.surface),
         modifier = Modifier.testTag(tag),
     )
@@ -262,7 +268,7 @@ fun AgentDrawerHost(
     val stack by nav.backStackEntries.collectAsState()
     val root = MainPanel.root(stack.filter { it.destination !is NavGraph })?.let(MainPanelKey::of)
     val items = remember(feed) { AgentDrawerItems.of(feed) }
-    val add = LocalAddFlow.current
+    val connect = rememberConnectAction()
     val switchAccount = rememberHomeAccountSwitch(graph)
     AgentDrawer(
         name = agents.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.account_kind_agent),
@@ -270,8 +276,7 @@ fun AgentDrawerHost(
         items = items,
         selected = remember(root, feed) { AgentDrawerItems.selected(root, feed) },
         onSwitchAccount = { close(); switchAccount(it) },
-        onAdd = { close(); add?.scan() },
-        onCloud = LocalCloudConnect.current?.let { cloud -> { close(); cloud() } },
+        onConnect = { close(); connect() },
         onHome = { close(); panel.showHome() },
         onPlace = { row ->
             close()

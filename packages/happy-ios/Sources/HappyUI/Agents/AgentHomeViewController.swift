@@ -5,15 +5,16 @@ import UIKit
 
 /// Home for an agent connection: its V2 under a clear navigation bar, the
 /// list running under it with iOS 26's soft scroll edge as the bar's shade.
-/// At the left, alone, the account switcher (`AccountSwitcher`): the active
+/// At the left the account switcher (`AccountSwitcher`): the active
 /// account's picture and name, the name giving way to the link's status
-/// while the computer isn't live. Settings (but on an iPhone) and the call
-/// are at the right. Search, compose and the microphone are in UIKit's
-/// bottom toolbar; what search finds shows over home, which stays where it
-/// was.
+/// while the computer isn't live; a tap opens the accounts' menu, which
+/// switches. Settings (but on an iPhone) and the call are at the right.
+/// Search, compose and the microphone are in UIKit's bottom toolbar; what
+/// search finds shows over home, which stays where it was.
 ///
-/// On an iPhone the face opens the drawer (`PhoneDrawer`), which holds the
-/// accounts, the places and Settings, and home lists the bots and tasks
+/// On an iPhone ☰ comes before the face and opens the drawer
+/// (`PhoneDrawer`), as a swipe in from the edge does; the drawer holds the
+/// accounts too, the places and Settings, and home lists the bots and tasks
 /// alone (`Drawer.home`).
 ///
 /// As the iPad's sidebar (`SidebarColumnTrait`) the header keeps the
@@ -163,10 +164,7 @@ final class AgentHomeViewController: UIViewController, ComposeHosting {
         }
         v2.onListScroll = { [weak self] in self?.placeSearchField() }
         switcher = AccountSwitcher(context: context, controller: self)
-        if usesDrawer {
-            v2.botsAndTasksOnly = true
-            switcher?.onTap = { [weak self] in self?.drawer?.open() }
-        }
+        if usesDrawer { v2.botsAndTasksOnly = true }
         headerWatch = Session.session(for: id, context: context)?.watchHeader { [weak self] in self?.headerState = $0 }
         accessWatch = Session.session(for: id, context: context)?.watchAccess { [weak self] in
             guard let self, shownMayWrite != mayWrite else { return }
@@ -318,10 +316,10 @@ final class AgentHomeViewController: UIViewController, ComposeHosting {
     /// Account and settings stay in the header while search lives below:
     /// the header never changes for it. As the sidebar, settings is at the
     /// foot and the switcher is alone; with the drawer, settings is the
-    /// drawer's.
+    /// drawer's and ☰ comes first.
     private func updateBar() {
         guard let switcher else { return }
-        navigationItem.leftBarButtonItem = switcher.barItem
+        navigationItem.leftBarButtonItems = usesDrawer ? [menuItem, switcher.barItem] : [switcher.barItem]
         navigationItem.rightBarButtonItems = traitCollection.isSidebarColumn ? [] : HeaderBar.trailing([
             .call: mayWrite ? callItem : nil,
             .settings: usesDrawer ? nil : settingsItem,
@@ -345,7 +343,21 @@ final class AgentHomeViewController: UIViewController, ComposeHosting {
     /// The screen a place's row opens, the drawer's.
     func place(_ row: Row) -> UIViewController? { v2.place(row) }
 
+    /// The screen a Surface's row opens, the drawer's; nil for one that
+    /// opens a conversation.
+    func surfaceScreen(_ row: Row) async -> UIViewController? { await v2.surfaceScreen(row) }
+
+    /// Opens `row` as home's own list does: a conversation pushed over home.
+    func open(_ row: Row) { v2.open(row) }
+
     private lazy var settingsItem = HeaderBar.settingsItem { [weak self] in self?.openSettings() }
+    /// Its own glass, so the face beside it keeps the glass it morphs into
+    /// Back with.
+    private lazy var menuItem: UIBarButtonItem = {
+        let item = HeaderBar.menuItem { [weak self] in self?.drawer?.open() }
+        item.sharesBackground = false
+        return item
+    }()
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -353,6 +365,7 @@ final class AgentHomeViewController: UIViewController, ComposeHosting {
         if usesDrawer, let navigation = navigationController, navigation.viewControllers.first === self {
             PhoneDrawer.attach(home: self, context: context, id: id, to: navigation)
         }
+        onboardingFlow?.homeWillAppear()
     }
 
     /// The bar shades whichever list is under it: the results while they

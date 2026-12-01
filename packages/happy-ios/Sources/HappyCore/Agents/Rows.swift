@@ -53,6 +53,16 @@ public struct Places: Equatable, Sendable {
     var chiefOfStaffAgentId: String? {
         bots.first { $0.systemKey == Self.happyBotKey && ($0.status ?? "active") == "active" }?.agent?.id
     }
+
+    /// The system key of each person's own Joy, which Happy Cloud shows as
+    /// "Your Joy".
+    static let joyBotKey = "joy"
+
+    /// The person's own Joy's conversation, where onboarding ends for
+    /// someone who joined a server.
+    var joyAgentId: String? {
+        bots.first { $0.systemKey == Self.joyBotKey && ($0.status ?? "active") == "active" }?.agent?.id
+    }
 }
 
 /// One drawn row of the V2 sidebar, as `happyAgentSpacesItems` makes
@@ -69,7 +79,8 @@ public struct Row: Equatable, Sendable, Identifiable {
     public enum Mark: Equatable, Sendable {
         /// No mark and no lane: the label starts where the mark would.
         case none
-        /// Happy's own logo.
+        /// The Chief of Staff without a picture of its own: its own picture
+        /// as happy-agent draws it.
         case happy
         /// The seedling, its shape seeded by the space ID.
         case seedling(seed: String)
@@ -128,6 +139,8 @@ public struct Row: Equatable, Sendable, Identifiable {
     public var hasShownSessions = false
     /// A Surface row's type: `todo`, `document`, `calendar`, `system_monitor` or `chat`.
     public var surfaceType: String?
+    /// The artifact a Surface kept for one opens (desktop's `surfaceTargetOpen`).
+    public var artifactId: String?
     /// When the conversation last did something (ms since 1970, to the
     /// minute): what search's recent conversations are ordered by.
     public var activityTime: Double?
@@ -342,13 +355,14 @@ public enum Rows {
         return rows
     }
 
-    /// `happyAgentSpaceMark`: Happy's logo; the seedling while the work takes
+    /// `happyAgentSpaceMark`: the Chief of Staff's own picture where its
+    /// computer serves none; the seedling while the work takes
     /// shape; the chosen clay icon or picture; a face; then the seedling for
     /// unnamed work. Past that a bot, task or agent wears its placeholder
     /// where desktop draws the plain glyph of what it is; a Surface keeps
     /// its glyph.
     static func mark(_ space: AgentWire.Space, places: Places) -> Row.Mark {
-        if places.isHappy(space) { return .happy }
+        if places.isHappy(space), places.bot(space.target.id)?.avatar == nil { return .happy }
         switch space.icon {
         case .seedling?: return .seedling(seed: space.id)
         case .library(let slug)? where ClayIcons.contains(slug): return .clay(slug)

@@ -4,3 +4,5 @@ packages:
   - "packages/happy-server-self-host"
   - "packages/happy-wire"
   - "packages/happy-push-server"
+  - "packages/happy-agent"
+  - "packages/pi-happy"

@@ -33,7 +33,8 @@ object AnalyticsReasons {
     fun pairing(reason: AgentConnectionException.Reason): PairingError = when (reason) {
         AgentConnectionException.Reason.InvalidCode -> PairingError.InvalidCode
         AgentConnectionException.Reason.UpdateRequired -> PairingError.UpdateRequired
-        AgentConnectionException.Reason.Expired -> PairingError.Expired
+        // The shared catalog has no word for a used code: it ran out for this phone.
+        AgentConnectionException.Reason.Expired, AgentConnectionException.Reason.Used -> PairingError.Expired
         AgentConnectionException.Reason.Rejected -> PairingError.Rejected
         AgentConnectionException.Reason.InvalidProof -> PairingError.InvalidProof
         AgentConnectionException.Reason.InvalidResponse -> PairingError.InvalidResponse
@@ -48,7 +49,7 @@ object AnalyticsReasons {
         ServerAuthException.Reason.InvalidAddress -> SignInError.InvalidAddress
         ServerAuthException.Reason.NoSignIn -> SignInError.NoSignIn
         ServerAuthException.Reason.EdgeBlocked -> SignInError.EdgeBlocked
-        ServerAuthException.Reason.Unreachable -> SignInError.Unreachable
+        ServerAuthException.Reason.Unreachable, ServerAuthException.Reason.TimedOut -> SignInError.Unreachable
         ServerAuthException.Reason.Denied -> SignInError.Denied
         ServerAuthException.Reason.Expired, ServerAuthException.Reason.SignInRequired -> SignInError.Expired
         ServerAuthException.Reason.InvalidToken -> SignInError.InvalidToken

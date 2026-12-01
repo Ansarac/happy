@@ -10,6 +10,7 @@ import com.slopus.happy.BuildConfig
 import androidx.compose.ui.platform.LocalContext
 import com.slopus.happy.ui.call.rememberMicrophonePermission
 import com.slopus.happy.ui.call.CallFixtures
+import com.slopus.happy.ui.call.activity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -110,9 +111,7 @@ import androidx.compose.ui.platform.LocalDensity
 import com.slopus.happy.agent.AgentFeed
 import com.slopus.happy.agent.AgentFeedRow
 import com.slopus.happy.agent.homePage
-import com.slopus.happy.ui.home.AccountAvatarButton
-import com.slopus.happy.ui.home.AccountMenuSpec
-import com.slopus.happy.ui.tablet.MainPanelTags
+import com.slopus.happy.ui.tablet.DrawerButton
 import com.slopus.happy.ui.tablet.LocalMainPanel
 import com.slopus.happy.agent.AgentLinkStatus
 import com.slopus.happy.agent.TeamUser
@@ -156,6 +155,8 @@ class AgentHomeActions(
     val onSwitchAccount: (String) -> Unit,
     /** Scans a code and adds the Happy account or agent connection it is for. */
     val onAdd: () -> Unit,
+    /** The account menu's Connect: Happy Cloud or Local Happy ([com.slopus.happy.ui.connection.LocalConnect]). */
+    val onConnect: () -> Unit = onAdd,
     /** Opens the agent's artifacts, one Surface, and one artifact. */
     val onOpenArtifacts: () -> Unit = {},
     val onOpenSurface: (AgentFeedRow.Surface) -> Unit = {},
@@ -229,7 +230,8 @@ internal fun AgentTopBar(
  * Home while an agent connection is open: a top bar ([AgentTopBar]) with the
  * account menu (the agent's own picture) as its navigation, the agent's
  * name as its title (the link's status in its place while on its way, [BarTitle]),
- * and search and settings as its actions. No composer. Then the
+ * and search and settings as its actions; on a phone with the drawer the
+ * drawer's ☰ comes first and settings is the drawer's. No composer. Then the
  * conversations ([AgentHomeList]), with new chat as a floating button at
  * the bottom end, or a state page while there are none to show. Search swaps the bar for a
  * search bar of the same height, and the results fade in over home on its
@@ -267,8 +269,8 @@ fun AgentHomeScreen(
     // As the tablet's sidebar, home wears its chrome (iOS f3ac778cb): search is a field at the top of the list,
     // settings and compose a bar at its foot, and the bar holds the account and its name alone.
     val sidebar = LocalSidebarHome.current
-    // On a phone with the drawer (an agent connection's), the account, Settings and home's places are the drawer's:
-    // home is its bots, tasks and projects, and its bar's start is the drawer's button.
+    // On a phone with the drawer (an agent connection's), Settings and home's places are the drawer's: home is its
+    // bots, tasks and projects, and its bar starts with the drawer's ☰, then the account menu.
     val drawer = sidebar == null && LocalMainPanel.current?.drawer == true
     val shownFeed = remember(feed, drawer) { if (drawer) feed.withoutPlaces() else feed }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -384,14 +386,14 @@ fun AgentHomeScreen(
                         tag = AgentHomeTags.BAR,
                         container = ground,
                         navigationIcon = {
-                            // With the drawer the account's picture stays, and opens the drawer, whose header switches.
+                            // With the drawer (Steve): its ☰ first, then the account's picture, which still switches.
                             if (drawer) {
-                                val panel = LocalMainPanel.current
-                                Box(Modifier.padding(horizontal = AccountMenuSpec.buttonInset)) {
-                                    AccountAvatarButton(accounts, stringResource(R.string.drawer_open), MainPanelTags.DRAWER) { panel?.openDrawer() }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    DrawerButton()
+                                    AccountMenuButton(accounts, actions.onSwitchAccount, actions.onConnect)
                                 }
                             } else {
-                                AccountMenuButton(accounts, actions.onSwitchAccount, actions.onAdd)
+                                AccountMenuButton(accounts, actions.onSwitchAccount, actions.onConnect)
                             }
                         },
                         title = { BarTitle(name, link, AgentHomeTags.TITLE, AgentHomeTags.STATUS) },
@@ -782,12 +784,11 @@ fun AgentHome(
     val connection = agents.firstOrNull { it.id == id } ?: return
     // A team server whose session ended shows its Sign in and nothing else; signed in again, a new session opens.
     if (connection.sessionEnded) {
-        val add = LocalAddFlow.current
         AgentSignedOutHome(
             name = connection.name.takeIf { it.isNotBlank() } ?: stringResource(R.string.account_kind_agent),
             accounts = rememberAccountMenu(graph),
             onSwitchAccount = rememberHomeAccountSwitch(graph),
-            onAdd = { add?.scan() },
+            onAdd = com.slopus.happy.ui.home.rememberConnectAction(),
             onSignIn = { connection.server?.let(onSignIn) },
         )
         return
@@ -896,7 +897,8 @@ private fun SignedInAgentHome(
     val canCompose = permissions.canWrite
     val canAskChief = permissions.allows(com.slopus.happy.agent.Permission.BOTS_MANAGE)
     val providerSignIn by session.providerSignInAvailable.collectAsStateWithLifecycle()
-    val actions = remember(graph, session, onOpenConversation, onCompose, onComposeWithPicture, onSettings, onSettingsRow, onOpenArtifacts, onOpenSurface, onOpenArtifact, onOpenFeed, add, switchAccount, onSignIn, onOpenPlugins, onOpenPipelines, voice, onOpenVaultItem, onOpenPerson, canCompose, canAskChief, providerSignIn) {
+    val connect = com.slopus.happy.ui.home.rememberConnectAction()
+    val actions = remember(graph, session, onOpenConversation, onCompose, onComposeWithPicture, onSettings, onSettingsRow, onOpenArtifacts, onOpenSurface, onOpenArtifact, onOpenFeed, add, connect, switchAccount, onSignIn, onOpenPlugins, onOpenPipelines, voice, onOpenVaultItem, onOpenPerson, canCompose, canAskChief, providerSignIn) {
         AgentHomeActions(
             onOpenConversation = onOpenConversation,
             onCompose = onCompose,
@@ -905,6 +907,7 @@ private fun SignedInAgentHome(
             onSettingsRow = onSettingsRow,
             onSwitchAccount = switchAccount,
             onAdd = { add?.scan() },
+            onConnect = connect,
             onOpenArtifacts = onOpenArtifacts,
             onOpenPlugins = onOpenPlugins,
             onOpenPipelines = onOpenPipelines,
@@ -1026,7 +1029,8 @@ private fun LazyListState.place() = AgentHomePlaces.Place(
  */
 @Composable
 private fun CallLaunchHooks(graph: AppGraph, voice: () -> Unit) {
-    val intent = (LocalContext.current as? android.app.Activity)?.intent ?: return
+    // The context is LocalizedContent's wrapper of the activity.
+    val intent = LocalContext.current.activity()?.intent ?: return
     LaunchedEffect(intent) {
         val delayMillis = intent.getLongExtra("happy.call.delay", 0L)
         val fixture = intent.getStringExtra("happy.call.fixture")

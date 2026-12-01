@@ -9,7 +9,9 @@ import XCTest
 
 /// A Happy Cloud server with everything the drawer lists: the shared bot, a
 /// personal one, two tasks, a project, a document, a todo list and a
-/// calendar, Plugins and Pipelines.
+/// calendar, Plugins and Pipelines, and a Surface kept for a rich document
+/// (Kirill's "Pluggable compute") beside one whose document the reader
+/// can't see.
 private final class DrawerCloud: AgentTransport, @unchecked Sendable {
     static let health = #"{"ready":true,"capabilities":{"pipelines":true,"plugins":true,"features":true}}"#
     static let bootstrap = #"""
@@ -26,7 +28,10 @@ private final class DrawerCloud: AgentTransport, @unchecked Sendable {
      "surfaces":[
        {"id":"plan","name":"Launch plan","type":"document","members":[{"userId":"me","orderKey":"a"}]},
        {"id":"groceries","name":"Groceries","type":"todo","members":[{"userId":"me","orderKey":"b"}]},
-       {"id":"family","name":"Family","type":"calendar","members":[{"userId":"me","orderKey":"c"}]}],
+       {"id":"family","name":"Family","type":"calendar","members":[{"userId":"me","orderKey":"c"}]},
+       {"id":"pluggable","name":"Pluggable compute, Boat sandbox","type":"artifact","chatAgentId":"pluggable-chat","members":[{"userId":"me","orderKey":"d"}],
+        "target":{"type":"artifact","state":"available","artifactId":"doc1","name":"Pluggable compute, Boat sandbox","hasImage":false,"version":"01"}},
+       {"id":"hidden","name":"Hidden","type":"artifact","members":[{"userId":"me","orderKey":"e"}],"target":{"type":"artifact","state":"unavailable"}}],
      "health":\#(health)}
     """#
     static let surfaces = #"""
@@ -49,6 +54,7 @@ private final class DrawerCloud: AgentTransport, @unchecked Sendable {
         case ("GET", "/v0/plugins"): return answer(#"{"plugins":[{"id":"github","name":"GitHub","kind":"integration","description":"Repositories, issues and pull requests.","version":"1.0.0","tools":[],"auth":{"required":true,"methods":[]}}]}"#)
         case ("GET", "/v0/plugins/installations"): return answer(#"{"installations":[],"canManage":true}"#)
         case ("GET", "/v0/pipelines"): return answer(#"{"pipelines":[]}"#)
+        case ("GET", "/v0/artifacts/doc1"): return answer(#"{"artifact":{"id":"doc1","type":"rich_document","title":"Pluggable compute, Boat sandbox","latestVersion":1}}"#)
         default: return answer("{}", 404)
         }
     }
@@ -67,9 +73,9 @@ private final class DrawerCloud: AgentTransport, @unchecked Sendable {
     }
 }
 
-/// The iPhone's drawer (Steve): home lists the bots and tasks alone, its
-/// face in the bar opens the drawer, and the drawer lists Home, the places
-/// and the other Surfaces, Settings at its foot. A place becomes the root
+/// The iPhone's drawer (Steve): home lists the bots and tasks alone, ☰
+/// before its face in the bar opens the drawer, and the drawer lists Home,
+/// the places and the other Surfaces, Settings at its foot. A place becomes the root
 /// with ☰ where back would be, Settings as well, with Plugins last in its
 /// Agents group; Home comes back as it was. Pictures go to
 /// `.context/evidence/todos`.
@@ -146,18 +152,26 @@ final class HostedPhoneDrawerTests: HostedTodoCase {
         let homeList = try XCTUnwrap(Self.subview(SidebarList.self, in: rig.home.view))
         try await wait("home's bots and tasks") { self.drawn(homeList).contains("task:notes") }
         XCTAssertEqual(drawn(homeList), ["bot:happy", "direct:bots", "bot:research", "direct:tasks", "task:ship", "task:notes"])
-        // The face opens the drawer; the call is the bar's one other button, no settings.
-        XCTAssertEqual(rig.home.navigationItem.leftBarButtonItem?.customView?.accessibilityIdentifier, "account-switcher")
-        XCTAssertEqual(rig.home.navigationItem.leftBarButtonItem?.customView?.accessibilityLabel, Strings.Drawer.open)
+        // ☰ opens the drawer and the face after it the accounts' menu, which
+        // switches; the call is the bar's one other button, no settings.
+        let left = rig.home.navigationItem.leftBarButtonItems ?? []
+        XCTAssertEqual(left.map { $0.customView?.accessibilityIdentifier ?? $0.accessibilityIdentifier }, ["drawer-menu", "account-switcher"])
+        XCTAssertEqual(left.first?.accessibilityLabel, Strings.Drawer.open)
+        let face = try XCTUnwrap(left.last?.customView as? AccountSwitcherButton)
+        XCTAssertEqual(face.accessibilityLabel, Strings.AccountSwitcher.switcher)
+        XCTAssertTrue(face.showsMenuAsPrimaryAction)
+        XCTAssertNotNil(face.menu)
         XCTAssertFalse((rig.home.navigationItem.rightBarButtonItems ?? []).contains { $0.accessibilityIdentifier == "settings" })
         capture(rig.window, "drawer-home")
 
-        // Open: Home lit, then the places in the drawer's order, and no
-        // Surface: the calendar is an artifact. Settings at the foot.
+        // Open: Home lit, then the places in the drawer's order, and under
+        // the divider the Surface kept for a document, not the one whose
+        // document the reader can't see nor the calendar, an artifact.
+        // Settings at the foot.
         drawer.open(animated: false)
         try await wait("the drawer's rows") { self.drawn(drawer.list).contains("direct:pipelines") }
         XCTAssertEqual(drawn(drawer.list).filter { $0 != "direct:feed" }, [
-            "drawer:home", "direct:artifacts", "direct:plugins", "direct:pipelines",
+            "drawer:home", "direct:artifacts", "direct:plugins", "direct:pipelines", "drawer:surfaces", "surface:pluggable",
         ])
         XCTAssertEqual(drawer.list.selectedRowId, Drawer.homeId)
         XCTAssertEqual(drawn(drawer.foot), [Drawer.settingsId])
@@ -232,6 +246,159 @@ final class HostedPhoneDrawerTests: HostedTodoCase {
         try await settled(rig.navigation)
         try await Task.sleep(for: .milliseconds(1200))
         capture(rig.window, "settings-plugins")
+    }
+
+    /// Settings at the drawer's foot (Kirill: hard to click, its pill
+    /// squashed): a whole 48 row, wider and taller than 44, on screen
+    /// above the home indicator, and a capsule, corners half its height.
+    /// While the drawer is out nothing else stands over it: the screen's
+    /// toolbar is away.
+    func testTheDrawersSettingsIsAWholeCapsuleToTap() async throws {
+        let rig = try await rig()
+        try await settled(rig.navigation)
+        let drawer = try XCTUnwrap(PhoneDrawer.of(rig.navigation))
+        drawer.open(animated: false)
+        try await Task.sleep(for: .milliseconds(300))
+        rig.window.layoutIfNeeded()
+        let row = try XCTUnwrap(drawer.foot.view(for: Drawer.settingsId))
+        let box = row.convert(row.box, to: rig.window)
+        XCTAssertEqual(box.height, 48)
+        XCTAssertGreaterThanOrEqual(box.width, 44)
+        XCTAssertLessThanOrEqual(box.maxY, rig.window.bounds.maxY - rig.window.safeAreaInsets.bottom, "under the home indicator")
+        XCTAssertEqual(row.fillCorners.radius, box.height / 2, "a squashed pill")
+        XCTAssertEqual(row.fillCorners.mask, [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        XCTAssertTrue(drawer.isOut)
+        XCTAssertTrue(rig.navigation.isToolbarHidden, "home's toolbar takes the touches over the drawer")
+        let hit = rig.window.hitTest(CGPoint(x: box.midX, y: box.midY), with: nil)
+        XCTAssertTrue(hit.map { $0.isDescendant(of: drawer.foot) } == true, "a tap in Settings lands on \(String(describing: hit))")
+        capture(rig.window, "drawer-settings-capsule")
+        drawer.select(try XCTUnwrap(drawer.foot.rows.first))
+        try await settled(rig.navigation)
+        XCTAssertTrue(rig.navigation.topViewController is SettingsViewController)
+    }
+
+    /// Every row of the drawer and its Settings opens its screen under a
+    /// finger (Kirill: "this button is no longer clickable", the document
+    /// kept as a Surface): a touch through the window, its recognizers and
+    /// the drawer's swipes, not a call to `select`. The document opens in
+    /// its editor by its artifact ID, as Artifacts opens it, the root with
+    /// ☰, lit in the drawer.
+    func testEachDrawerRowOpensUnderAFinger() async throws {
+        try XCTSkipUnless(HostedFinger.available, "no touches to make here")
+        let rig = try await rig()
+        try await settled(rig.navigation)
+        let drawer = try XCTUnwrap(PhoneDrawer.of(rig.navigation))
+
+        func tap(_ id: String, in list: SidebarList) async throws {
+            drawer.open(animated: false)
+            rig.window.layoutIfNeeded()
+            try await wait("\(id) drawn") { list.view(for: id) != nil }
+            let row = try XCTUnwrap(list.view(for: id))
+            let box = row.convert(row.box, to: rig.window)
+            let center = CGPoint(x: box.midX, y: box.midY)
+            let hit = rig.window.hitTest(center, with: nil)
+            XCTAssertTrue(hit.map { $0.isDescendant(of: row) } == true, "a tap on \(id) lands on \(String(describing: hit))")
+            try await HostedFinger.tap(at: center, in: rig.window)
+            try await wait("\(id) opened, the drawer in") { drawer.shownId == id && !drawer.isOut }
+            try await settled(rig.navigation)
+            XCTAssertEqual(rig.navigation.viewControllers.count, 1, id)
+            if id != Drawer.homeId {
+                XCTAssertEqual(rig.navigation.viewControllers.first?.navigationItem.leftBarButtonItem?.accessibilityIdentifier, "drawer-menu", id)
+            }
+        }
+
+        try await wait("the drawer's rows") { self.drawn(drawer.list).contains("surface:pluggable") }
+        let rows = drawer.list.rows.filter { $0.kind == .space && $0.id != Drawer.homeId }
+        XCTAssertTrue(rows.contains { $0.id == "surface:pluggable" })
+        for row in rows {
+            try await tap(row.id, in: drawer.list)
+            let root = try XCTUnwrap(rig.navigation.viewControllers.first)
+            switch row.targetKind {
+            case "feed": XCTAssertTrue(root is FeedViewController, "\(root)")
+            case "artifacts": XCTAssertTrue(root is ArtifactsViewController, "\(root)")
+            case "plugins": XCTAssertTrue(root is PluginsViewController, "\(root)")
+            case "pipelines": XCTAssertTrue(root is PipelinesViewController, "\(root)")
+            default:
+                let document = try XCTUnwrap(root as? DocumentViewController, "the kept document opens \(root)")
+                XCTAssertEqual(document.artifactId, "doc1")
+                drawer.open(animated: false)
+                XCTAssertEqual(drawer.list.selectedRowId, "surface:pluggable", "the document lit")
+                try await Task.sleep(for: .milliseconds(300))
+                capture(rig.window, "drawer-open-document")
+                drawer.close(animated: false)
+            }
+        }
+        try await tap(Drawer.homeId, in: drawer.list)
+        XCTAssertTrue(rig.navigation.viewControllers.first === rig.home)
+        try await tap(Drawer.settingsId, in: drawer.foot)
+        XCTAssertTrue(rig.navigation.viewControllers.first is SettingsViewController)
+    }
+
+    /// A swipe from inside opens the drawer over a screen pushed on home
+    /// too (Steve, as Android's): from 40 in, and not on text or a list
+    /// that scrolls sideways. The edge stays back's, iOS 26's back swipe
+    /// from anywhere waits for the drawer's, and the drawer's waits for a
+    /// row's own swipe. Home picked over the pushed screen is home alone.
+    func testASwipeFromInsideOpensOverAPushedScreen() async throws {
+        let rig = try await rig()
+        try await settled(rig.navigation)
+        let drawer = try XCTUnwrap(PhoneDrawer.of(rig.navigation))
+        let host = try XCTUnwrap(rig.navigation.view)
+        XCTAssertTrue(drawer.canOpen)
+        XCTAssertTrue(drawer.canSwipeOpen)
+
+        let pushed = UIViewController()
+        pushed.view.backgroundColor = .systemBackground
+        let text = UITextView(frame: CGRect(x: 0, y: 200, width: 390, height: 100))
+        let sideways = UIScrollView(frame: CGRect(x: 0, y: 320, width: 390, height: 80))
+        sideways.contentSize = CGSize(width: 1000, height: 80)
+        let plain = UIView(frame: CGRect(x: 0, y: 420, width: 390, height: 100))
+        let row = UIView(frame: plain.bounds)
+        let rowSwipe = UIPanGestureRecognizer()
+        row.addGestureRecognizer(rowSwipe)
+        plain.addSubview(row)
+        [text, sideways, plain].forEach(pushed.view.addSubview)
+        rig.navigation.pushViewController(pushed, animated: false)
+        try await settled(rig.navigation)
+        XCTAssertFalse(drawer.canOpen, "☰ and the edge are the root's")
+        XCTAssertTrue(drawer.canSwipeOpen, "no swipe from inside over a pushed screen")
+
+        func point(_ x: CGFloat, on view: UIView) -> CGPoint {
+            CGPoint(x: x, y: view.convert(view.bounds, to: host).midY)
+        }
+        XCTAssertFalse(drawer.swipeStarts(at: point(12, on: plain), on: plain), "the edge's strip is back's")
+        XCTAssertFalse(drawer.swipeStarts(at: point(39, on: plain), on: plain), "the edge's strip is back's")
+        XCTAssertTrue(drawer.swipeStarts(at: point(40, on: plain), on: plain))
+        XCTAssertTrue(drawer.swipeStarts(at: point(200, on: row), on: row))
+        XCTAssertFalse(drawer.swipeStarts(at: point(200, on: text), on: text), "text selects and edits sideways")
+        XCTAssertFalse(drawer.swipeStarts(at: point(200, on: sideways), on: sideways), "a list that scrolls sideways")
+
+        XCTAssertEqual(rig.navigation.interactivePopGestureRecognizer?.isEnabled, true, "back from the edge")
+        if #available(iOS 26.0, *) {
+            let content = try XCTUnwrap(rig.navigation.interactiveContentPopGestureRecognizer)
+            XCTAssertTrue(drawer.gestureRecognizer(drawer.inside, shouldBeRequiredToFailBy: content), "iOS 26's swipe back waits for the drawer's")
+            XCTAssertFalse(drawer.gestureRecognizer(drawer.inside, shouldRequireFailureOf: content))
+        }
+        let edge = try XCTUnwrap(rig.navigation.interactivePopGestureRecognizer)
+        XCTAssertFalse(drawer.gestureRecognizer(drawer.inside, shouldRequireFailureOf: edge))
+        XCTAssertFalse(drawer.gestureRecognizer(drawer.inside, shouldBeRequiredToFailBy: edge))
+        XCTAssertTrue(drawer.gestureRecognizer(drawer.inside, shouldRequireFailureOf: rowSwipe), "a row's own swipe first")
+        XCTAssertTrue(drawer.gestureRecognizer(drawer.inside, shouldBeRequiredToFailBy: sideways.panGestureRecognizer), "scrolling waits")
+        XCTAssertFalse(drawer.gestureRecognizer(drawer.inside, shouldRequireFailureOf: sideways.panGestureRecognizer))
+
+        // Something presented over it: no drawer.
+        let sheet = UIViewController()
+        rig.navigation.present(sheet, animated: false)
+        XCTAssertFalse(drawer.canSwipeOpen)
+        sheet.dismiss(animated: false)
+        try await settled(rig.navigation)
+
+        // Home picked over the pushed screen: home alone, as it was.
+        drawer.select(try XCTUnwrap(drawer.list.rows.first { $0.id == Drawer.homeId }))
+        try await settled(rig.navigation)
+        XCTAssertEqual(rig.navigation.viewControllers.count, 1)
+        XCTAssertTrue(rig.navigation.viewControllers.first === rig.home)
+        XCTAssertEqual(drawer.shownId, Drawer.homeId)
     }
 
     /// Pipelines the drawer made the root goes back to home once the

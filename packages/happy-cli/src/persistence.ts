@@ -47,6 +47,8 @@ interface Settings {
   sandboxConfig?: SandboxConfig
   serverUrl?: string
   webappUrl?: string
+  /** Absolute path (or ~/...) of the pi-happy extension entry, used by the daemon to start pi sessions. */
+  piExtensionPath?: string
 }
 
 const defaultSettings: Settings = {
@@ -547,5 +549,17 @@ export function persistSession(sessionId: string, session: PersistedSession): vo
     writeSessionsFile(existing);
   } catch (error) {
     logger.debug(`[PERSISTENCE] Failed to persist session ${sessionId}:`, error);
+  }
+}
+
+/** Forget a session's saved key and metadata, e.g. once its Happy session was replaced. */
+export function removePersistedSession(sessionId: string): void {
+  try {
+    const existing = readPersistedSessions();
+    if (!(sessionId in existing)) return;
+    delete existing[sessionId];
+    writeSessionsFile(existing);
+  } catch (error) {
+    logger.debug(`[PERSISTENCE] Failed to remove session ${sessionId}:`, error);
   }
 }

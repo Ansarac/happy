@@ -18,7 +18,7 @@ final class CloudLayoutTests: XCTestCase {
     }
 
     /// Sign in with Apple is where the first screen's Start is and
-    /// Sign in with GitHub where its Use Happy Cloud is: 12 under, 24 above
+    /// Sign in with GitHub where its second action is: 12 under, 24 above
     /// the bottom inset, both as wide as the wider; the slides are where its
     /// slides are.
     func testTheWelcomesButtonsAreStartAndItsSecondary() {
@@ -74,7 +74,7 @@ final class CloudLayoutTests: XCTestCase {
     }
 
     /// Continue with Google sits 12 under Apple's in Start's block, which
-    /// rises to make room; GitHub's stays where Use Happy Cloud is, and all
+    /// rises to make room; GitHub's stays where its second action is, and all
     /// three are as wide as the widest. The note still sits 12 over Apple's.
     func testGooglesButtonSitsUnderApplesAndAllThreeShareAWidth() {
         let safe = LayoutInsets(top: 59, left: 0, bottom: 34, right: 0)
@@ -97,6 +97,8 @@ final class CloudLayoutTests: XCTestCase {
         XCTAssertEqual(wide.note, CGRect(x: 24, y: wide.button.minY - 12 - 40, width: 345, height: 40))
     }
 
+    // MARK: The Connect choice
+
     // MARK: A step
 
     /// Sign in: the scene, the title and its line centred over Apple's and
@@ -104,9 +106,9 @@ final class CloudLayoutTests: XCTestCase {
     func testAStepIsCentredOverItsActions() {
         let layout = CloudStageLayout(size: phone, safeArea: barred, art: 96, title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: 48),
                                       content: .fixed(width: 0, height: 0), actions: [.init(height: 50), .init(height: 50, gap: 12)])
-        XCTAssertEqual(layout.art, CGRect(x: 148.5, y: 289.5, width: 96, height: 96))
-        XCTAssertEqual(layout.title, CGRect(x: 24, y: 409.5, width: 345, height: 34))
-        XCTAssertEqual(layout.body, CGRect(x: 24, y: 455.5, width: 345, height: 48))
+        XCTAssertEqual(layout.art, CGRect(x: 148.5, y: 266.5, width: 96, height: 96))
+        XCTAssertEqual(layout.title, CGRect(x: 24, y: 426.5, width: 345, height: 34))
+        XCTAssertEqual(layout.body, CGRect(x: 24, y: 472.5, width: 345, height: 48))
         XCTAssertEqual(layout.content.height, 0)
         XCTAssertEqual(layout.actions, [CGRect(x: 24, y: 690, width: 345, height: 50), CGRect(x: 24, y: 752, width: 345, height: 50)])
         XCTAssertEqual(layout.actions[1].maxY, 852 - 34 - 16)
@@ -115,23 +117,24 @@ final class CloudLayoutTests: XCTestCase {
     }
 
     /// Typing a name: the action rides the keyboard, 16 over it, and what
-    /// is above stays centred in the room left over it.
+    /// is above, taller than the reference step, rises only as far as it
+    /// must to sit 24 over it.
     func testTheActionRidesTheKeyboardAndTheRestCentresOverIt() {
         let layout = CloudStageLayout(size: phone, safeArea: barred, keyboardTop: 516, title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: 24),
                                       content: .fixed(width: 345, height: 90), actions: [.init(height: 50)])
-        XCTAssertEqual(layout.title, CGRect(x: 24, y: 180.5, width: 345, height: 34))
-        XCTAssertEqual(layout.body, CGRect(x: 24, y: 226.5, width: 345, height: 24))
-        XCTAssertEqual(layout.content, CGRect(x: 24, y: 282.5, width: 345, height: 90))
+        XCTAssertEqual(layout.title, CGRect(x: 24, y: 195.5, width: 345, height: 34))
+        XCTAssertEqual(layout.body, CGRect(x: 24, y: 241.5, width: 345, height: 24))
+        XCTAssertEqual(layout.content, CGRect(x: 24, y: 297.5, width: 345, height: 90))
         XCTAssertEqual(layout.actions, [CGRect(x: 24, y: 450, width: 345, height: 50)])
-        XCTAssertEqual(layout.title.minY - (103 + 24), layout.actions[0].minY - 24 - layout.content.maxY)
         XCTAssertEqual(layout.keyboardInset, 852 - 516 - 34)
         XCTAssertEqual(layout.keyboardOffset, 0, "it fits: nothing scrolls")
     }
 
-    /// Centred by its steady measure, a step moves nothing above what comes
+    /// Placed by its steady measure, a step moves nothing above what comes
     /// and goes: a status line longer than its room, a list where the
     /// spinner was, a failure in the body's place all grow down from where
-    /// the block is, the actions where they were.
+    /// the block is; the action stays where it was, or past the room left
+    /// over the keyboard rides down, and the screen scrolls it back.
     func testWhatComesAndGoesGrowsDownAndMovesNothingAbove() {
         func step(body: CGFloat, content: CGFloat) -> CloudStageLayout {
             CloudStageLayout(size: phone, safeArea: barred, keyboardTop: 516, title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: body),
@@ -142,8 +145,9 @@ final class CloudLayoutTests: XCTestCase {
         for grown in [step(body: 24, content: 154), step(body: 48, content: 130), step(body: 24, content: 100)] {
             XCTAssertEqual(grown.title, steady.title)
             XCTAssertEqual(grown.body.minY, steady.body.minY)
-            XCTAssertEqual(grown.actions, steady.actions)
+            XCTAssertEqual(grown.actions[0].maxY - grown.keyboardOffset, 516 - 16)
         }
+        XCTAssertEqual(step(body: 24, content: 100).actions, steady.actions)
         XCTAssertEqual(step(body: 24, content: 154).content.minY, steady.content.minY)
     }
 
@@ -159,22 +163,23 @@ final class CloudLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(layout.contentHeight + layout.keyboardInset - 516, layout.actions[0].maxY + 16 - 516)
     }
 
-    /// A tablet: the column keeps to 440, and with no action (Join a server
-    /// before anything is joined) the list is centred in the screen.
+    /// A tablet: the column keeps to 440, and a step with no action is
+    /// placed as one with an action is.
     func testATabletCentresTheColumn() {
         let layout = CloudStageLayout(size: CGSize(width: 1024, height: 1366), safeArea: LayoutInsets(top: 74, left: 0, bottom: 20, right: 0), art: 96,
                                       title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: 24), content: .fixed(width: 440, height: 164), actions: [])
         XCTAssertEqual(CloudStageLayout.column(size: CGSize(width: 1024, height: 1366), safeArea: .zero), 440)
-        XCTAssertEqual(layout.art, CGRect(x: 464, y: 509, width: 96, height: 96))
-        XCTAssertEqual(layout.title, CGRect(x: 292, y: 629, width: 440, height: 34))
-        XCTAssertEqual(layout.content, CGRect(x: 292, y: 731, width: 440, height: 164))
+        XCTAssertEqual(layout.art, CGRect(x: 464, y: 516, width: 96, height: 96))
+        XCTAssertEqual(layout.title, CGRect(x: 292, y: 676, width: 440, height: 34))
+        XCTAssertEqual(layout.content, CGRect(x: 292, y: 778, width: 440, height: 164))
         XCTAssertEqual(layout.actions, [])
         XCTAssertEqual(layout.contentHeight, 1366)
     }
 
-    /// Join a server with five servers: it starts at its top margin and
-    /// scrolls whole, title and all, while Continue stays where every
-    /// step's action rests; scrolled to its end, the list stops 24 over it.
+    /// Your servers with five servers: the title is where every step's is,
+    /// and only the list scrolls, from under the line, while Continue stays
+    /// where every step's action rests; scrolled to its end, the list stops
+    /// 24 over it.
     func testALongListScrollsUnderItsPinnedAction() {
         func servers(_ content: CGFloat, keyboardTop: CGFloat? = nil) -> CloudStageLayout {
             CloudStageLayout(size: phone, safeArea: barred, keyboardTop: keyboardTop, title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: 48),
@@ -182,13 +187,14 @@ final class CloudLayoutTests: XCTestCase {
                              pinsActions: true, actions: [.init(height: 50)])
         }
         let long = servers(616)
-        XCTAssertEqual(long.title, CGRect(x: 24, y: 103 + 24, width: 345, height: 34))
-        XCTAssertEqual(long.body, CGRect(x: 24, y: 173, width: 345, height: 48))
-        XCTAssertEqual(long.content, CGRect(x: 24, y: 253, width: 345, height: 616))
+        XCTAssertEqual(long.title, CGRect(x: 24, y: 346.5, width: 345, height: 34))
+        XCTAssertEqual(long.body, CGRect(x: 24, y: 392.5, width: 345, height: 48))
+        XCTAssertEqual(long.listTop, long.body.maxY)
+        XCTAssertEqual(long.content, CGRect(x: 24, y: 472.5, width: 345, height: 616))
         XCTAssertEqual(long.actions, [CGRect(x: 24, y: 752, width: 345, height: 50)])
         XCTAssertEqual(long.actions[0].maxY, 852 - 34 - 16, "inside the safe area, where every step's rests")
         XCTAssertEqual(long.pinnedInset, 34 + 16 + 50 + 24)
-        XCTAssertEqual(long.contentHeight, 253 + 616 + 124)
+        XCTAssertEqual(long.contentHeight, 472.5 + 616 + 124)
         XCTAssertEqual(long.content.maxY - (long.contentHeight - 852) + 24, long.actions[0].minY, "scrolled to its end, 24 over Continue")
         XCTAssertEqual(long.keyboardOffset, 0)
         // However long the list, nothing else moves.
@@ -197,7 +203,7 @@ final class CloudLayoutTests: XCTestCase {
             XCTAssertEqual(list.actions, long.actions)
             XCTAssertEqual(list.content.minY, long.content.minY)
         }
-        XCTAssertEqual(servers(300).contentHeight, 852, "a short one doesn't scroll")
+        XCTAssertEqual(servers(200).contentHeight, 852, "a short one doesn't scroll")
         // Over a keyboard the action rides it and the keyboard's inset adds the rest.
         let typing = servers(616, keyboardTop: 516)
         XCTAssertEqual(typing.actions, [CGRect(x: 24, y: 450, width: 345, height: 50)])
@@ -249,6 +255,10 @@ final class CloudLayoutTests: XCTestCase {
         XCTAssertEqual(row.subtitle, CGRect(x: 74, y: 39, width: 141, height: 20))
         let wide = CloudServerRowLayout(width: 345, button: CGSize(width: 120, height: 32))
         XCTAssertEqual(wide.button.width, 120)
+        // No subtitle (an invite sent): the name alone, centred.
+        let alone = CloudServerRowLayout(width: 345, button: CGSize(width: 80, height: 32), usedLines: 0)
+        XCTAssertEqual(alone.title, CGRect(x: 74, y: 27, width: 141, height: 22))
+        XCTAssertEqual(alone.subtitle.height, 0)
     }
 
     /// Onboarding's lists: a two-line subtitle grows the row by a line,
@@ -295,39 +305,42 @@ final class CloudLayoutTests: XCTestCase {
     /// The name's field and the line under it.
     private let profileContent = Measurable.fixed(width: 345, height: 58)
 
-    /// The picture, 120 and round, Add photo 8 under it, then the title,
-    /// its line, the field and Continue, centred over Continue.
+    /// The picture, 96 and round, Add photo 8 under it, in the art's slot,
+    /// then the title, its line, the field and Continue.
     func testAProfileOnAPhone() {
         XCTAssertEqual(caption, CGSize(width: 110, height: 32))
         let layout = CloudStageLayout(size: phone, safeArea: barred, art: CloudProfileLayout.Metrics.avatar, caption: caption,
                                       title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: 48), content: profileContent, actions: [.init(height: 50)])
-        XCTAssertEqual(layout.art, CGRect(x: 136.5, y: 243.5, width: 120, height: 120))
-        XCTAssertEqual(layout.caption, CGRect(x: 141.5, y: 371.5, width: 110, height: 32))
-        XCTAssertEqual(layout.title, CGRect(x: 24, y: 427.5, width: 345, height: 34))
-        XCTAssertEqual(layout.body, CGRect(x: 24, y: 473.5, width: 345, height: 48))
-        XCTAssertEqual(layout.content, CGRect(x: 24, y: 553.5, width: 345, height: 58))
+        XCTAssertEqual(layout.art, CGRect(x: 148.5, y: 266.5, width: 96, height: 96))
+        XCTAssertEqual(layout.caption, CGRect(x: 141.5, y: 370.5, width: 110, height: 32))
+        XCTAssertEqual(layout.title, CGRect(x: 24, y: 426.5, width: 345, height: 34))
+        XCTAssertEqual(layout.body, CGRect(x: 24, y: 472.5, width: 345, height: 48))
+        XCTAssertEqual(layout.content, CGRect(x: 24, y: 552.5, width: 345, height: 58))
         XCTAssertEqual(layout.actions, [CGRect(x: 24, y: 752, width: 345, height: 50)])
         XCTAssertEqual(layout.keyboardOffset, 0)
-        XCTAssertEqual(CloudProfileLayout.badge(avatar: layout.art), CGRect(x: 221, y: 328, width: 36, height: 36))
+        XCTAssertEqual(CloudProfileLayout.badge(avatar: layout.art), CGRect(x: 214, y: 332, width: 32, height: 32))
     }
 
-    /// The keyboard up, as it is when the screen shows: everything rises to
-    /// the top margin, Continue 24 under the field, and the screen scrolls
-    /// so Continue rests 16 over the keyboard.
+    /// The keyboard up, as it is when the screen shows, with no room for
+    /// the picture: it fades out over the title, which rises to the top
+    /// margin, and Continue rests 16 over the keyboard; nothing scrolls up
+    /// under the bar.
     func testAProfileOverTheKeyboard() {
         let layout = CloudStageLayout(size: phone, safeArea: barred, keyboardTop: 516, art: CloudProfileLayout.Metrics.avatar, caption: caption,
                                       title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: 48), content: profileContent, actions: [.init(height: 50)])
-        XCTAssertEqual(layout.art, CGRect(x: 136.5, y: 127, width: 120, height: 120))
-        XCTAssertEqual(layout.caption, CGRect(x: 141.5, y: 255, width: 110, height: 32))
-        XCTAssertEqual(layout.title, CGRect(x: 24, y: 311, width: 345, height: 34))
-        XCTAssertEqual(layout.content, CGRect(x: 24, y: 437, width: 345, height: 58))
-        XCTAssertEqual(layout.actions, [CGRect(x: 24, y: 519, width: 345, height: 50)])
+        XCTAssertFalse(layout.artShown)
+        XCTAssertEqual(layout.art, CGRect(x: 148.5, y: 127 - 136 - 24, width: 96, height: 96))
+        XCTAssertEqual(layout.title, CGRect(x: 24, y: 127, width: 345, height: 34))
+        XCTAssertEqual(layout.content, CGRect(x: 24, y: 253, width: 345, height: 58))
+        XCTAssertEqual(layout.actions, [CGRect(x: 24, y: 450, width: 345, height: 50)])
         XCTAssertEqual(layout.contentHeight, 852)
         XCTAssertEqual(layout.keyboardInset, 302)
-        XCTAssertEqual(layout.keyboardOffset, 69)
-        XCTAssertEqual(layout.actions[0].maxY - layout.keyboardOffset, 516 - 16)
-        // The scroll view can go that far.
-        XCTAssertGreaterThanOrEqual(layout.contentHeight + layout.keyboardInset - 852, layout.keyboardOffset)
+        XCTAssertEqual(layout.keyboardOffset, 0)
+        XCTAssertEqual(layout.actions[0].maxY, 516 - 16)
+        // A taller keyboard's room keeps the picture.
+        XCTAssertTrue(CloudStageLayout(size: phone, safeArea: barred, keyboardTop: 700, art: CloudProfileLayout.Metrics.avatar, caption: caption,
+                                       title: .fixed(width: 300, height: 34), body: .fixed(width: 300, height: 48), content: profileContent,
+                                       actions: [.init(height: 50)]).artShown)
     }
 
     /// A tablet: the same column, 440 wide, in the middle.
@@ -335,29 +348,28 @@ final class CloudLayoutTests: XCTestCase {
         let layout = CloudStageLayout(size: CGSize(width: 1024, height: 1366), safeArea: LayoutInsets(top: 74, left: 0, bottom: 20, right: 0),
                                       art: CloudProfileLayout.Metrics.avatar, caption: caption, title: .fixed(width: 300, height: 34),
                                       body: .fixed(width: 300, height: 48), content: .fixed(width: 440, height: 94), actions: [.init(height: 50)])
-        XCTAssertEqual(layout.art, CGRect(x: 452, y: 475, width: 120, height: 120))
-        XCTAssertEqual(layout.caption, CGRect(x: 457, y: 603, width: 110, height: 32))
-        XCTAssertEqual(layout.title, CGRect(x: 292, y: 659, width: 440, height: 34))
-        XCTAssertEqual(layout.body, CGRect(x: 292, y: 705, width: 440, height: 48))
-        XCTAssertEqual(layout.content, CGRect(x: 292, y: 785, width: 440, height: 94))
+        XCTAssertEqual(layout.art, CGRect(x: 464, y: 516, width: 96, height: 96))
+        XCTAssertEqual(layout.caption, CGRect(x: 457, y: 620, width: 110, height: 32))
+        XCTAssertEqual(layout.title, CGRect(x: 292, y: 676, width: 440, height: 34))
+        XCTAssertEqual(layout.body, CGRect(x: 292, y: 722, width: 440, height: 48))
+        XCTAssertEqual(layout.content, CGRect(x: 292, y: 802, width: 440, height: 94))
         XCTAssertEqual(layout.actions, [CGRect(x: 292, y: 1280, width: 440, height: 50)])
-        XCTAssertEqual(CloudProfileLayout.badge(avatar: layout.art), CGRect(x: 536, y: 559, width: 36, height: 36))
+        XCTAssertEqual(CloudProfileLayout.badge(avatar: layout.art), CGRect(x: 530, y: 582, width: 32, height: 32))
     }
 
     /// A tablet with its keyboard up: Continue rides it and the rest rises
-    /// with it, centred in the room left over Continue; nothing scrolls.
+    /// with it; nothing scrolls.
     func testAProfileOverATabletsKeyboard() {
         let layout = CloudStageLayout(size: CGSize(width: 1024, height: 1366), safeArea: LayoutInsets(top: 74, left: 0, bottom: 20, right: 0), keyboardTop: 980,
                                       art: CloudProfileLayout.Metrics.avatar, caption: caption, title: .fixed(width: 300, height: 34),
                                       body: .fixed(width: 300, height: 48), content: .fixed(width: 440, height: 94), actions: [.init(height: 50)])
-        XCTAssertEqual(layout.art, CGRect(x: 452, y: 292, width: 120, height: 120))
-        XCTAssertEqual(layout.caption, CGRect(x: 457, y: 420, width: 110, height: 32))
-        XCTAssertEqual(layout.title, CGRect(x: 292, y: 476, width: 440, height: 34))
-        XCTAssertEqual(layout.body, CGRect(x: 292, y: 522, width: 440, height: 48))
-        XCTAssertEqual(layout.content, CGRect(x: 292, y: 602, width: 440, height: 94))
+        XCTAssertEqual(layout.art, CGRect(x: 464, y: 333, width: 96, height: 96))
+        XCTAssertEqual(layout.caption, CGRect(x: 457, y: 437, width: 110, height: 32))
+        XCTAssertEqual(layout.title, CGRect(x: 292, y: 493, width: 440, height: 34))
+        XCTAssertEqual(layout.body, CGRect(x: 292, y: 539, width: 440, height: 48))
+        XCTAssertEqual(layout.content, CGRect(x: 292, y: 619, width: 440, height: 94))
         XCTAssertEqual(layout.actions, [CGRect(x: 292, y: 914, width: 440, height: 50)])
         XCTAssertEqual(layout.actions[0].maxY, 980 - 16)
-        XCTAssertEqual(layout.art.minY - (74 + 24), layout.actions[0].minY - 24 - layout.content.maxY)
         XCTAssertEqual(layout.keyboardOffset, 0)
     }
 
@@ -373,17 +385,14 @@ final class CloudLayoutTests: XCTestCase {
 
     // MARK: An invite
 
-    /// The picture centred, name and handle under it, the inviter's pair
-    /// centred, and the status line as tall as asked.
+    /// The inviter's pair centred, and the status line under it as tall as
+    /// asked (the picture is the step's art).
     func testAnInvitesPartsSitAtFixedPlaces() {
         let layout = CloudInviteLayout(width: 345, inviterLabel: 120, status: 72)
-        XCTAssertEqual(layout.picture, CGRect(x: 128.5, y: 0, width: 88, height: 88))
-        XCTAssertEqual(layout.name, CGRect(x: 0, y: 102, width: 345, height: 28))
-        XCTAssertEqual(layout.handle, CGRect(x: 0, y: 132, width: 345, height: 20))
-        XCTAssertEqual(layout.inviterPicture, CGRect(x: 96.5, y: 170, width: 24, height: 24))
-        XCTAssertEqual(layout.inviterLabel, CGRect(x: 128.5, y: 170, width: 120, height: 24))
-        XCTAssertEqual(layout.status, CGRect(x: 0, y: 212, width: 345, height: 72))
-        XCTAssertEqual(layout.height, 284)
+        XCTAssertEqual(layout.inviterPicture, CGRect(x: 96.5, y: 0, width: 24, height: 24))
+        XCTAssertEqual(layout.inviterLabel, CGRect(x: 128.5, y: 0, width: 120, height: 24))
+        XCTAssertEqual(layout.status, CGRect(x: 0, y: 42, width: 345, height: 72))
+        XCTAssertEqual(layout.height, 114)
     }
 
     /// The title is drawn at its full size when that is one line, at the
@@ -404,9 +413,9 @@ final class CloudLayoutTests: XCTestCase {
     func testOnlyTheInvitersPairFollowsItsName() {
         let short = CloudInviteLayout(width: 345, inviterLabel: 60, status: 72)
         let long = CloudInviteLayout(width: 345, inviterLabel: 900, status: 72)
-        XCTAssertEqual(long.inviterLabel, CGRect(x: 32, y: 170, width: 313, height: 24))
+        XCTAssertEqual(long.inviterLabel, CGRect(x: 32, y: 0, width: 313, height: 24))
         XCTAssertEqual(long.inviterPicture.minX, 0)
         XCTAssertEqual(short.inviterPicture.minX, 126.5)
-        XCTAssertEqual([short.picture, short.name, short.handle, short.status], [long.picture, long.name, long.handle, long.status])
+        XCTAssertEqual(short.status, long.status)
     }
 }

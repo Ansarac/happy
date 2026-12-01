@@ -1,5 +1,7 @@
 package com.slopus.happy.ui.start
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +51,8 @@ import com.slopus.happy.ui.components.HappyMenuItem
 import com.slopus.happy.ui.components.Icon
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.components.RoundButton
-import com.slopus.happy.ui.components.RoundButtonDisplay
+import com.slopus.happy.ui.connection.CloudSlides
+import com.slopus.happy.ui.connection.CloudSpec
 import com.slopus.happy.ui.onboarding.GetHelpAlert
 import com.slopus.happy.ui.theme.HappyTheme
 
@@ -57,8 +61,12 @@ object StartTags {
     const val CONTENT = "start.content"
     const val LOGO = "start.logo"
     const val CONNECT = "start.connect"
-    const val CLOUD = "start.cloud"
     const val HELP = "start.help"
+    /** Connect's ✕, at the top left. */
+    const val CLOSE = "start.close"
+    const val TOGGLE = "start.toggle"
+    const val TOGGLE_CLOUD = "start.toggle.cloud"
+    const val TOGGLE_COMPUTER = "start.toggle.computer"
     /** The self-hosted flow's ⋮ drop-down ([StartMenu]) and its rows, on the next screen. */
     const val MENU = "start.menu"
     const val ENTER_LINK = "start.enterLink"
@@ -97,9 +105,7 @@ object StartSpec {
     /** The onboarding pills' least width, iOS's. */
     val connectMinWidth = 280.dp
     val bottomPadding = 48.dp
-    /** Between Start and Use Happy Cloud under it (iOS StartLayout.buttonGap). */
-    val cloudGap = 12.dp
-    /** Kept under Use Happy Cloud, above the bottom inset; Start rises to make room. */
+    /** Kept under the Cloud welcome's lower pills, above the bottom inset (iOS StartLayout's second action). */
     val cloudBottomPadding = 24.dp
     val controlsPadding = 4.dp
     val control = 48.dp
@@ -109,35 +115,46 @@ object StartSpec {
 }
 
 /**
- * The first screen, shown only while there is no Happy account and no
- * agent connection (once added, the account menu's Add takes over). No header (Steve's exception, AGENTS.md): the Grain
- * Gradient fills the window behind the system bars; everything else keeps
- * out of the bars and the cutout. It ignores the keyboard. No ⋮ (Steve):
- * the other ways in are the self-hosted flow's, in the ⋮ of the next
- * screen ([InstallDesktopScreen]) and the scanner.
+ * The first screen, shown while there is no Happy account and no agent
+ * connection; also Connect's (the account menu's and Settings',
+ * [com.slopus.happy.ui.connection.ConnectRoute]) with ✕ at the top left
+ * ([onClose]): one screen asks where agents run, however the person comes
+ * to it, as iOS's StartViewController. No header (Steve's exception,
+ * AGENTS.md): the Grain Gradient fills the window behind the system bars;
+ * everything else keeps out of the bars and the cutout. It ignores the
+ * keyboard. No ⋮ (Steve): the other ways in are the self-hosted flow's, in
+ * the ⋮ of [InstallDesktopScreen] and the scanner.
  *
+ *   ✕ (top left)   Connect's close, a 48 target 4 in; none on first launch
  *   ? (top right)  Get help ([GetHelpAlert]), a 48 target 4 in
  *   logo           88 wide, centred on the ?'s row
- *   slides         [StartGallery], centred between that row and Start
+ *   slides         [StartGallery], centred between that row and the toggle:
+ *                  Happy Cloud's ([CloudSlides]) or My computer's
+ *                  ([ComputerSlides]), each keeping the other's words' room
+ *                  so the toggle moves nothing
+ *   toggle         [ConnectToggle], as wide as Start, 16 over it; only
+ *                  while Happy Cloud is offered ([cloudOffered])
  *   Start          centred across, as wide as its label (at least 280),
- *                  48 above the bottom inset: the next screen
- *                  ([InstallDesktopScreen]), which scans
- *   Use Happy Cloud while Happy Cloud is offered ([onCloud]): the quiet
- *                  text action 12 under Start, as wide as it, 24 kept
- *                  under it; Start rises to make room (iOS StartLayout)
+ *                  48 above the bottom inset: Sign in to Happy Cloud or
+ *                  Pair my computer, [onStart] with the way chosen
  *
- * If it all outgrows the window (large text, a phone on its side) it
- * scrolls, 16 kept above and below the slides.
+ * A tap on the toggle only chooses; Start moves on. If it all outgrows the
+ * window (large text, a phone on its side) it scrolls, 16 kept above and
+ * below the slides.
  */
 @Composable
 fun StartScreen(
     connecting: Boolean,
-    onStart: () -> Unit,
-    onCloud: (() -> Unit)? = null,
+    onStart: (StartWay) -> Unit,
     modifier: Modifier = Modifier,
+    cloudOffered: Boolean = false,
+    initialWay: StartWay = StartWay.Cloud,
+    onClose: (() -> Unit)? = null,
 ) {
     val dark = HappyTheme.colors.dark
     val tint = if (dark) StartSpec.darkText else StartSpec.lightText
+    var chosen by rememberSaveable { mutableStateOf(initialWay) }
+    val way = if (cloudOffered) chosen else StartWay.Computer
     Box(modifier = modifier.fillMaxSize()) {
         GrainGradient(
             palette = if (dark) StartSpec.darkPalette else StartSpec.lightPalette,
@@ -173,18 +190,48 @@ fun StartScreen(
                 }
                 Spacer(Modifier.height(StartGallerySpec.margin))
                 Spacer(Modifier.weight(1f))
-                StartGallery(
-                    textColor = tint,
-                    secondaryColor = tint.copy(alpha = StartSpec.SECONDARY_ALPHA),
-                    dotColor = if (dark) StartSpec.darkDot else StartSpec.lightDot,
-                    art = art,
-                    compact = compact,
-                )
+                // Each way's slides, crossfading; each keeps the other's words' room, so nothing under them moves.
+                Crossfade(way, animationSpec = tween(StartGallerySpec.CROSSFADE_MILLIS * 2), label = "slides") { shown ->
+                    StartGallery(
+                        textColor = tint,
+                        secondaryColor = tint.copy(alpha = StartSpec.SECONDARY_ALPHA),
+                        dotColor = if (dark) StartSpec.darkDot else StartSpec.lightDot,
+                        art = art,
+                        compact = compact,
+                        slides = if (shown == StartWay.Cloud) CloudSlides else ComputerSlides,
+                        room = when {
+                            !cloudOffered -> emptyList()
+                            shown == StartWay.Cloud -> ComputerSlides
+                            else -> CloudSlides
+                        },
+                        advanceMillis = if (shown == StartWay.Cloud) CloudSpec.ADVANCE_MILLIS else StartGallerySpec.ADVANCE_MILLIS,
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 Spacer(Modifier.height(StartGallerySpec.margin))
-                StartButtons(onStart = onStart, connecting = connecting, cloud = onCloud, tint = tint)
+                Column(Modifier.widthIn(min = StartSpec.connectMinWidth).width(IntrinsicSize.Max).padding(bottom = StartSpec.bottomPadding)) {
+                    if (cloudOffered) {
+                        ConnectToggle(
+                            labels = listOf(stringResource(R.string.cloud_title), stringResource(R.string.start_toggle_computer)),
+                            tags = listOf(StartTags.TOGGLE_CLOUD, StartTags.TOGGLE_COMPUTER),
+                            selected = way.ordinal,
+                            onSelect = { chosen = StartWay.entries[it] },
+                            modifier = Modifier.testTag(StartTags.TOGGLE),
+                        )
+                        Spacer(Modifier.height(ConnectToggleSpec.gap))
+                    }
+                    RoundButton(
+                        title = stringResource(if (way == StartWay.Cloud) R.string.start_cloud_action else R.string.start_computer_action),
+                        onClick = { onStart(way) },
+                        loading = connecting,
+                        modifier = Modifier.testTag(StartTags.CONNECT),
+                    )
+                }
             }
             Row(modifier = Modifier.fillMaxWidth().padding(StartSpec.controlsPadding)) {
+                if (onClose != null) {
+                    StartControl(Ionicon.Close, stringResource(R.string.start_close), tint, onClose, Modifier.testTag(StartTags.CLOSE))
+                }
                 Spacer(Modifier.weight(1f))
                 var help by remember { mutableStateOf(false) }
                 StartControl(Ionicon.HelpCircleOutline, stringResource(R.string.onboarding_get_help), tint, { help = true }, Modifier.testTag(StartTags.HELP))
@@ -213,42 +260,10 @@ internal fun StartControl(icon: Ionicon, description: String, tint: Color, onCli
 }
 
 /**
- * Start, and Use Happy Cloud under it while Happy Cloud is offered, both as
- * wide as the wider (at least 280), so neither reads as the lesser. Under
- * Start is its 48 above the bottom; Happy Cloud, 12 under Start with 24
- * kept under it, takes more, and Start rises by the difference.
- */
-@Composable
-private fun StartButtons(onStart: () -> Unit, connecting: Boolean, cloud: (() -> Unit)?, tint: Color) {
-    Column(Modifier.widthIn(min = StartSpec.connectMinWidth).width(IntrinsicSize.Max)) {
-        RoundButton(
-            title = stringResource(R.string.start_button),
-            onClick = onStart,
-            loading = connecting,
-            modifier = Modifier.testTag(StartTags.CONNECT),
-        )
-        Box(Modifier.fillMaxWidth().heightIn(min = StartSpec.bottomPadding), contentAlignment = Alignment.TopCenter) {
-            if (cloud != null) {
-                RoundButton(
-                    title = stringResource(R.string.start_cloud),
-                    onClick = cloud,
-                    enabled = !connecting,
-                    display = RoundButtonDisplay.Inverted,
-                    contentColor = tint,
-                    modifier = Modifier
-                        .padding(top = StartSpec.cloudGap, bottom = StartSpec.cloudBottomPadding)
-                        .testTag(StartTags.CLOUD),
-                )
-            }
-        }
-    }
-}
-
-/**
  * The self-hosted flow's ⋮ drop-down, the next screen's
  * ([InstallDesktopScreen]): the ways in besides scanning, then Get help
  * ([GetHelpAlert]), as the scanner's ⋮. Happy Cloud isn't here: its way in
- * is the first screen's own button.
+ * is the first screen's toggle.
  */
 @Composable
 internal fun StartMenu(

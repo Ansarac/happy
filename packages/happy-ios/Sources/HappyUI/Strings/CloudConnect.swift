@@ -32,17 +32,50 @@ extension Strings {
         /// A test account's sign-in.
         static let signInTitle = "Sign in"
 
-        static let serversTitle = "Join a server"
-        static let serversMessage = "Your account is already on these servers. Join as many as you like."
+        /// The sign-in's one slide: the toggle on the first screen has
+        /// already said what Happy Cloud is.
+        static let welcomeTitle = "Sign in to Happy\u{00A0}Cloud"
+        static let welcomeBody = "Choose how you’d like to sign in."
+
+        /// The way the last sign-in on this phone was made, and its email,
+        /// which a tap on Forget drops.
+        static let lastUsed = "Last used"
+        static let forget = "Forget"
+        static func forgetLabel(_ email: String) -> String { "Forget \(email)" }
+
+        /// Your servers, desktop's: the ones in the app, then the ones the
+        /// account can join; creating one is desktop's alone for now.
+        static let serversTitle = "Your servers"
+        static let serversMessage = "Open a server or join one your account is on."
+        static let serversEmpty = "Your account isn’t on a server yet. Scan or paste an invite from your team to join one."
+        /// The list's way to an invite on the phone: its code scanned, or
+        /// its link pasted.
+        static let scanOrPasteInvite = "Scan or paste an invite"
+        static let pasteInvite = "Paste invite link"
+        static let pasteInviteTitle = "Paste an invite"
+        static let pasteInviteMessage = "Paste the invite link your team sent you."
+        static let openInvite = "Open"
+        static let notAnInvite = "That isn’t a Happy Cloud invite. Scan or paste the invite your team sent you."
+        static let inThisApp = "In this app"
+        static let youCanJoin = "You can join"
+        static func signedInAs(_ email: String) -> String { "Signed in as \(email)" }
+        static let signedIn = "Signed in to Happy Cloud"
+        static let useAnotherAccount = "Use another account"
+        static let open = "Open"
+        static func openServer(_ name: String) -> String { "Open \(name)" }
         static let join = "Join"
         static let joined = "Joined"
         static func joinServer(_ name: String) -> String { "Join \(name)" }
-        static let bootstrapNew = "Bootstrap a new one"
+        static let createOwn = "Create your own"
 
-        static let createTitle = "Bootstrap a server"
-        static let createMessage = "Name your new server. You can change it later."
-        static let createFirstMessage = "Your account has no servers yet. Name your first one."
-        static let createAction = "Bootstrap"
+        /// Creating a server, desktop's step 0.
+        static let createTitle = "Create your server"
+        static let createMessage = "Name your team’s new server. \(CloudOnboarding.changeLater)"
+        static let createFirstMessage = "Name your team’s first server. \(CloudOnboarding.changeLater)"
+        static let createAction = "Create"
+        static let setServerPicture = "Set server avatar"
+        static let changeServerPicture = "Change server avatar"
+        static let serverName = "Server name"
         static let namePlaceholder = "acme"
         static let checking = "Checking…"
         static let invalidName = "3–32 lowercase letters, digits or dashes, not starting or ending with a dash."
@@ -58,10 +91,18 @@ extension Strings {
         }
 
         static let failedTitle = "Couldn’t connect"
+        /// A server's sign-in that went on past `CloudScreens.connectLimit`.
+        static func timedOut(_ server: String) -> String { "\(server) didn’t answer in time. Try again, or go back to Your servers." }
+        static let backToServers = "Back to Your servers"
 
-        /// An invite link opened in the app.
-        static let inviteTitle = "Join a server"
-        static let inviteBody = "You’ve been invited to a server on Happy Cloud."
+        /// An invite link opened in the app, in desktop's words
+        /// (CloudInviteScreen.tsx): while it is asked for, then what it is.
+        static let inviteLoadingTitle = "Opening your invitation"
+        static let inviteLoading = "Asking Happy Cloud…"
+        static func inviteTitle(_ server: String) -> String { "Join \(server)" }
+        static func inviteOffer(_ name: String, role: String?) -> String {
+            role.map { "\(HappyCore.HappyCloud.handle(name)) · You’ll join as \($0)." } ?? HappyCore.HappyCloud.handle(name)
+        }
         /// An invite that can't be taken, by why, in the words every
         /// Happy client and the web's join page use; and one for another
         /// email.
@@ -76,12 +117,13 @@ extension Strings {
             }
         }
         static let inviteOtherEmail = "Use your invited email"
-        static func inviteRole(_ role: String) -> String { "You’ll join as \(role)." }
         static func invitedBy(_ name: String) -> String { "\(name) invited you" }
-        /// With the invite's role, when it says when it ends.
+        /// When it says when it ends.
         static func inviteExpires(_ date: Date) -> String {
-            "This invite expires \(date.formatted(date: .abbreviated, time: .shortened))."
+            "Expires \(date.formatted(date: .abbreviated, time: .shortened))."
         }
+        /// Leaves the invite as it is, as desktop's does.
+        static let inviteNotNow = "Not now"
         static let inviteJoin = "Join"
         /// Join's words while the account is signed out: the tap signs in
         /// and then joins, without a second one.
@@ -121,7 +163,7 @@ extension Strings {
         /// Create your profile, as agreed with desktop: a member's name and
         /// picture before their first server opens.
         static let profileTitle = "Create your profile"
-        static func profileMessage(_ handle: String) -> String { "This is how people and agents on \(handle) see you." }
+        static func profileMessage(_ server: String) -> String { CloudOnboarding.profileBody(server) }
         static let addPhoto = "Add photo"
         static let changePhoto = "Change photo"
         static let profileNamePlaceholder = "Your name"

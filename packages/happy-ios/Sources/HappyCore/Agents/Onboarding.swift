@@ -16,6 +16,28 @@ public struct Onboarding: Decodable, Equatable, Sendable {
     public var gates: [OnboardingGate]
     /// The team's owners, whom a person waiting on a server gate asks.
     public var owners: [Owner] = []
+    /// The server's Chief of Staff (`steps.chiefOfStaff`): nil where the
+    /// server has none or doesn't say.
+    public var chiefOfStaff: ChiefOfStaff?
+
+    /// Its conversation, and whether the reader may send to it: the server's
+    /// creator lands in it once onboarding is done, where they may.
+    public struct ChiefOfStaff: Decodable, Equatable, Sendable {
+        public var agentId: String?
+        public var canTalk: Bool
+
+        public init(agentId: String?, canTalk: Bool) {
+            self.agentId = agentId; self.canTalk = canTalk
+        }
+
+        enum CodingKeys: String, CodingKey { case agentId, canTalk }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            agentId = try? c.decodeIfPresent(String.self, forKey: .agentId)
+            canTalk = (try? c.decodeIfPresent(Bool.self, forKey: .canTalk)) ?? false
+        }
+    }
 
     public struct Owner: Decodable, Equatable, Sendable {
         public var userId: String
@@ -30,7 +52,8 @@ public struct Onboarding: Decodable, Equatable, Sendable {
     /// name, and never finishes onboarding (`completeOnboarding`).
     public var legacy = false
 
-    enum CodingKeys: String, CodingKey { case finished, completed, blocking, gates, owners }
+    enum CodingKeys: String, CodingKey { case finished, completed, blocking, gates, owners, steps }
+    private struct Steps: Decodable { var chiefOfStaff: ChiefOfStaff? }
 
     /// A gate that can't be read is kept as `.unknown`, so a blocking one
     /// still holds the person (Update Happy) rather than vanishing.
@@ -40,7 +63,9 @@ public struct Onboarding: Decodable, Equatable, Sendable {
         finished = (try? c.decodeIfPresent(Bool.self, forKey: .finished)) ?? (try? c.decodeIfPresent(Bool.self, forKey: .completed)) ?? false
         blocking = (try? c.decodeIfPresent([String].self, forKey: .blocking)) ?? []
         gates = ((try? c.decodeIfPresent([Lossy<OnboardingGate>].self, forKey: .gates)) ?? []).compactMap(\.value)
+            .filter { !OnboardingGate.retired.contains($0.id) }
         owners = ((try? c.decodeIfPresent([Lossy<Owner>].self, forKey: .owners)) ?? []).compactMap(\.value)
+        chiefOfStaff = (try? c.decodeIfPresent(Steps.self, forKey: .steps))?.chiefOfStaff
     }
 
     // MARK: Legacy: delete once happy-cluster serves gates everywhere
@@ -93,10 +118,11 @@ public struct OnboardingGate: Decodable, Equatable, Sendable {
     /// this app can't show (a newer one, or one it couldn't read).
     public enum Kind: Equatable, Sendable {
         case profile
-        case avatar
-        case adminBot(AdminBot)
         case inference(Inference)
         case plugins(Plugins)
+        /// One of the person's computers runs their agents' work: added on a
+        /// computer, so a phone passes it over (`OnboardingPlan.passesOver`).
+        case computer
         case teammates(Teammates)
         case mobileApp(MobileApp)
         case paymentMethod
@@ -104,33 +130,11 @@ public struct OnboardingGate: Decodable, Equatable, Sendable {
         case unknown
     }
 
-    /// The Chief of Staff, and the words the server explains it with.
-    /// `version` goes in `If-Match` when it is renamed.
-    public struct AdminBot: Decodable, Equatable, Sendable {
-        public var botId: String
-        public var agentId: String?
-        public var name: String
-        public var version: String?
-        public var avatar: Avatar?
-        public var title: String?
-        public var description: String?
-        /// Short lines on what it can do, and a closing note.
-        public var points: [String]?
-        public var note: String?
-        /// Whether the person may talk to it, so the finish opens it (true)
-        /// or home (false); nil from a server before v7, where the app's
-        /// own reading of the person's role decides.
-        public var canTalk: Bool?
-
-        /// The bot's picture; happy-cluster sends `kind`, `source` and
-        /// `thumbhash` and no digest, the picture itself being the bot's
-        /// `/v0/bots/:id/avatar`.
-        public struct Avatar: Decodable, Equatable, Sendable {
-            public var digest: String?
-            public var mime: String?
-            public var thumbhash: String?
-        }
-    }
+    /// Gates the server no longer has, which one deployed before their
+    /// removal may still send: never a step. `avatar`: the photo is an
+    /// optional field of the profile step. `adminBot`: the Chief of Staff
+    /// is no longer named during onboarding (desktop removed it too).
+    public static let retired: Set<String> = ["avatar", "adminBot"]
 
     /// `connected`: the team's or the person's own providers;
     /// `freeModel`: whether the operator's free model runs meanwhile.
@@ -239,8 +243,7 @@ public struct OnboardingGate: Decodable, Equatable, Sendable {
         func data<T: Decodable>(_ type: T.Type) -> T? { try? c.decode(T.self, forKey: .data) }
         kind = switch id {
         case "profile": .profile
-        case "avatar": .avatar
-        case "adminBot": data(AdminBot.self).map(Kind.adminBot) ?? .unknown
+        case "computer": .computer
         case "inference": .inference(data(Inference.self) ?? Inference())
         case "plugins": .plugins(data(Plugins.self) ?? Plugins())
         case "teammates": .teammates(data(Teammates.self) ?? Teammates())
@@ -263,9 +266,53 @@ public struct OnboardingIncomplete: Error, Equatable, Sendable {
     public var blocking: [String]
 }
 
+/// The onboarding each Happy Cloud server last answered on this phone, by
+/// the server's address, kept as it was sent: what a launch shows from its
+/// first frame, a step or nothing, never a screen waiting for the network.
+/// Read again at once; whatever is read then replaces it. A join reads it
+/// before the server opens (`ServerSignInFlow.onboarding`).
+public enum OnboardingCache {
+    private static let key = "happy.onboarding.cache.v1"
+
+    public static func read(_ server: String) -> Onboarding? {
+        guard let body = (UserDefaults.standard.dictionary(forKey: key) as? [String: Data])?[server] else { return nil }
+        return try? JSONDecoder().decode(Onboarding.self, from: body)
+    }
+
+    public static func keep(_ body: Data, for server: String) {
+        var kept = UserDefaults.standard.dictionary(forKey: key) as? [String: Data] ?? [:]
+        guard kept[server] != body else { return }
+        kept[server] = body
+        UserDefaults.standard.set(kept, forKey: key)
+    }
+
+    private static let titlesKey = "happy.cloud.titles.v1"
+
+    /// The server's name as its team sees it (Happy Cloud's display
+    /// name), kept when the phone joins or makes it, for the steps to say.
+    public static func title(_ server: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: titlesKey) as? [String: String])?[server]
+    }
+
+    public static func keepTitle(_ title: String, for server: String) {
+        var kept = UserDefaults.standard.dictionary(forKey: titlesKey) as? [String: String] ?? [:]
+        guard kept[server] != title else { return }
+        kept[server] = title
+        UserDefaults.standard.set(kept, forKey: titlesKey)
+    }
+}
+
 extension AgentClient {
     public func onboarding() async throws -> Onboarding {
-        try await decode(Onboarding.self, "GET", "/v0/onboarding")
+        try await onboardingAnswer().onboarding
+    }
+
+    /// `GET /v0/onboarding`, with the answer as the server sent it, for
+    /// `OnboardingCache`.
+    public func onboardingAnswer() async throws -> (onboarding: Onboarding, body: Data) {
+        let response = try await send("GET", "/v0/onboarding")
+        guard let onboarding = try? JSONDecoder().decode(Onboarding.self, from: response.body) else { throw AgentClientError.invalidResponse }
+        return (onboarding, response.body)
     }
 
     /// Skips an optional gate: for the person alone (a member gate) or the
@@ -284,25 +331,5 @@ extension AgentClient {
             throw OnboardingIncomplete(blocking: body["blocking"]?.arrayValue?.compactMap(\.stringValue) ?? [])
         }
         _ = try Self.checked(response)
-    }
-
-    /// The finish: completes onboarding (not on a server without gates),
-    /// then reads it again, as the server settles whether the person may
-    /// talk to the admin bot only once their profile and the finish are in
-    /// (contract v8). Nil when that read fails.
-    public func finishOnboarding(legacy: Bool) async throws -> Onboarding? {
-        if !legacy { try await completeOnboarding() }
-        return try? await onboarding()
-    }
-}
-
-/// Where the finish goes: the admin bot's conversation where the server
-/// says the person may talk to it (`canTalk`, read after the finish), home
-/// where it says not; a server from before v7 says nothing, and `fallback`
-/// (the app's reading of the person's role) decides.
-public enum OnboardingFinish {
-    public static func opensAdminBot(_ read: Onboarding?, fallback: Bool) -> Bool {
-        guard case .adminBot(let bot)? = read?.gate("adminBot")?.kind, let canTalk = bot.canTalk else { return fallback }
-        return canTalk
     }
 }

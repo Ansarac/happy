@@ -39,7 +39,7 @@ final class AccountKindNamingUITests: XCTestCase {
     func testTheSwitcherAndAddingNameBothKinds() {
         let app = launch()
         app.buttons["account-switcher"].tap()
-        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Connect"].waitForExistence(timeout: 5))
         // The rows look alike; VoiceOver hears each one's kind.
         XCTAssertTrue(app.buttons["Studio Mac, Happy Agent"].exists, "the agent connection's kind isn't spoken")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label ENDSWITH ', Happy CLI' OR label == 'Happy CLI'")).count, 2, "the two Happy CLI accounts")
@@ -47,8 +47,18 @@ final class AccountKindNamingUITests: XCTestCase {
         sleep(1)
         keep("kinds-switcher")
 
-        // Add: the scanner, whose ⋯ names what only Happy CLI has.
-        app.buttons["Add"].tap()
+        // Connect, My computer: the scanner, whose ⋯ names what only Happy CLI has.
+        app.buttons["Connect"].tap()
+        let local = app.descendants(matching: .any)["start-toggle-computer"]
+        if local.waitForExistence(timeout: 5) {
+            // The screen is all the way up before its toggle takes a tap.
+            sleep(1)
+            local.tap()
+            app.buttons["start-button"].tap()
+            let scan = app.descendants(matching: .any)["install-desktop-scan"]
+            XCTAssertTrue(scan.waitForExistence(timeout: 10))
+            scan.tap()
+        }
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let more = app.buttons["scanner-more"]
         XCTAssertTrue(more.waitForExistence(timeout: 8), "the scanner has no ⋯")

@@ -29,6 +29,8 @@ class Configuration {
   public readonly isExperimentalEnabled: boolean
   public readonly disableCaffeinate: boolean
   public readonly bootHappyAgent: boolean
+  public readonly disable1mContext: boolean
+  public readonly disableOpus55: boolean
 
   constructor() {
     // Check if we're running as daemon based on process args
@@ -88,6 +90,8 @@ class Configuration {
     this.bootHappyAgent =
       ['true', '1', 'yes'].includes(process.env.HAPPY_BOOT_AGENT?.toLowerCase() || '') ||
       this.isExperimentalEnabled;
+    this.disable1mContext = ['true', '1', 'yes'].includes(process.env.HAPPY_DISABLE_1M_CONTEXT?.toLowerCase() || '');
+    this.disableOpus55 = ['true', '1', 'yes'].includes(process.env.HAPPY_DISABLE_OPUS_5_5?.toLowerCase() || '');
 
     this.currentCliVersion = packageJson.version
 

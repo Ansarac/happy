@@ -194,7 +194,7 @@ final class SidebarItemView: ListRowView, UIGestureRecognizerDelegate {
         var corners: CACornerMask = []
         if frames.cell?.roundsTop == true { corners.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
         if frames.cell?.roundsBottom == true { corners.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
-        let radius = corners.isEmpty ? 0 : GroupedSidebarMetrics.radius
+        let radius = GroupedSidebarMetrics.cornerRadius(height: box.height, roundsTop: frames.cell?.roundsTop == true, roundsBottom: frames.cell?.roundsBottom == true)
         // Swiped, the card rounds what slides inside it; the fill sliding
         // with the row has no corners of its own.
         fill.layer.cornerRadius = reveal > 0 ? 0 : radius
@@ -233,8 +233,11 @@ final class SidebarItemView: ListRowView, UIGestureRecognizerDelegate {
             seedling.isHidden = false
             seedling.seed = seed
         case .happy:
+            // The Chief of Staff's own picture, drawn as a picture is.
             picture.isHidden = false
-            picture.image = ClayIconImages.happy
+            picture.contentMode = .scaleAspectFill
+            picture.layer.cornerRadius = radius
+            picture.image = ClayIconImages.chiefOfStaff
         case .clay(let slug):
             // Clay art stands as drawn: no frame, no rounding.
             picture.isHidden = false

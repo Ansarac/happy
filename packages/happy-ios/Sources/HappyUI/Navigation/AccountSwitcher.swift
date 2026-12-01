@@ -3,18 +3,21 @@ import HappyCore
 import HappyLayout
 import UIKit
 
-/// Home's left bar item, alone there on both homes: the active account's
-/// picture and name on one line, and a chevron. A tap opens the native
-/// menu: every account and agent connection (the active one ticked; another
-/// switches to it), then Add (`AccountAdding`) and Connect to Happy Cloud. Adding
-/// or a failed switch leaves the active account as it was.
+/// Home's left bar item, after ☰ on a phone's agent home and alone there
+/// otherwise: the active account's picture and name on one line, and a
+/// chevron. A tap opens the native menu: every account and agent
+/// connection (the active one ticked; another switches to it), then
+/// Connect (`AccountAdding.connect`: Happy Cloud or Local Happy). Adding or
+/// a failed switch leaves the active account as it was.
 ///
 /// Every kind of account is one row in the menu: a legacy account, one made
 /// for a computer and an agent connection differ only in their name and
 /// picture, and to VoiceOver in their kind (Happy CLI or Happy Agent). Each picture is the account's own or its placeholder
 /// (`ProfilePictures`), drawn as the same round bitmap at the same size
-/// and scale; none has a subtitle. UIKit lays a symbol and a bitmap, or a
-/// row with a subtitle and one without, out differently.
+/// and scale. UIKit lays a symbol and a bitmap, or a row with a subtitle
+/// and one without, out differently, so only rows that would read alike
+/// have one: connections to the same server as different members say
+/// which member (`members`).
 @MainActor
 final class AccountSwitcher: NSObject {
     private let context: AppContext
@@ -27,6 +30,11 @@ final class AccountSwitcher: NSObject {
     var loadedPictureIDs: Set<String> { Set(images.keys) }
     private var imageKeys: [String: String] = [:]
     private var jobs: [String: Task<Void, Never>] = [:]
+    /// Who each connection signs in as, by its email (else its name) from
+    /// `GET /v0/profile`, for connections to a server another one here is
+    /// on too: the rows' subtitles, which tell them apart.
+    private var members: [String: String] = [:]
+    private var memberJobs: [String: Task<Void, Never>] = [:]
     private var switching = false
 
     /// The account's link as its headers show it (`LinkIndicator`, so
@@ -45,17 +53,6 @@ final class AccountSwitcher: NSObject {
     private var announcement: DispatchWorkItem?
     private lazy var menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.menuElements() ?? []) }])
 
-    /// On a phone's home, where the drawer holds the switching: a tap
-    /// opens the drawer (`PhoneDrawer`) and the face stays. Nil: a tap
-    /// opens the menu.
-    var onTap: (() -> Void)? {
-        didSet {
-            button.showsMenuAsPrimaryAction = onTap == nil
-            button.menu = onTap == nil ? menu : nil
-            describe()
-        }
-    }
-
     init(context: AppContext, controller: UIViewController) {
         self.context = context
         self.controller = controller
@@ -69,7 +66,6 @@ final class AccountSwitcher: NSObject {
         button.accessibilityIdentifier = "account-switcher"
         button.showsMenuAsPrimaryAction = true
         button.menu = menu
-        button.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .primaryActionTriggered)
         observation = context.account.observeAccounts { [weak self] _ in self?.show() }
         show()
     }
@@ -107,6 +103,7 @@ final class AccountSwitcher: NSObject {
     private func show() {
         let accounts = context.account.accounts
         accounts.forEach(loadImage)
+        loadMembers()
         guard let active = current(in: accounts) else { return }
         button.title = name(active)
         button.picture = images[active.id] ?? Self.fallback(active)
@@ -121,7 +118,7 @@ final class AccountSwitcher: NSObject {
     /// Steve".
     private func describe() {
         guard let active = current(in: context.account.accounts) else { return }
-        button.accessibilityLabel = onTap == nil ? Strings.AccountSwitcher.switcher : Strings.Drawer.open
+        button.accessibilityLabel = Strings.AccountSwitcher.switcher
         let status = Strings.HeaderStatus.title(link)
         button.accessibilityValue = [status, name(active)].compactMap { $0 }.joined(separator: ", ")
     }
@@ -155,6 +152,7 @@ final class AccountSwitcher: NSObject {
         button.maximumWidth = AccountSwitcherLayout.availableWidth(
             barWidth: navigation.navigationBar.bounds.width,
             safeArea: LayoutInsets(navigation.navigationBar.safeAreaInsets),
+            leadingItems: (controller.navigationItem.leftBarButtonItems ?? []).filter { $0 !== item }.count,
             trailingItems: controller.navigationItem.rightBarButtonItems?.count ?? 0
         )
     }
@@ -184,6 +182,29 @@ final class AccountSwitcher: NSObject {
         }
     }
 
+    /// The connections that share a server with another one here.
+    private var sharingServer: Set<String> {
+        let connections = context.account.agentConnections.accounts
+        let servers = Dictionary(grouping: connections.filter { $0.server != nil }, by: \.server)
+        return Set(servers.values.filter { $0.count > 1 }.flatMap { $0.map(\.id) })
+    }
+
+    /// Asks each server that more than one connection here is on who the
+    /// connection is there, once it answers.
+    private func loadMembers() {
+        let connections = context.account.agentConnections
+        for id in sharingServer where members[id] == nil && memberJobs[id] == nil {
+            guard let client = connections.agentClient(for: id) else { continue }
+            memberJobs[id] = Task { [weak self] in
+                let profile = try? await client.profile()
+                guard let self else { return }
+                memberJobs[id] = nil
+                guard let label = [profile?.email, profile?.name].compactMap({ $0?.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }) else { return }
+                members[id] = label
+            }
+        }
+    }
+
     private static func round(_ image: UIImage, side: CGFloat) -> UIImage {
         let size = CGSize(width: side, height: side)
         return UIGraphicsImageRenderer(size: size).image { _ in
@@ -198,26 +219,26 @@ final class AccountSwitcher: NSObject {
     func menuElements() -> [UIMenuElement] {
         let accounts = context.account.accounts
         let current = current(in: accounts)?.id
+        // Ones still unread are asked again, for the next time it opens.
+        loadMembers()
+        let shared = sharingServer
         let choices: [UIMenuElement] = accounts.map { account in
             let fullName = name(account)
             let action = UIAction(title: Self.menuTitle(fullName), image: images[account.id] ?? Self.fallback(account), state: account.id == current ? .on : .off) { [weak self] _ in
                 self?.choose(account, current: current)
             }
+            if shared.contains(account.id), let member = members[account.id] { action.subtitle = member }
             // The rows look alike, so VoiceOver says which kind each is.
-            action.accessibilityLabel = Strings.AccountKind.spoken(fullName, account.kindName)
+            action.accessibilityLabel = [Strings.AccountKind.spoken(fullName, account.kindName), action.subtitle].compactMap { $0 }.joined(separator: ", ")
             action.accessibilityIdentifier = "account-\(account.id)"
             return action
         }
-        let add = UIAction(title: Strings.AccountSwitcher.add, image: UIImage(systemName: "plus")) { [weak self] _ in
+        // Happy Cloud or Local Happy, asked every time (`AccountAdding.connect`).
+        let connect = UIAction(title: Strings.AccountSwitcher.connect, image: UIImage(systemName: "plus")) { [weak self] _ in
             guard let self, let controller else { return }
-            AccountAdding.begin(context: context, from: controller)
+            AccountAdding.connect(context: context, from: controller)
         }
-        add.accessibilityIdentifier = "account-add"
-        let cloud = UIAction(title: Strings.ServerSignIn.cloudAction, image: UIImage(systemName: "cloud")) { [weak self] _ in
-            guard let self, let controller else { return }
-            AccountAdding.connectToCloud(context: context, from: controller)
-        }
-        cloud.accessibilityIdentifier = "account-cloud"
+        connect.accessibilityIdentifier = "account-connect"
         // Whether or not Happy Cloud is offered: the switch hides the way
         // in, never the way out.
         let cloudSignOut = UIDeferredMenuElement.uncached { completion in
@@ -225,7 +246,7 @@ final class AccountSwitcher: NSObject {
         }
         return [
             UIMenu(options: .displayInline, children: choices),
-            UIMenu(options: .displayInline, children: HappyCloud.isOffered(in: context.variant) ? [add, cloud, cloudSignOut] : [add, cloudSignOut]),
+            UIMenu(options: .displayInline, children: [connect, cloudSignOut]),
         ]
     }
 

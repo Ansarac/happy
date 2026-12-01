@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiMachineClient } from './apiMachine';
 import type { Machine } from './types';
+import { transcribe } from '@/daemon/transcribe';
 
 const {
     mockIo,
-    mockShouldReconnect
+    mockShouldReconnect,
+    mockRegisterHandler
 } = vi.hoisted(() => ({
     mockIo: vi.fn(),
-    mockShouldReconnect: vi.fn(() => true)
+    mockShouldReconnect: vi.fn(() => true),
+    mockRegisterHandler: vi.fn()
 }));
 
 vi.mock('socket.io-client', () => ({
@@ -37,7 +40,7 @@ vi.mock('@/api/rpc/RpcHandlerManager', () => ({
         onSocketConnect = vi.fn();
         onSocketDisconnect = vi.fn();
         handleRequest = vi.fn(async () => '');
-        registerHandler = vi.fn();
+        registerHandler = mockRegisterHandler;
         unregisterHandler = vi.fn();
         hasHandler = vi.fn(() => false);
     }
@@ -260,5 +263,10 @@ describe('ApiMachineClient socket reconnection', () => {
         }));
 
         client.shutdown();
+    });
+
+    it('registers the machine-scoped transcribe handler on construction', () => {
+        new ApiMachineClient('fake-token', makeMachine());
+        expect(mockRegisterHandler).toHaveBeenCalledWith('transcribe', transcribe);
     });
 });

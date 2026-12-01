@@ -1,0 +1,111 @@
+name: Android Release
+
+# Builds the native Android client (packages/happy-android, preview variant:
+# com.slopus.happy.preview, "Happy (preview)") from this fork's android/main
+# (upstream main + fork patches) and publishes the APK as a GitHub Release.
+#
+# Versions are the fork's own X.Y.Z (from 2.0.0; the React Native app was
+# 1.x), given at dispatch and higher than every earlier android-v* release.
+# Names: tag android-vX.Y.Z, title "Happy Android vX.Y.Z", asset
+# happy-android-vX.Y.Z.apk. versionCode = 1000000 + X*10000 + Y*100 + Z, so it
+# grows with the version. Signed with the fork's preview key (secrets
+# HAPPY_PREVIEW_*): every build installs over the previous one and keeps the
+# login. Obtainium can track this repo's latest release (the CLI releases are
+# prereleases, never Latest).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version X.Y.Z (Y, Z below 100), higher than the last android-v* release
+        required: true
+      ref:
+        description: Branch, tag or commit of Ansarac/happy
+        default: android/main
+      draft:
+        description: Create the GitHub Release as a draft instead of publishing it as Latest
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# No workflow-level concurrency: since 2026-11-29 ~03:00 UTC GitHub fails every
+# run of a workflow that declares one (static or expression group) with
+# "Internal server error" before any job starts. Restore it once that is fixed.
+
+env:
+  # SHA-256 of the fork's preview signing certificate.
+  EXPECTED_CERT_SHA256: 1d30cd1eadba4616df7d6208c9d6f009bbd271a44b5fad6afc6514e7de8998fe
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: packages/happy-android
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^([1-9][0-9]*)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ ]] || { echo "version must be X.Y.Z with Y, Z below 100, got '$VERSION'"; exit 1; }
+          code=$(( 1000000 + BASH_REMATCH[1] * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName' | sed -n 's/^android-v//p' | sort -V | tail -1)
+          if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$VERSION" | sort -V | tail -1)" != "$VERSION" -o "$last" = "$VERSION" ]; then
+            echo "version $VERSION is not above the last release $last"; exit 1
+          fi
+          echo "HAPPY_VERSION_NAME=$VERSION" >> "$GITHUB_ENV"
+          echo "HAPPY_VERSION_CODE=$code" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.HAPPY_PREVIEW_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "secret HAPPY_PREVIEW_KEYSTORE_BASE64 is missing"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/preview.jks"
+          echo "HAPPY_PREVIEW_KEYSTORE=$RUNNER_TEMP/preview.jks" >> "$GITHUB_ENV"
+      - name: Assemble preview
+        env:
+          HAPPY_PREVIEW_KEYSTORE_PASSWORD: ${{ secrets.HAPPY_PREVIEW_KEYSTORE_PASSWORD }}
+          HAPPY_PREVIEW_KEY_ALIAS: ${{ secrets.HAPPY_PREVIEW_KEY_ALIAS }}
+          HAPPY_PREVIEW_KEY_PASSWORD: ${{ secrets.HAPPY_PREVIEW_KEY_PASSWORD }}
+          HAPPY_RELEASE_WITHOUT_CALL_AGENT: '1'
+        run: ./gradlew --console=plain assemblePreview
+      - name: Check the signature, name the APK
+        id: apk
+        run: |
+          src=$(ls app/build/outputs/apk/preview/*.apk | head -1)
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          cert=$("$apksigner" verify --print-certs "$src" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          test "$cert" = "$EXPECTED_CERT_SHA256" || { echo "unexpected signing certificate: $cert"; exit 1; }
+          rm -f "$RUNNER_TEMP/preview.jks"
+          dst="app/build/outputs/apk/preview/happy-android-v${HAPPY_VERSION_NAME}.apk"
+          mv "$src" "$dst"
+          upstream=$(sed -n 's/^val defaultVersionName = "\(.*\)"$/\1/p' app/build.gradle.kts)
+          { echo "path=packages/happy-android/$dst"; echo "sha=$(git rev-parse --short HEAD)"; echo "upstream=$upstream"; } >> "$GITHUB_OUTPUT"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+        working-directory: .
+        run: |
+          flags=(--latest)
+          if [ "$DRAFT" = "true" ]; then
+            flags=(--draft)
+          fi
+          gh release create "android-v${HAPPY_VERSION_NAME}" "${{ steps.apk.outputs.path }}" \
+            --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" "${flags[@]}" \
+            --title "Happy Android v${HAPPY_VERSION_NAME}" \
+            --notes "Native Android client (com.slopus.happy.preview, versionCode ${HAPPY_VERSION_CODE}) from \`${{ inputs.ref }}\` at ${{ steps.apk.outputs.sha }}, on upstream ${{ steps.apk.outputs.upstream }}. Signed with the fork's preview key: installs over the previous build and keeps the login."

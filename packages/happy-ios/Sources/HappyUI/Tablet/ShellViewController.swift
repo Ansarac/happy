@@ -67,7 +67,7 @@ public final class ShellViewController: UIViewController {
     /// person's.
     private var resizing = false
     /// The voice call's bar across the window's top (`CallController`), and
-    /// whether it shows. While it does, the content starts at its foot.
+    /// whether it shows. While it does, the content's safe area starts at its foot.
     let callBar = CallBarView()
     private(set) var callBarShown = false
     /// The bar's own window, over whatever the app presents (`CallBarWindow`).
@@ -103,6 +103,11 @@ public final class ShellViewController: UIViewController {
     public override var preferredStatusBarStyle: UIStatusBarStyle { callBarShown ? .lightContent : .default }
     public override var childForStatusBarHidden: UIViewController? { isExpanded ? main : phone }
     public override var childForHomeIndicatorAutoHidden: UIViewController? { isExpanded ? main : phone }
+    /// A phone's stack decides, so a screen held upright there
+    /// (`portraitOnPhone`) holds the window upright; a tablet turns freely.
+    public override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        split == nil ? phone.supportedInterfaceOrientations : super.supportedInterfaceOrientations
+    }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -163,7 +168,8 @@ public final class ShellViewController: UIViewController {
     // MARK: The call's bar
 
     /// Slides the call's bar in from above the window, or back out, while
-    /// the content moves down by its height or back: Telegram's in-call
+    /// the top of the content's safe area moves down to its foot or back,
+    /// on the same curve, and nothing else of the content: Telegram's in-call
     /// status bar (adapted from Telegram-iOS
     /// `Display/Source/Navigation/NavigationController.swift`,
     /// `setForceInCallStatusBar`), the navigation bar pushed down with the
@@ -186,7 +192,7 @@ public final class ShellViewController: UIViewController {
             self.callBar.transform = shown || !slides ? .identity : hidden
             if !slides { self.callBar.alpha = shown ? 1 : 0 }
             self.layoutCallBar()
-            self.content?.view.layoutIfNeeded()
+            self.layOutStacks()
             self.setNeedsStatusBarAppearanceUpdate()
             // What is presented over the app moves with the rest.
             self.callPresentations.setActive(shown)
@@ -207,13 +213,27 @@ public final class ShellViewController: UIViewController {
     }
 
     /// The bar at the window's top, from the window's own safe area and
-    /// status bar, and the content from its foot down (`CallBarLayout`).
+    /// status bar, and the content's safe area from its foot down
+    /// (`CallBarLayout.contentTopInset`).
     private func layoutCallBar() {
         guard let content else { return }
         placeCallBar()
-        let frame = CallBarLayout.content(in: view.bounds, barHeight: callBarShown ? callBar.barHeight : 0)
-        if content.view.frame != frame { content.view.frame = frame }
+        let top = callBarShown ? CallBarLayout.contentTopInset(barHeight: callBar.barHeight, safeTop: view.safeAreaInsets.top) : 0
+        if content.additionalSafeAreaInsets.top != top { content.additionalSafeAreaInsets.top = top }
         if callBarShown { callPresentations.update() }
+    }
+
+    /// The content laid out under its new safe-area top, each stack twice:
+    /// UIKit moves a stack's bar in one pass but gives its screen the safe
+    /// area under the bar only in the next, from where the bar was, so a
+    /// bar going away left the screen's top as low as under it, and home's
+    /// rows with it.
+    private func layOutStacks() {
+        content?.view.layoutIfNeeded()
+        for navigation in [phone, sidebar, main, secondary] where navigation.viewIfLoaded?.window != nil {
+            navigation.view.setNeedsLayout()
+            navigation.view.layoutIfNeeded()
+        }
     }
 
     /// The bar alone, where it is when shown; a transform slides it.
@@ -770,7 +790,7 @@ final class PopGestureDelegate: NSObject, UIGestureRecognizerDelegate {
         return controller.children.contains(where: takesBackSwipe)
     }
 
-    private static func isScrollPan(_ gesture: UIGestureRecognizer) -> Bool {
+    static func isScrollPan(_ gesture: UIGestureRecognizer) -> Bool {
         if let scroll = gesture.view as? UIScrollView { return gesture === scroll.panGestureRecognizer }
         return (gesture.view?.superview as? UltraScrollView)?.contentView === gesture.view
     }

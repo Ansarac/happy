@@ -3,11 +3,10 @@ import { query, type CanCallToolOptions, type QueryOptions, type SDKMessage, typ
 import type { MessageParam } from '@anthropic-ai/sdk/resources'
 import { mapToClaudeMode } from "./utils/permissionMode";
 import { claudeCheckSession } from "./utils/claudeCheckSession";
-import { join } from 'node:path';
 import { parseSpecialCommand } from "@/parsers/specialCommands";
 import { logger } from "@/lib";
 import { PushableAsyncIterable } from "@/utils/PushableAsyncIterable";
-import { getProjectPath } from "./utils/path";
+import { resolveSessionFile } from "./utils/path";
 import { awaitFileExist } from "@/modules/watcher/awaitFileExist";
 import { systemPrompt } from "./utils/systemPrompt";
 import { PermissionResult } from "./sdk/types";
@@ -16,6 +15,7 @@ import { fromRateLimitEvent, windowsFromGetUsage, type UnboundRateLimit, type Us
 import type { UsageLimitWindow } from "@/api/types";
 import { pluginsFromArgs } from './utils/pluginsFromArgs';
 import { claudeProviderAuthMessage } from './utils/providerAuth';
+import { publishedClaudeCatalog, type ClaudeModelCatalog } from './sdk/modelCatalog';
 
 export async function claudeRemote(opts: {
 
@@ -47,6 +47,8 @@ export async function claudeRemote(opts: {
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void,
     onSDKMetadata?: (metadata: { tools?: string[]; slashCommands?: string[]; mcpServers?: { name: string; status: string }[]; skills?: string[]; model?: string }) => void,
+    /** The running binary's model catalog and the active model, once per query init. */
+    onModelCatalog?: (catalog: ClaudeModelCatalog) => void,
     /** Per-turn plan rate-limit delta; the launcher merges it into agent state. */
     onUsageLimits?: (patch: UsageLimitsPatch) => void
 }) {
@@ -299,12 +301,22 @@ export async function claudeRemote(opts: {
                     });
                 }
 
+                // The binary describes its own models; publishing them lets the
+                // app show what runs instead of its hardcoded list. Not awaited:
+                // it is a control request on the live query, and a failure only
+                // leaves the app on that list, as before.
+                if (opts.onModelCatalog) {
+                    const onModelCatalog = opts.onModelCatalog;
+                    response.supportedModels()
+                        .then((rows) => onModelCatalog(publishedClaudeCatalog(rows, systemInit.model)))
+                        .catch((error) => logger.debug('[claudeRemote] supportedModels failed (ignored)', error));
+                }
+
                 // Session id is still in memory, wait until session file is written to disk
                 // Start a watcher for to detect the session id
                 if (systemInit.session_id) {
                     logger.debug(`[claudeRemote] Waiting for session file to be written to disk: ${systemInit.session_id}`);
-                    const projectDir = getProjectPath(opts.path);
-                    const found = await awaitFileExist(join(projectDir, `${systemInit.session_id}.jsonl`), 30000);
+                    const found = await awaitFileExist(resolveSessionFile(opts.path, systemInit.session_id), 30000);
                     logger.debug(`[claudeRemote] Session file found: ${systemInit.session_id} ${found}`);
                     if (!found) {
                         // The transcript never landed on disk within the grace

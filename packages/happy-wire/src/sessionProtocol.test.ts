@@ -157,6 +157,18 @@ describe('createEnvelope', () => {
     });
   });
 
+  it('accepts optional result and isError on tool-call-end and keeps them', () => {
+    const envelope = createEnvelope(
+      'agent',
+      { t: 'tool-call-end', call: 'call-1', result: 'file not found', isError: true },
+      { turn: 'turn-1' },
+    );
+
+    expect(envelope.ev).toEqual({ t: 'tool-call-end', call: 'call-1', result: 'file not found', isError: true });
+    expect(() => createEnvelope('agent', { t: 'tool-call-end', call: 'c', result: 42 } as never)).toThrow();
+    expect(() => createEnvelope('agent', { t: 'tool-call-end', call: 'c', isError: 'yes' } as never)).toThrow();
+  });
+
   it('validates role/event compatibility', () => {
     expect(() => createEnvelope('user', { t: 'service', text: 'internal event' })).toThrow();
   });

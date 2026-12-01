@@ -14,17 +14,18 @@ import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
-import { writeDaemonState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, markSessionStopped } from '@/persistence';
+import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, markSessionStopped, readSettings } from '@/persistence';
 import type { PersistedSession } from '@/persistence';
 
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledHappyVersion, stopDaemon } from './controlClient';
 import { startDaemonControlServer } from './controlServer';
 import { statSync } from 'fs';
-import { join } from 'path';
+import { isAbsolute, join } from 'path';
 import { projectPath } from '@/projectPath';
 import { getTmuxUtilities, isTmuxAvailable, parseTmuxSessionIdentifier, formatTmuxSessionIdentifier } from '@/utils/tmux';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { detectCLIAvailability } from '@/utils/detectCLI';
+import { onHappySessionWebhook as trackHappySessionWebhook } from './sessionTracking';
 import { buildResumeLaunch } from '@/resume/handleResumeCommand';
 import { detectResumeSupport } from '@/resume/localHappyAgentAuth';
 import { encodeBase64, decodeBase64, decrypt } from '@/api/encryption';
@@ -36,7 +37,40 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
+import { isPiHappyInstalled, PI_HAPPY_INSTALL_COMMAND } from './piInstalled';
+import { isSamePiDirectory, piRunsInConsole, PI_CONSOLE_TITLE, startPiConsole } from './piConsole';
 import { hasPersistedProcessConflict, isPidAlive, machineBootTimeMs } from './sessionLiveness';
+
+const PI_DEFAULT_TMUX_SESSION = 'happy';
+const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const PI_MODEL_PATTERN = /^[A-Za-z0-9._:/@+-]{1,200}$/;
+
+/**
+ * pi flags for the model and thinking level chosen in the app. Invalid values
+ * are dropped (pi then uses its own defaults). permissionMode does not apply to pi.
+ */
+export function buildPiDefaultArgs(
+  options: Pick<SpawnSessionOptions, 'modelMode' | 'effortLevel'>,
+  quote: (value: string) => string = shellescape,
+): string[] {
+  const args: string[] = [];
+  const { modelMode, effortLevel } = options;
+  if (modelMode !== undefined && modelMode !== '') {
+    if (typeof modelMode === 'string' && PI_MODEL_PATTERN.test(modelMode)) {
+      args.push('--model', quote(modelMode));
+    } else {
+      logger.debug('[DAEMON RUN] Ignoring invalid modelMode for pi');
+    }
+  }
+  if (effortLevel !== undefined && effortLevel !== '') {
+    if (typeof effortLevel === 'string' && PI_THINKING_LEVELS.has(effortLevel)) {
+      args.push('--thinking', quote(effortLevel));
+    } else {
+      logger.debug('[DAEMON RUN] Ignoring invalid effortLevel for pi');
+    }
+  }
+  return args;
+}
 
 /** Shell-escape a string for safe interpolation into tmux commands. */
 function shellescape(s: string): string {
@@ -209,69 +243,252 @@ export async function startDaemon(): Promise<void> {
     // Helper functions
     const getCurrentChildren = () => Array.from(pidToTrackedSession.values());
 
+    // pi spawns on Windows waiting for their first webhook (see piConsole.ts).
+    // Such a spawn has no pid, so the report that names a pending directory,
+    // comes from a pi the daemon started (HAPPY_STARTED_BY) and has an untracked
+    // pid is the spawn's pi, oldest spawn first.
+    const pendingConsolePiSpawns: Array<{ directory: string; adopt: (pid: number) => void }> = [];
+    const adoptConsolePiSpawn = (metadata: Metadata) => {
+      const pid = metadata.hostPid;
+      if (pendingConsolePiSpawns.length === 0 || metadata.flavor !== 'pi' || metadata.startedBy !== 'daemon'
+        || !pid || pidToTrackedSession.has(pid) || typeof metadata.path !== 'string') {
+        return;
+      }
+      const reportedPath = metadata.path;
+      const index = pendingConsolePiSpawns.findIndex((spawn) => isSamePiDirectory(reportedPath, spawn.directory));
+      if (index === -1) {
+        return;
+      }
+      const [spawn] = pendingConsolePiSpawns.splice(index, 1);
+      spawn.adopt(pid);
+    };
+
     // Handle webhook from happy session reporting itself
     const onHappySessionWebhook = (sessionId: string, sessionMetadata: Metadata, encryption?: SessionEncryptionData) => {
-      logger.debugLargeJson(`[DAEMON RUN] Session reported`, sessionMetadata);
+      adoptConsolePiSpawn(sessionMetadata);
+      trackHappySessionWebhook(pidToTrackedSession, pidToAwaiter, sessionId, sessionMetadata, encryption, {
+        registeringPids,
+        sessionIdToFinishedSession,
+      });
+    };
 
-      const pid = sessionMetadata.hostPid;
-      if (!pid) {
-        logger.debug(`[DAEMON RUN] Session webhook missing hostPid for sessionId: ${sessionId}`);
-        return;
+    // Track a session that was just started in a tmux window and wait for its
+    // webhook. Throws synchronously when tmux reported no PID. Used by every
+    // tmux spawn, so keep it agent-agnostic.
+    const trackTmuxSpawn = (
+      tmuxResult: { sessionId?: string; pid?: number },
+      tmuxSessionName: string,
+      sessionLabel: string,
+      directory: string,
+      directoryCreated: boolean,
+      spawnedAgent?: TrackedSession['spawnedAgent'],
+    ): Promise<SpawnSessionResult> => {
+      // Validate we got a PID from tmux
+      if (!tmuxResult.pid) {
+        throw new Error('Tmux window created but no PID returned');
       }
+      const pid = tmuxResult.pid;
 
-      logger.debug(`[DAEMON RUN] Session webhook: ${sessionId}, PID: ${pid}, started by: ${sessionMetadata.startedBy || 'unknown'}, hasEncryption: ${!!encryption}`);
-      logger.debug(`[DAEMON RUN] Current tracked sessions before webhook: ${Array.from(pidToTrackedSession.keys()).join(', ')}`);
+      // Create a tracked session for tmux windows - now we have the real PID!
+      const trackedSession: TrackedSession = {
+        startedBy: 'daemon',
+        pid, // Real PID from tmux -P flag
+        spawnedAgent,
+        tmuxSessionId: tmuxResult.sessionId,
+        directoryCreated,
+        message: directoryCreated
+          ? `The path '${directory}' did not exist. We created a new folder and spawned a new session in tmux session '${sessionLabel}'. Use 'tmux attach -t ${sessionLabel}' to view the session.`
+          : `Spawned new session in tmux session '${sessionLabel}'. Use 'tmux attach -t ${sessionLabel}' to view the session.`
+      };
 
-      const existingSession = pidToTrackedSession.get(pid);
-      // A reconnect child is reserved for one identity before it reports in.
-      // Reject mismatches before persisting any metadata or key material.
-      if (existingSession?.startedBy === 'daemon' && existingSession.happySessionId && existingSession.happySessionId !== sessionId) {
-        logger.debug(`[DAEMON RUN] Ignoring webhook for unexpected session ${sessionId} from reconnect PID ${pid}`);
-        return;
-      }
+      // Add to tracking map so webhook can find it later
+      pidToTrackedSession.set(pid, trackedSession);
 
-      // Persist encryption data to disk so it survives daemon restarts
-      if (encryption) {
-        persistSession(sessionId, {
-          encryptionKey: encodeBase64(encryption.encryptionKey),
-          encryptionVariant: encryption.encryptionVariant,
-          seq: encryption.seq,
-          metadataVersion: encryption.metadataVersion,
-          agentStateVersion: encryption.agentStateVersion,
-          metadata: sessionMetadata,
-          savedAt: Date.now(),
-          lastAliveAt: Date.now(),
-        });
-      }
+      // Wait for webhook to populate session with happySessionId (exact same as regular flow)
+      logger.debug(`[DAEMON RUN] Waiting for session webhook for PID ${pid} (tmux)`);
 
-      // Check if we already have this PID (daemon-spawned)
-      if (existingSession && existingSession.startedBy === 'daemon') {
-        // Update daemon-spawned session with reported data
-        existingSession.happySessionId = sessionId;
-        existingSession.happySessionMetadataFromLocalWebhook = sessionMetadata;
-        existingSession.encryption = encryption ?? existingSession.encryption;
-        registeringPids.delete(pid);
-        logger.debug(`[DAEMON RUN] Updated daemon-spawned session ${sessionId} with metadata`);
-
-        // Resolve any awaiter for this PID
-        const awaiter = pidToAwaiter.get(pid);
-        if (awaiter) {
+      return new Promise((resolve) => {
+        // Set timeout for webhook (same as regular flow)
+        const timeout = setTimeout(() => {
           pidToAwaiter.delete(pid);
-          awaiter(existingSession);
-          logger.debug(`[DAEMON RUN] Resolved session awaiter for PID ${pid}`);
-        }
-      } else if (!existingSession) {
-        // New session started externally
-        const trackedSession: TrackedSession = {
-          startedBy: 'happy directly - likely by user from terminal',
-          happySessionId: sessionId,
-          happySessionMetadataFromLocalWebhook: sessionMetadata,
-          encryption,
-          pid
-        };
-        pidToTrackedSession.set(pid, trackedSession);
-        logger.debug(`[DAEMON RUN] Registered externally-started session ${sessionId}`);
+          logger.debug(`[DAEMON RUN] Session webhook timeout for PID ${pid} (tmux)`);
+          resolve({
+            type: 'error',
+            errorMessage: `Session webhook timeout for PID ${pid} (tmux)` + (spawnedAgent === 'pi'
+              ? `. If pi started but never reported to Happy, pi-happy is probably not installed: run \`${PI_HAPPY_INSTALL_COMMAND}\``
+              : '')
+          });
+        }, 15_000); // Same timeout as regular sessions
+
+        // Register awaiter for tmux session (exact same as regular flow)
+        pidToAwaiter.set(pid, (completedSession) => {
+          clearTimeout(timeout);
+          logger.debug(`[DAEMON RUN] Session ${completedSession.happySessionId} fully spawned with webhook (tmux)`);
+          resolve({
+            type: 'success',
+            sessionId: completedSession.happySessionId!
+          });
+        });
+      });
+    };
+
+    // Everything that can make a pi spawn fail before anything is started.
+    // Runs before the session directory is created, so a failure leaves no
+    // stray directory behind.
+    //
+    // pi-happy normally comes from `pi install`; settings.piExtensionPath is a dev
+    // override that adds `-e <path>`. Without it, `pi list` must show pi-happy
+    // (or be unable to tell, see isPiHappyInstalled).
+    const checkPiLaunch = async (): Promise<{ extensionPath?: string } | { error: SpawnSessionResult }> => {
+      if (!piRunsInConsole() && !(await isTmuxAvailable())) {
+        return { error: {
+          type: 'error',
+          errorMessage: 'pi sessions run in tmux, and tmux was not found on this machine. Install tmux and try again.'
+        } };
       }
+
+      const settingsHint = `piExtensionPath is a development override (the absolute path of packages/pi-happy/extensions/index.ts): fix it in ${join(configuration.happyHomeDir, 'settings.json')}, or remove it and run \`${PI_HAPPY_INSTALL_COMMAND}\`.`;
+      const configuredPath = (await readSettings()).piExtensionPath;
+      if (typeof configuredPath !== 'string' || !configuredPath.trim()) {
+        if ((await isPiHappyInstalled()) === false) {
+          return { error: {
+            type: 'error',
+            errorMessage: `pi-happy is not installed in pi, so pi sessions cannot report to Happy. Run \`${PI_HAPPY_INSTALL_COMMAND}\` and try again.`
+          } };
+        }
+        return {};
+      }
+      const extensionPath = configuredPath.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+      if (!isAbsolute(extensionPath)) {
+        // tmux starts pi in the session directory, so a relative path would
+        // resolve against the wrong place.
+        return { error: { type: 'error', errorMessage: `piExtensionPath '${configuredPath.trim()}' must be an absolute path (a leading ~ is allowed). ${settingsHint}` } };
+      }
+      try {
+        await fs.access(extensionPath);
+      } catch {
+        return { error: { type: 'error', errorMessage: `pi extension not found at '${extensionPath}'. ${settingsHint}` } };
+      }
+      return { extensionPath };
+    };
+
+    // Start pi in a tmux window. pi is not a Happy CLI subcommand: the
+    // pi-happy extension (installed with `pi install`, or loaded with `-e` for
+    // development), switched on by `--happy`, registers the Happy session and
+    // reports it to the daemon webhook. tmux is required (no regular-spawn
+    // fallback) because pi needs a terminal. Pre-checks are in checkPiLaunch.
+    const spawnPiSession = async (
+      options: SpawnSessionOptions,
+      extraEnv: Record<string, string>,
+      directoryCreated: boolean,
+      extensionPath: string | undefined,
+    ): Promise<SpawnSessionResult> => {
+      // pi gets its own tmux session ('happy', created detached when missing)
+      // instead of the first existing one, unless the app names a session.
+      const tmuxSessionName = extraEnv.TMUX_SESSION_NAME?.trim() || PI_DEFAULT_TMUX_SESSION;
+      logger.debug(`[DAEMON RUN] Spawning pi in tmux session: ${tmuxSessionName}`);
+
+      if (piRunsInConsole()) {
+        return spawnPiInConsole(options, extraEnv, directoryCreated, extensionPath);
+      }
+
+      const piArgs = buildPiDefaultArgs(options);
+      const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(
+        `exec pi --happy${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`,
+        extraEnv,
+      );
+      const tmuxEnv: Record<string, string> = {};
+      const childEnv: NodeJS.ProcessEnv = {
+        ...buildSessionChildEnvironment(ambientEnvironment, extraEnv),
+        HAPPY_HOME_DIR: configuration.happyHomeDir,
+        HAPPY_SERVER_URL: configuration.serverUrl,
+        HAPPY_STARTED_BY: 'daemon',
+      };
+      for (const [key, value] of Object.entries(childEnv)) {
+        if (value !== undefined) {
+          tmuxEnv[key] = value;
+        }
+      }
+
+      const tmuxResult = await getTmuxUtilities(tmuxSessionName).spawnInTmux([command], {
+        sessionName: tmuxSessionName,
+        windowName: `happy-${Date.now()}-pi`,
+        cwd: options.directory,
+      }, tmuxEnv);
+
+      if (!tmuxResult.success) {
+        logger.debug(`[DAEMON RUN] Failed to spawn pi in tmux: ${tmuxResult.error}`);
+        return { type: 'error', errorMessage: `Failed to start pi in tmux: ${tmuxResult.error ?? 'unknown error'}` };
+      }
+      logger.debug(`[DAEMON RUN] Spawned pi in tmux: ${tmuxResult.sessionId}, PID: ${tmuxResult.pid}`);
+      return trackTmuxSpawn(tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi');
+    };
+
+    // Windows: open pi in a console window and wait for the webhook that
+    // names this directory; that webhook supplies the pid to track.
+    const spawnPiInConsole = async (
+      options: SpawnSessionOptions,
+      extraEnv: Record<string, string>,
+      directoryCreated: boolean,
+      extensionPath: string | undefined,
+    ): Promise<SpawnSessionResult> => {
+      const piArgs = [
+        '--happy',
+        ...(extensionPath ? ['-e', extensionPath] : []),
+        ...buildPiDefaultArgs(options, (value) => value),
+      ];
+      const env: NodeJS.ProcessEnv = {
+        ...buildSessionChildEnvironment(ambientEnvironment, extraEnv),
+        HAPPY_HOME_DIR: configuration.happyHomeDir,
+        HAPPY_SERVER_URL: configuration.serverUrl,
+        HAPPY_STARTED_BY: 'daemon',
+      };
+
+      return new Promise((resolve) => {
+        const pending = {
+          directory: options.directory,
+          adopt: (pid: number) => {
+            clearTimeout(timeout);
+            pidToTrackedSession.set(pid, {
+              startedBy: 'daemon',
+              pid,
+              spawnedAgent: 'pi',
+              directoryCreated,
+              message: directoryCreated
+                ? `The path '${options.directory}' did not exist. We created a new folder and opened pi there in a console window titled '${PI_CONSOLE_TITLE}'.`
+                : `Opened pi in a console window titled '${PI_CONSOLE_TITLE}'.`,
+            });
+            // Resolved by trackHappySessionWebhook, which runs right after the adoption.
+            pidToAwaiter.set(pid, (completedSession) => {
+              logger.debug(`[DAEMON RUN] Session ${completedSession.happySessionId} fully spawned with webhook (console, PID ${pid})`);
+              resolve({ type: 'success', sessionId: completedSession.happySessionId! });
+            });
+          },
+        };
+        const forget = () => {
+          const index = pendingConsolePiSpawns.indexOf(pending);
+          if (index !== -1) pendingConsolePiSpawns.splice(index, 1);
+        };
+        const timeout = setTimeout(() => {
+          forget();
+          logger.debug(`[DAEMON RUN] Session webhook timeout for pi in a console window (${options.directory})`);
+          resolve({
+            type: 'error',
+            errorMessage: `pi opened in a console window but never reported to Happy. Check that window; if pi-happy is not installed, run \`${PI_HAPPY_INSTALL_COMMAND}\``,
+          });
+        }, 30_000);
+        pendingConsolePiSpawns.push(pending);
+
+        logger.debug(`[DAEMON RUN] Opening pi in a console window: ${options.directory}`);
+        startPiConsole(options.directory, piArgs, env).then((started) => {
+          if (!started.success) {
+            clearTimeout(timeout);
+            forget();
+            logger.debug(`[DAEMON RUN] Failed to open pi in a console window: ${started.error}`);
+            resolve({ type: 'error', errorMessage: `Failed to start pi in a console window: ${started.error}` });
+          }
+        });
+      });
     };
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
@@ -280,6 +497,15 @@ export async function startDaemon(): Promise<void> {
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       let directoryCreated = false;
+
+      let piExtensionPath: string | undefined;
+      if (options.agent === 'pi') {
+        const check = await checkPiLaunch();
+        if ('error' in check) {
+          return check.error;
+        }
+        piExtensionPath = check.extensionPath;
+      }
 
       try {
         await fs.access(directory);
@@ -342,7 +568,7 @@ export async function startDaemon(): Promise<void> {
 
             // Set the environment variable for Codex
             authEnv.CODEX_HOME = codexHomeDir.name;
-          } else { // Assuming claude
+          } else if (options.agent !== 'pi') { // Assuming claude
             authEnv.CLAUDE_CODE_OAUTH_TOKEN = options.token;
           }
         }
@@ -407,6 +633,10 @@ export async function startDaemon(): Promise<void> {
             type: 'error',
             errorMessage
           };
+        }
+
+        if (options.agent === 'pi') {
+          return await spawnPiSession(options, extraEnv, directoryCreated, piExtensionPath);
         }
 
         // Check if tmux is available and should be used
@@ -478,49 +708,7 @@ export async function startDaemon(): Promise<void> {
           if (tmuxResult.success) {
             logger.debug(`[DAEMON RUN] Successfully spawned in tmux session: ${tmuxResult.sessionId}, PID: ${tmuxResult.pid}`);
 
-            // Validate we got a PID from tmux
-            if (!tmuxResult.pid) {
-              throw new Error('Tmux window created but no PID returned');
-            }
-
-            // Create a tracked session for tmux windows - now we have the real PID!
-            const trackedSession: TrackedSession = {
-              startedBy: 'daemon',
-              pid: tmuxResult.pid, // Real PID from tmux -P flag
-              tmuxSessionId: tmuxResult.sessionId,
-              directoryCreated,
-              message: directoryCreated
-                ? `The path '${directory}' did not exist. We created a new folder and spawned a new session in tmux session '${tmuxSessionName}'. Use 'tmux attach -t ${tmuxSessionName}' to view the session.`
-                : `Spawned new session in tmux session '${tmuxSessionName}'. Use 'tmux attach -t ${tmuxSessionName}' to view the session.`
-            };
-
-            // Add to tracking map so webhook can find it later
-            pidToTrackedSession.set(tmuxResult.pid, trackedSession);
-
-            // Wait for webhook to populate session with happySessionId (exact same as regular flow)
-            logger.debug(`[DAEMON RUN] Waiting for session webhook for PID ${tmuxResult.pid} (tmux)`);
-
-            return new Promise((resolve) => {
-              // Set timeout for webhook (same as regular flow)
-              const timeout = setTimeout(() => {
-                pidToAwaiter.delete(tmuxResult.pid!);
-                logger.debug(`[DAEMON RUN] Session webhook timeout for PID ${tmuxResult.pid} (tmux)`);
-                resolve({
-                  type: 'error',
-                  errorMessage: `Session webhook timeout for PID ${tmuxResult.pid} (tmux)`
-                });
-              }, 15_000); // Same timeout as regular sessions
-
-              // Register awaiter for tmux session (exact same as regular flow)
-              pidToAwaiter.set(tmuxResult.pid!, (completedSession) => {
-                clearTimeout(timeout);
-                logger.debug(`[DAEMON RUN] Session ${completedSession.happySessionId} fully spawned with webhook (tmux)`);
-                resolve({
-                  type: 'success',
-                  sessionId: completedSession.happySessionId!
-                });
-              });
-            });
+            return trackTmuxSpawn(tmuxResult, tmuxSessionName, tmuxSessionName, directory, directoryCreated);
           } else {
             logger.debug(`[DAEMON RUN] Failed to spawn in tmux: ${tmuxResult.error}, falling back to regular spawning`);
             useTmux = false;

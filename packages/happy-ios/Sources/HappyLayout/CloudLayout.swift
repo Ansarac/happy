@@ -13,17 +13,24 @@ import CoreGraphics
 /// account's sign-in has ended, or why a sign-in failed) sits 12 over
 /// Apple's. A note coming or going moves nothing: where the slides leave
 /// room for `noteRoom` over the buttons it floats there, else that room is
-/// kept under the slides whether or not there is a note.
+/// kept under the slides whether or not there is a note. The last sign-in's
+/// email and Forget (`remembered`) sit 8 under the last button, in the
+/// lower block, in room the caller keeps whether or not there is one, so
+/// Forget moves nothing.
 public struct CloudWelcomeLayout: Equatable, Sendable {
     public enum Metrics {
         /// Between the note and the button under it.
         public static let noteGap: CGFloat = 12
         /// Between Apple's button and Google's.
         public static let googleGap: CGFloat = StartLayout.Metrics.buttonGap
+        /// Between the last button and the remembered email's row.
+        public static let rememberedGap: CGFloat = 8
+        /// The "Last used" badge's end this far in from the button's.
+        public static let badgeInset: CGFloat = 20
     }
 
     /// The first screen's layout with Apple's and Google's buttons as Start
-    /// and GitHub's as Use Happy Cloud: the gallery, its pages and dots,
+    /// and GitHub's as the action under it: the gallery, its pages and dots,
     /// and the scrolled content's height.
     public var start: StartLayout
     /// Continue with Apple.
@@ -36,6 +43,16 @@ public struct CloudWelcomeLayout: Equatable, Sendable {
     public var tertiary: CGRect = .zero
     /// The note over the buttons; zero without one.
     public var note: CGRect
+    /// The last sign-in's email and Forget, under the buttons, as wide as
+    /// they are; zero without one.
+    public var remembered: CGRect = .zero
+
+    /// The "Last used" badge on `button`: astride its top edge, its end
+    /// `badgeInset` in from the button's, so the button's words never move.
+    public static func badge(_ size: CGSize, on button: CGRect) -> CGRect {
+        CGRect(x: button.maxX - Metrics.badgeInset - size.width, y: (button.minY - size.height / 2).rounded(),
+               width: size.width, height: size.height)
+    }
 
     /// `safeArea` is the first screen's (without this one's bar, which
     /// sits over the first screen's top row). `button`, `google`,
@@ -44,32 +61,35 @@ public struct CloudWelcomeLayout: Equatable, Sendable {
     /// note takes (its longest, two lines), kept for one whether or not
     /// there is one.
     public init(size: CGSize, safeArea: LayoutInsets, button buttonSize: CGSize, google googleSize: CGSize = .zero, secondary: CGSize,
-                tertiary: CGSize = .zero, note: Measurable? = nil, noteRoom reserved: CGFloat = 0, slides: [StartLayout.Slide], dots: CGSize) {
+                tertiary: CGSize = .zero, remembered: CGFloat = 0, note: Measurable? = nil, noteRoom reserved: CGFloat = 0, slides: [StartLayout.Slide], dots: CGSize) {
         let width = max(0, size.width - safeArea.horizontal)
         let column = min(StartLayout.Metrics.columnMaxWidth, max(0, width - StartLayout.Metrics.sidePadding * 2))
         let noteSize = note?.size(fitting: column) ?? .zero
         // Where the slides, laid out with no note, leave the room over the
         // buttons the note floats there; else the room is always kept.
         let floating = Self(size: size, safeArea: safeArea, button: buttonSize, google: googleSize, secondary: secondary, tertiary: tertiary,
-                            keptRoom: 0, slides: slides, dots: dots)
+                            remembered: remembered, keptRoom: 0, slides: slides, dots: dots)
         let dotsBottom = floating.start.gallery.minY + floating.start.dots.maxY
         let fits = floating.start.button.minY - dotsBottom >= max(reserved, noteSize.height) + Metrics.noteGap * 2
         let keptRoom = fits ? 0 : max(reserved, noteSize.height) + Metrics.noteGap
         self.init(size: size, safeArea: safeArea, button: buttonSize, google: googleSize, secondary: secondary, tertiary: tertiary,
-                  keptRoom: keptRoom, slides: slides, dots: dots)
+                  remembered: remembered, keptRoom: keptRoom, slides: slides, dots: dots)
         let x = safeArea.left + (width - column) / 2
         self.note = noteSize.height > 0 ? CGRect(x: x, y: button.minY - Metrics.noteGap - noteSize.height, width: column, height: noteSize.height) : .zero
     }
 
     /// The welcome with `keptRoom` over Apple's button for a note.
     private init(size: CGSize, safeArea: LayoutInsets, button buttonSize: CGSize, google googleSize: CGSize, secondary: CGSize,
-                 tertiary: CGSize, keptRoom noteRoom: CGFloat, slides: [StartLayout.Slide], dots: CGSize) {
+                 tertiary: CGSize, remembered: CGFloat, keptRoom noteRoom: CGFloat, slides: [StartLayout.Slide], dots: CGSize) {
         let googleRoom = googleSize.height > 0 ? Metrics.googleGap + googleSize.height : 0
+        let rememberedRoom = remembered > 0 ? Metrics.rememberedGap + remembered : 0
         // The note, Apple's button and Google's are one block where Start is;
-        // GitHub's and email's are one block where Use Happy Cloud is.
-        let lower = tertiary.height > 0
+        // GitHub's and email's, and the remembered email, are one block
+        // under it, as `StartLayout`'s second action.
+        var lower = tertiary.height > 0
             ? CGSize(width: max(secondary.width, tertiary.width), height: secondary.height + StartLayout.Metrics.buttonGap + tertiary.height)
             : secondary
+        lower.height += rememberedRoom
         start = StartLayout(size: size, safeArea: safeArea,
                             button: CGSize(width: max(buttonSize.width, googleSize.width), height: noteRoom + buttonSize.height + googleRoom),
                             cloud: lower, slides: slides, dots: dots)
@@ -81,41 +101,71 @@ public struct CloudWelcomeLayout: Equatable, Sendable {
         let cloud = start.cloud
         self.secondary = CGRect(x: cloud.minX, y: cloud.minY, width: cloud.width, height: secondary.height)
         if tertiary.height > 0 {
-            self.tertiary = CGRect(x: cloud.minX, y: cloud.maxY - tertiary.height, width: cloud.width, height: tertiary.height)
+            self.tertiary = CGRect(x: cloud.minX, y: cloud.maxY - rememberedRoom - tertiary.height, width: cloud.width, height: tertiary.height)
+        }
+        if remembered > 0 {
+            self.remembered = CGRect(x: cloud.minX, y: cloud.maxY - remembered, width: cloud.width, height: remembered)
         }
         note = .zero
     }
 }
 
+/// The last sign-in's row under the welcome's buttons: the email, 8, then
+/// Forget, the pair centred; an email too long for the row is cut short,
+/// never Forget.
+public struct CloudRememberedLayout: Equatable, Sendable {
+    public enum Metrics {
+        public static let gap: CGFloat = 8
+    }
+
+    public var email: CGRect
+    public var forget: CGRect
+
+    public init(size: CGSize, email: CGSize, forget: CGSize) {
+        let forgetWidth = min(ceil(forget.width), size.width)
+        let emailWidth = min(ceil(email.width), max(0, size.width - forgetWidth - Metrics.gap))
+        let x = ((size.width - emailWidth - Metrics.gap - forgetWidth) / 2).rounded()
+        self.email = CGRect(x: x, y: ((size.height - ceil(email.height)) / 2).rounded(), width: emailWidth, height: ceil(email.height))
+        self.forget = CGRect(x: x + emailWidth + Metrics.gap, y: ((size.height - ceil(forget.height)) / 2).rounded(), width: forgetWidth, height: ceil(forget.height))
+    }
+}
+
 /// One of Happy Cloud's steps after its welcome (CloudStageViewController):
-/// optional art, a title, a line, what the step holds, and its actions at
-/// the bottom, all in the slides' column (24 in from the safe area, at most
+/// art, a title, a line, what the step holds, and its actions at the
+/// bottom, all in the slides' column (24 in from the safe area, at most
 /// 440):
 ///
-///     art                        a scene's square, when there is one
+///     art slot                   136: a scene's 128 square, or a picture
+///                                and the line under it, at its top
 ///     24
 ///     title
 ///     12
-///     line                       when there is one
+///     line                       room for two lines kept
 ///     32
 ///     content                    when there is any
 ///     24 at least
 ///     actions                    16 above the bottom inset (or 16 above
 ///                                the screen's edge where there is none)
 ///
-/// What is above the actions is centred in the room over them, as
-/// desktop's centred setup pages are, by its steady measure (`steadyBody`,
-/// `steadyContent`): a status line at the room kept for it, a list at its
-/// loading size. What then comes and goes there grows down from where the
-/// block already is, so an error, a hint or a list arriving never moves
-/// the title. The actions ride the keyboard and
-/// the rest stays centred in the room left over them, never above its top
-/// margin; past that the screen scrolls.
+/// Every step puts its art and title in the same place: where a reference
+/// step (a field and its status line under two lines, one action) is
+/// centred in the room over the actions, as desktop's centred setup pages
+/// are, a step whose action is in its content too. A step whose own steady
+/// block (`steadyBody`, `steadyContent`: a status line at the room kept for
+/// it) doesn't fit under that place rises only as far as it must, never
+/// above its top margin; past that the screen scrolls. What then comes and
+/// goes grows down from where the block already is, so an error, a hint or
+/// a list arriving never moves the title. The actions ride the keyboard,
+/// and the place rises with them; art that no longer fits over the rest
+/// then goes (`artShown`), so nothing scrolls up under the bar. A step
+/// without a line keeps no room for one.
 ///
-/// A step whose content is a list (Join a server, `pinsActions`) instead
-/// starts at its top margin, and its actions stay where they rest while
-/// the rest scrolls under them: however long the list, the actions are in
-/// sight, and scrolled to its end the list stops 24 over them.
+/// A step whose content is a list (Your servers, `pinsActions`) starts at
+/// the same place whatever the list's length, and its actions stay where
+/// they rest: its art, title and line stay put too, and only the list
+/// scrolls, between them and the actions (`listTop`). However long the
+/// list, the actions are in sight, and scrolled to its end the list stops
+/// 24 over them.
 public struct CloudStageLayout: Equatable, Sendable {
     public enum Metrics {
         public static let sidePadding: CGFloat = StartLayout.Metrics.sidePadding
@@ -133,6 +183,13 @@ public struct CloudStageLayout: Equatable, Sendable {
         /// frame snapped to the screen's pixels never cuts off a last line.
         public static let bodyMaxScale: CGFloat = 1.25
         public static let artGap: CGFloat = 24
+        /// The art's room, whatever is in it: a scene, or a picture with its
+        /// caption, so every step's title is in the same place.
+        public static let artSlot: CGFloat = 136
+        /// A scene's square in it.
+        public static let scene: CGFloat = 128
+        /// The reference step's content: a field (58) and its status line (12 + 48).
+        public static let referenceContent: CGFloat = 118
         /// Between the art and a caption under it (Create your profile's
         /// Add photo).
         public static let captionGap: CGFloat = 8
@@ -160,7 +217,11 @@ public struct CloudStageLayout: Equatable, Sendable {
         }
     }
 
+    /// Where the art is, faded out where it isn't shown.
     public var art: CGRect
+    /// Whether the art is shown: false without any, or while the keyboard
+    /// leaves no room for it.
+    public var artShown: Bool
     /// Under the art, centred; zero without one.
     public var caption: CGRect
     public var title: CGRect
@@ -179,6 +240,9 @@ public struct CloudStageLayout: Equatable, Sendable {
     /// Where the screen scrolls to while the keyboard is up so the last
     /// action rests 16 over it: zero when everything already fits.
     public var keyboardOffset: CGFloat
+    /// With `pinsActions`, where the scrolled list starts to fade out under
+    /// the line over it; zero without.
+    public var listTop: CGFloat
 
     /// The column's width in a window this size: what the step's own parts
     /// and its actions are measured at.
@@ -188,13 +252,16 @@ public struct CloudStageLayout: Equatable, Sendable {
 
     /// `safeArea` includes the bar. `keyboardTop` is the keyboard's top in
     /// the view, the safe area's bottom while it is down. `art` is the
-    /// scene's side, zero without one, and `caption` the size of a line
-    /// under it, zero without one; an empty `body` or `content` measures
-    /// zero tall and takes no gap. `pinsActions` starts the step at its top
-    /// margin and keeps the actions in place while the rest scrolls.
+    /// scene's or picture's side, zero without one, and `caption` the size
+    /// of a line under it, zero without one; with either, the art slot is
+    /// kept. `titleLine` and `bodyLine` are one line of each as drawn: the
+    /// reference step is measured by them, and two of `bodyLine` are kept
+    /// for the line. An empty `body` or `content` measures zero tall and
+    /// takes no gap. `pinsActions` keeps the actions in place while the
+    /// rest scrolls.
     public init(size: CGSize, safeArea: LayoutInsets, keyboardTop: CGFloat? = nil, art side: CGFloat = 0, caption captionSize: CGSize = .zero,
                 title: Measurable, body: Measurable, content: Measurable, steadyBody: Measurable? = nil, steadyContent: Measurable? = nil,
-                pinsActions: Bool = false, actions: [Action]) {
+                titleLine: CGFloat = 0, bodyLine: CGFloat = 0, pinsActions: Bool = false, actions: [Action]) {
         typealias M = Metrics
         let width = max(0, size.width - safeArea.horizontal)
         let column = Self.column(size: size, safeArea: safeArea)
@@ -204,35 +271,49 @@ public struct CloudStageLayout: Equatable, Sendable {
         let contentHeight = content.height(fitting: column)
         let steadyBodyHeight = steadyBody?.height(fitting: column) ?? bodyHeight
         let steadyContentHeight = steadyContent?.height(fitting: column) ?? contentHeight
+        let captioned = side > 0 && captionSize.height > 0
+        let artSlot = side > 0 ? max(M.artSlot, side + (captioned ? M.captionGap + captionSize.height : 0)) : 0
+        let bodyRoom = 2 * bodyLine
+        // A step with no line at all keeps no room for one.
+        let keptBodyRoom = bodyHeight > 0 || steadyBodyHeight > 0 ? bodyRoom : 0
 
         // Measured steady: what may come and go under the title doesn't count.
         var block = titleHeight
-        if side > 0 { block += side + M.artGap }
-        let captioned = side > 0 && captionSize.height > 0
-        if captioned { block += M.captionGap + captionSize.height }
-        if steadyBodyHeight > 0 { block += M.titleGap + steadyBodyHeight }
+        let steadyBodyRoom = max(steadyBodyHeight, keptBodyRoom)
+        if steadyBodyRoom > 0 { block += M.titleGap + steadyBodyRoom }
         if steadyContentHeight > 0 { block += M.bodyGap + steadyContentHeight }
         let actionsHeight = actions.enumerated().reduce(CGFloat(0)) { $0 + $1.element.height + ($1.offset > 0 ? $1.element.gap : 0) }
+        // The reference step every step's art and title are placed by.
+        var reference = titleLine + M.titleGap + bodyRoom + M.bodyGap + M.referenceContent
+        if artSlot > 0 { reference += artSlot + M.artGap }
 
         let edge = max(safeArea.bottom, M.bottomPadding)
         let resting = size.height - edge - M.bottomPadding
         let bottom = min(resting, (keyboardTop ?? size.height) - M.bottomPadding)
         let minTop = safeArea.top + M.top
-        // Centred over the actions, wherever the keyboard has put them.
-        let free = bottom - actionsHeight - M.actionsGap - minTop - block
-        var y = pinsActions ? minTop : minTop + max(0, free / 2)
+        let room = bottom - actionsHeight - M.actionsGap - minTop
+        // With the keyboard up, art the rest doesn't leave room for goes.
+        artShown = artSlot > 0 && (keyboardTop == nil || pinsActions || room - block - artSlot - M.artGap >= 0)
+        let slot = artShown ? artSlot : 0
+        if slot > 0 { block += slot + M.artGap }
+        // The reference centred over one action, wherever the keyboard has
+        // put it; a taller block rises only as far as it must to fit.
+        let referenceAction = actions.first?.height ?? RoundButtonMetrics.of(.large).height
+        let place = minTop + max(0, (bottom - referenceAction - M.actionsGap - minTop - reference) / 2)
+        var y = pinsActions ? place : min(place, minTop + max(0, room - block))
 
-        art = side > 0 ? CGRect(x: safeArea.left + (width - side) / 2, y: y, width: side, height: side) : .zero
-        if side > 0 { y += side }
+        // Art that goes leaves over the title, fading.
+        let artY = artShown ? y : y - artSlot - M.artGap
+        art = side > 0 ? CGRect(x: safeArea.left + (width - side) / 2, y: artY, width: side, height: side) : .zero
         let captionWidth = min(column, captionSize.width)
-        caption = captioned ? CGRect(x: safeArea.left + (width - captionWidth) / 2, y: y + M.captionGap, width: captionWidth, height: captionSize.height) : .zero
-        if captioned { y += M.captionGap + captionSize.height }
-        if side > 0 { y += M.artGap }
+        caption = captioned ? CGRect(x: safeArea.left + (width - captionWidth) / 2, y: artY + side + M.captionGap, width: captionWidth, height: captionSize.height) : .zero
+        if slot > 0 { y += slot + M.artGap }
         self.title = CGRect(x: x, y: y, width: column, height: titleHeight)
         y += titleHeight
-        if bodyHeight > 0 { y += M.titleGap }
+        if bodyHeight > 0 || keptBodyRoom > 0 { y += M.titleGap }
         self.body = CGRect(x: x, y: y, width: column, height: bodyHeight)
-        y += bodyHeight
+        y += max(bodyHeight, keptBodyRoom)
+        listTop = pinsActions ? y : 0
         if contentHeight > 0 { y += M.bodyGap }
         self.content = CGRect(x: x, y: y, width: column, height: contentHeight)
         y += contentHeight
@@ -327,11 +408,12 @@ public struct CloudServerRowLayout: Equatable, Sendable {
     /// `button` is Join's (or Joined's) own size; `minButton` the least
     /// width it takes (Join's 104; a row of a list of its own, its own
     /// width). The row has room for `subtitleLines` subtitle lines; the
-    /// name and the `usedLines` its subtitle fills are centred down it.
+    /// name and the `usedLines` its subtitle fills are centred down it
+    /// (none: the name alone, centred).
     public init(width: CGFloat, button buttonSize: CGSize, minButton: CGFloat = Metrics.buttonWidth, subtitleLines: Int = 1, usedLines: Int? = nil,
                 titleHeight: CGFloat = Metrics.titleHeight, subtitleHeight: CGFloat = Metrics.subtitleHeight) {
         typealias M = Metrics
-        let lines = CGFloat(min(max(1, usedLines ?? subtitleLines), max(1, subtitleLines)))
+        let lines = usedLines == 0 ? 0 : CGFloat(min(max(1, usedLines ?? subtitleLines), max(1, subtitleLines)))
         let height = Self.height(subtitleLines: subtitleLines, titleHeight: titleHeight, subtitleHeight: subtitleHeight)
         picture = CGRect(x: M.padding, y: (height - M.picture) / 2, width: M.picture, height: M.picture)
         let buttonWidth = max(minButton, buttonSize.width)
@@ -348,9 +430,10 @@ public struct CloudServerRowLayout: Equatable, Sendable {
 /// placeholder, round, with a camera badge on its edge at the bottom right.
 public enum CloudProfileLayout {
     public enum Metrics {
-        public static let avatar: CGFloat = 120
-        public static let badge: CGFloat = 36
-        public static let badgeGlyph: CGFloat = 18
+        /// Desktop's 96, in the step's art slot with its caption.
+        public static let avatar: CGFloat = 96
+        public static let badge: CGFloat = 32
+        public static let badgeGlyph: CGFloat = 16
         /// The badge's border, the gradient's colour, to part it from the photo.
         public static let badgeBorder: CGFloat = 3
         /// "Add photo": its text, and room around it for a thumb.
@@ -358,10 +441,12 @@ public enum CloudProfileLayout {
         public static let captionPadding: CGFloat = 12
     }
 
-    /// The badge over `avatar`: its centre on the circle's edge, at 45°.
-    public static func badge(avatar: CGRect) -> CGRect {
+    /// The badge over `avatar`: its centre on the edge, at 45°, of a
+    /// circle, or of a rounded square's corner of `radius`.
+    public static func badge(avatar: CGRect, radius: CGFloat? = nil) -> CGRect {
         typealias M = Metrics
-        let reach = avatar.width / 2 * 0.70710678
+        let corner = min(radius ?? avatar.width / 2, avatar.width / 2)
+        let reach = avatar.width / 2 - corner + corner * 0.70710678
         let centre = CGPoint(x: avatar.midX + reach, y: avatar.midY + reach)
         return CGRect(x: (centre.x - M.badge / 2).rounded(), y: (centre.y - M.badge / 2).rounded(), width: M.badge, height: M.badge)
     }
@@ -373,26 +458,20 @@ public enum CloudProfileLayout {
 }
 
 /// An invite's own part (CloudInviteViewController), the same in every
-/// state so nothing moves as it loads, fails or joins: the server's picture
-/// centred, its name and `@name` under it, who invited them (a small
-/// picture beside "<name> invited you", the pair centred), and a line for
-/// what the invite says, as tall as `status` whatever it holds.
+/// state so nothing moves as it loads, fails or joins: who invited them (a
+/// small picture beside "<name> invited you", the pair centred), and a line
+/// for what the invite says, as tall as `status` whatever it holds. The
+/// server's picture is the step's art, over its name and `@name`, which are
+/// the title's and the line's, as on desktop.
 public struct CloudInviteLayout: Equatable, Sendable {
     public enum Metrics {
-        public static let picture: CGFloat = 88
-        public static let nameHeight: CGFloat = 28
-        public static let handleHeight: CGFloat = 20
+        /// The server's picture, in the step's art slot: a picture's 96.
+        public static let picture: CGFloat = CloudProfileLayout.Metrics.avatar
         public static let inviter: CGFloat = 24
         public static let inviterGap: CGFloat = 8
-        public static let nameGap: CGFloat = 14
-        public static let handleGap: CGFloat = 2
-        public static let inviterTopGap: CGFloat = 18
         public static let statusGap: CGFloat = 18
     }
 
-    public var picture: CGRect
-    public var name: CGRect
-    public var handle: CGRect
     public var inviterPicture: CGRect
     public var inviterLabel: CGRect
     public var status: CGRect
@@ -402,12 +481,9 @@ public struct CloudInviteLayout: Equatable, Sendable {
     /// beside the picture; `status` the room its line keeps.
     public init(width: CGFloat, inviterLabel labelWidth: CGFloat, status statusHeight: CGFloat) {
         typealias M = Metrics
-        picture = CGRect(x: (width - M.picture) / 2, y: 0, width: M.picture, height: M.picture)
-        name = CGRect(x: 0, y: picture.maxY + M.nameGap, width: width, height: M.nameHeight)
-        handle = CGRect(x: 0, y: name.maxY + M.handleGap, width: width, height: M.handleHeight)
         let label = min(labelWidth, max(0, width - M.inviter - M.inviterGap))
         let pair = M.inviter + M.inviterGap + label
-        let top = handle.maxY + M.inviterTopGap
+        let top: CGFloat = 0
         inviterPicture = CGRect(x: (width - pair) / 2, y: top, width: M.inviter, height: M.inviter)
         inviterLabel = CGRect(x: inviterPicture.maxX + M.inviterGap, y: top, width: label, height: M.inviter)
         status = CGRect(x: 0, y: inviterPicture.maxY + M.statusGap, width: width, height: statusHeight)
@@ -415,7 +491,7 @@ public struct CloudInviteLayout: Equatable, Sendable {
     }
 
     /// The size the screen's title is drawn at so that it stays on one
-    /// line, as "Join a server" is: `full` when that `fits`, else the
+    /// line, as "Join <server>" is: `full` when that `fits`, else the
     /// largest whole point under it that does, down to `least`. A refusal
     /// with more to say (Invitation already accepted, on a phone) is drawn
     /// a little smaller instead of running to a second line, which would

@@ -343,8 +343,11 @@ const COMMANDS_SUPPORTING_TARGET = new Set([
     'send-keys', 'capture-pane', 'new-window', 'kill-window',
     'select-window', 'split-window', 'select-pane', 'kill-pane',
     'select-layout', 'display-message', 'attach-session', 'detach-client',
-    'new-session', 'kill-session', 'list-windows', 'list-panes'
+    'kill-session', 'list-windows', 'list-panes'
 ]);
+// 'new-session' is deliberately absent: its -t means "join that session's group",
+// so an appended `-t <name>` made a new session share windows with any existing
+// session the name prefix-matches (new 'happy' grouped with 'happy-old').
 
 // Control sequences that must be separate arguments with proper typing
 const CONTROL_SEQUENCES: Set<TmuxControlSequence> = new Set([
@@ -448,7 +451,7 @@ export class TmuxUtilities {
             const fullCmd = [...baseCmd, ...cmd];
 
             // Add target specification for commands that support it
-            if (cmd.length > 0 && COMMANDS_SUPPORTING_TARGET.has(cmd[0])) {
+            if (cmd.length > 0 && COMMANDS_SUPPORTING_TARGET.has(cmd[0]) && !cmd.includes('-t')) {
                 let target = targetSession;
                 if (window) target += `:${window}`;
                 if (pane) target += `.${pane}`;
@@ -585,8 +588,9 @@ export class TmuxUtilities {
     async ensureSessionExists(sessionName?: string): Promise<boolean> {
         const targetSession = sessionName || this.sessionName;
 
-        // Check if session exists
-        const result = await this.executeTmuxCommand(['has-session', '-t', targetSession]);
+        // Check if session exists. '=' makes the match exact: a plain -t also
+        // matches by prefix, so a missing 'happy' would be "found" in 'happy-old'.
+        const result = await this.executeTmuxCommand(['has-session', '-t', `=${targetSession}`]);
         if (result && result.returncode === 0) {
             return true;
         }
@@ -786,7 +790,8 @@ export class TmuxUtilities {
             const fullCommand = args.join(' ');
 
             // Create new window in session with command and environment variables
-            // IMPORTANT: Don't manually add -t here - executeTmuxCommand handles it via parameters
+            // The target is added explicitly below, before the command (executeTmuxCommand
+            // leaves a command that already carries -t alone).
             const createWindowArgs = ['new-window', '-n', windowName];
 
             // Add working directory if specified
@@ -812,25 +817,25 @@ export class TmuxUtilities {
                         continue;
                     }
 
-                    // Escape value for shell safety
-                    // Must escape: backslashes, double quotes, dollar signs, backticks
-                    const escapedValue = value
-                        .replace(/\\/g, '\\\\')   // Backslash first!
-                        .replace(/"/g, '\\"')     // Double quotes
-                        .replace(/\$/g, '\\$')    // Dollar signs
-                        .replace(/`/g, '\\`');    // Backticks
-
-                    createWindowArgs.push('-e', `${key}="${escapedValue}"`);
+                    // No shell is involved (spawn with shell:false) and tmux takes
+                    // VAR=value literally, so the value must be passed raw: quoting
+                    // or escaping would reach the child as part of the value.
+                    createWindowArgs.push('-e', `${key}=${value}`);
                 }
                 logger.debug(`[TMUX] Setting ${Object.keys(env).length} environment variables in tmux window`);
             }
 
+            // Flags and target must precede the command: tmux stops option
+            // parsing at the first non-option argument, so anything after the
+            // command would become part of the command itself.
+            // -P -F prints the pane PID immediately.
+            // 'name:' is the session. A bare 'name' is matched against window names
+            // first, and our windows are named 'happy-…': -t happy picked one of them
+            // and new-window failed with "index N in use".
+            createWindowArgs.push('-P', '-F', '#{pane_pid}', '-t', `${sessionName}:`);
+
             // Add the command to run in the window (runs immediately when window is created)
             createWindowArgs.push(fullCommand);
-
-            // Add -P flag to print the pane PID immediately
-            createWindowArgs.push('-P');
-            createWindowArgs.push('-F', '#{pane_pid}');
 
             // Create window with command and get PID immediately
             const createResult = await this.executeTmuxCommand(createWindowArgs, sessionName);

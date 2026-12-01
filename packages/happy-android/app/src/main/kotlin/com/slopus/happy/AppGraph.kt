@@ -77,6 +77,7 @@ import com.slopus.happy.connection.AgentConnections
 import com.slopus.happy.connection.PairingFlow
 import com.slopus.happy.connection.ServerAuthClient
 import com.slopus.happy.connection.ServerSignInFlow
+import com.slopus.happy.connection.ServerSignInState
 import com.slopus.happy.connection.CloudAccount
 import com.slopus.happy.connection.HappyCloud
 import com.slopus.happy.connection.TailcatTransport
@@ -112,6 +113,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -178,6 +180,10 @@ class AppGraph(
         default = HappyCloud.offeredByDefault(BuildConfig.BUILD_TYPE),
     )
 
+    /** Happy Cloud onboarding as this phone keeps it: servers created here, their pictures, each server's last onboarding. */
+    val cloudOnboardingMarks = com.slopus.happy.onboarding.CloudOnboardingMarks(
+        context.getSharedPreferences(com.slopus.happy.onboarding.CloudOnboardingMarks.PREFS_NAME, Context.MODE_PRIVATE),
+    )
     /** Where each agent connection's home list was left, kept on this phone for an hour. */
     val agentHomePlaces = com.slopus.happy.ui.connection.AgentHomePlaces(context.getSharedPreferences(com.slopus.happy.ui.connection.AgentHomePlaces.PREFS_NAME, Context.MODE_PRIVATE))
 
@@ -481,6 +487,11 @@ class AppGraph(
         pictures = File(context.filesDir, "agent-avatars"),
     )
 
+    /** The label of the last Happy Cloud sign-in on this phone (its email and way, never its session), until Forget. */
+    val cloudLastSignIn = com.slopus.happy.connection.CloudLastSignIn(
+        context.getSharedPreferences(com.slopus.happy.connection.CloudLastSignIn.PREFS_NAME, Context.MODE_PRIVATE),
+    )
+
     /** The Happy Cloud account, where the build offers it: signed in once, then its servers are picked, created or joined. */
     val cloudAccount: CloudAccount? = HappyCloud.accounts?.let { origin ->
         CloudAccount(
@@ -493,6 +504,19 @@ class AppGraph(
     }?.also { account ->
         // Cloud servers signed in by an earlier build refresh at the accounts service, which no longer does: ended now, signed in again from their home.
         scope.launch { agentConnections.endSessions { connection, credential -> HappyCloud.isServer(connection.server) && credential.refreshToken != null && !account.issued(credential) } }
+        // Each sign-in's label: its way, and its email from `GET /v1/me` (kept without one where that read fails).
+        scope.launch {
+            account.signIn.filterNotNull().collect {
+                val email = try {
+                    account.me().email
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                cloudLastSignIn.remember(email, account.signInMethod)
+            }
+        }
     }
 
     /**
@@ -590,6 +614,7 @@ class AppGraph(
     }
 
     private val serverSignInState = MutableStateFlow<ServerSignInFlow?>(null)
+    private var serverSignInAsked: Triple<String, String?, Long?>? = null
 
     /** The team server sign-in on screen, if any. In memory only: its PKCE verifier is a secret. */
     val serverSignIn: StateFlow<ServerSignInFlow?> = serverSignInState.asStateFlow()
@@ -601,15 +626,38 @@ class AppGraph(
      * [replacing] was. [cloudSignIn] pins a Happy Cloud server's token to
      * the account that sign-in signed in ([CloudAccount.signIn]): an
      * invite's server is added as the account that accepted it, or not at all.
+     * [cloudTitle] is a Happy Cloud server's display name, for its steps to say.
      */
-    fun startServerSignIn(address: String, replacing: String? = null, instanceId: String? = null, cloudId: String? = null, cloudSignIn: Long? = null) {
+    fun startServerSignIn(
+        address: String,
+        replacing: String? = null,
+        instanceId: String? = null,
+        cloudId: String? = null,
+        cloudSignIn: Long? = null,
+        cloudTitle: String? = null,
+    ) {
+        // The same invite's join asked for again while it runs (its screen
+        // composed twice on the way out) is that one: never a second sign-in
+        // in its place, which the screen could be left waiting on.
+        val asked = Triple(address, replacing, cloudSignIn)
+        val running = serverSignInState.value
+        if (cloudSignIn != null && running != null && serverSignInAsked == asked &&
+            running.state.value.let { it !is ServerSignInState.Failed && it !is ServerSignInState.Done }
+        ) return
+        serverSignInAsked = asked
         serverSignInState.value?.close()
         val existing = agentConnections.accounts.value.firstOrNull { it.id == replacing }
         val onboarding = existing?.takeIf { it.profileRequired }?.server
+        // A Happy Cloud server joined here: its onboarding's Exit goes back to what is open now.
+        if (cloudId != null && existing == null) cloudOnboardingMarks.joining(address, open = accountStore.registry.value.activeId)
+        cloudTitle?.let { cloudOnboardingMarks.keepTitle(address, it) }
         // A Happy Cloud server with the account signed in: its token comes from the account, no browser.
         val cloud = cloudAccount?.takeIf { HappyCloud.isServer(address) && it.signedIn() }
         // Another member signing in again on [replacing]: their own connection takes its place, and opens.
-        serverSignInState.value = ServerSignInFlow(scope, agentConnections, serverAuth, replacing, instanceId ?: existing?.instanceId, onReplaced = { open(it) })
+        serverSignInState.value = ServerSignInFlow(
+            scope, agentConnections, serverAuth, replacing, instanceId ?: existing?.instanceId, onReplaced = { open(it) },
+            keepOnboarding = cloudOnboardingMarks::keepOnboarding,
+        )
             .also { flow ->
                 when {
                     onboarding != null -> flow.onboard(onboarding)
@@ -743,6 +791,7 @@ class AppGraph(
         chime = CompletionChime(appContext)::play,
         makeTransport = { startup?.take(it) ?: agentTransport(it.address, it.port, it.publicUrl, it.tailcatAvailable != false) },
         toolCallsGrouped = toolCallsGrouped.enabled,
+        onboardingCache = cloudOnboardingMarks,
     ).also { startup?.follow(openAgentId, agentConnections.accounts) }
 
     /** This installation's id: the push relay's `deviceId`, and the device environment reports name. */

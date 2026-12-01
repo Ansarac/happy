@@ -19,7 +19,8 @@ import {
     retainReconnectCapabilityMonitor,
     shouldReconnect,
 } from '@/utils/lidState';
-import { getProjectPath } from '@/claude/utils/path';
+import { getSocketIoProxyAgent } from '@/utils/proxyAgent';
+import { getSessionProjectPath } from '@/claude/utils/path';
 import {
     forkSession as claudeForkSession,
     forkAndTruncateSession as claudeForkAndTruncateSession,
@@ -33,6 +34,7 @@ import {
     forkCodexThread,
     listCodexRewindPoints,
 } from '@/codex/codexThreadFork';
+import { transcribe } from '@/daemon/transcribe';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -171,6 +173,9 @@ export class ApiMachineClient {
         // null = unrestricted: the daemon serves the whole machine, and its
         // process.cwd() is an accident of where it was started, not a workspace.
         registerCommonHandlers(this.rpcHandlerManager, null);
+
+        // Phone dictation before a session exists (docs/plans/pi-happy-dictation.md).
+        this.rpcHandlerManager.registerHandler('transcribe', transcribe);
     }
 
     setRPCHandlers({
@@ -202,7 +207,10 @@ export class ApiMachineClient {
                     return { type: 'requestToApproveDirectoryCreation', directory: result.directory };
 
                 case 'error':
-                    throw new Error(result.errorMessage);
+                    // Answer, don't throw: a thrown error reaches the app as a bare
+                    // {error} that it cannot read, so the reason never shows.
+                    logger.debug(`[API MACHINE] Spawn failed: ${result.errorMessage}`);
+                    return { type: 'error', errorMessage: result.errorMessage };
             }
         });
 
@@ -241,7 +249,7 @@ export class ApiMachineClient {
                 throw new Error('claudeSessionId must be a valid UUID');
             }
             try {
-                const newClaudeSessionId = await claudeForkSession(getProjectPath(directory), claudeSessionId);
+                const newClaudeSessionId = await claudeForkSession(getSessionProjectPath(directory, claudeSessionId), claudeSessionId);
                 return { type: 'success', newClaudeSessionId };
             } catch (error) {
                 if (error instanceof ForkSourceMissingError) {
@@ -264,7 +272,7 @@ export class ApiMachineClient {
                 throw new Error('claudeSessionId must be a valid UUID');
             }
             try {
-                const points = await listClaudeRewindPoints(getProjectPath(directory), claudeSessionId);
+                const points = await listClaudeRewindPoints(getSessionProjectPath(directory, claudeSessionId), claudeSessionId);
                 return { type: 'success', points };
             } catch (error) {
                 if (error instanceof ForkSourceMissingError) {
@@ -287,7 +295,7 @@ export class ApiMachineClient {
             }
             try {
                 const newClaudeSessionId = await claudeForkAndTruncateSession(
-                    getProjectPath(directory),
+                    getSessionProjectPath(directory, claudeSessionId),
                     claudeSessionId,
                     cutAfterUuid,
                 );
@@ -499,6 +507,7 @@ export class ApiMachineClient {
             },
             path: '/v1/updates',
             reconnection: false,
+            agent: getSocketIoProxyAgent(serverUrl)
         });
 
         this.socket.on('connect', () => {
@@ -607,7 +616,8 @@ export class ApiMachineClient {
             || prev.codex !== newAvailability.codex
             || prev.gemini !== newAvailability.gemini
             || prev.openclaw !== newAvailability.openclaw
-            || prev.agy !== newAvailability.agy;
+            || prev.agy !== newAvailability.agy
+            || prev.pi !== newAvailability.pi;
         const resumeSupportChanged = !prevResume
             || prevResume.rpcAvailable !== newResumeSupport.rpcAvailable
             || prevResume.happyAgentAuthenticated !== newResumeSupport.happyAgentAuthenticated;

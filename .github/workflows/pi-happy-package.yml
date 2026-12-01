@@ -1,0 +1,211 @@
+# Builds the pi-happy pi package from packages/pi-happy and publishes it to the
+# split repository Ansarac/pi-happy, so that
+#
+#   pi install git:github.com/Ansarac/pi-happy
+#
+# installs a tested, dependency-free bundle instead of a monorepo checkout.
+#
+# The split repository holds exactly the files of packages/pi-happy/dist/package
+# (package.json, index.js, README.md, CHANGELOG.md, LICENSE) and nothing else:
+# every publish replaces its whole content. Nothing is ever force-pushed.
+#
+# Order is build -> test -> bundle -> smoke -> publish. Pull requests run
+# everything except publish, and never see the deploy key.
+#
+# One-time setup: create an ed25519 key pair, add the public half as a deploy
+# key WITH WRITE ACCESS to Ansarac/pi-happy, and store the private half as the
+# secret PI_HAPPY_DEPLOY_KEY of this repository. The split repository may be
+# empty: the first publish creates main.
+
+name: pi-happy Package
+
+on:
+  push:
+    branches: [main]
+    # Everything that feeds the bundle. Keep identical to the pull_request list.
+    paths:
+      - 'packages/pi-happy/**'
+      - 'packages/happy-wire/**'
+      - 'packages/happy-agent/src/encryption.ts'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/pi-happy-package.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'packages/pi-happy/**'
+      - 'packages/happy-wire/**'
+      - 'packages/happy-agent/src/encryption.ts'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/pi-happy-package.yml'
+  # "Publish anyway". Dispatched on a branch other than main it builds and
+  # tests but does not publish: the split repository only ever gets main.
+  workflow_dispatch:
+
+# No workflow-level concurrency: since 2026-11-29 ~03:00 UTC GitHub fails every
+# run of a workflow that declares one (static or expression group) with
+# "Internal server error" before any job starts. Restore it once that is fixed.
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Explicit `shell: bash` turns on -o pipefail.
+    shell: bash
+
+env:
+  # The pi the smoke test runs the bundle in. Keep equal to the devDependency
+  # of packages/pi-happy.
+  PI_VERSION: '1.7.0'
+  SPLIT_REPO: git@github.com:Ansarac/pi-happy.git
+
+jobs:
+  build:
+    name: Test, bundle and smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # Nothing here needs git credentials, and on PR runs the build and
+          # tests are PR-controlled code.
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      # The whole workspace, not --filter: esbuild is a workspace dependency
+      # that pnpm hoists (.npmrc), it is not a dependency of pi-happy itself.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Unit and integration tests
+        run: pnpm --filter pi-happy --fail-if-no-match run test
+
+      # Builds happy-agent and happy-wire first, then dist/package/. Fails when
+      # the bundle imports anything but node: builtins and pi's own packages.
+      - name: Bundle
+        run: pnpm --filter pi-happy --fail-if-no-match run bundle
+
+      - name: Install pi ${{ env.PI_VERSION }}
+        run: |
+          npm install --global "@earendil-works/pi-coding-agent@$PI_VERSION" --no-audit --no-fund
+          pi --version
+
+      # A copy of dist/package outside the monorepo: loaded by a fake pi API in
+      # process, then by the real pi (--mode rpc, no model, no network).
+      - name: Smoke test the bundle
+        run: node packages/pi-happy/scripts/smoke.mjs --require-pi
+
+      - name: Read the version
+        id: version
+        run: echo "version=$(node -p "require('./packages/pi-happy/dist/package/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: pi-happy-package
+          path: packages/pi-happy/dist/package
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to Ansarac/pi-happy
+    needs: build
+    # Only main, only push or dispatch. Never pull_request.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PI_HAPPY_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      # No checkout: this job holds the deploy key and runs no repository code.
+      # It only moves the verified bytes of the build job.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: pi-happy-package
+          path: package
+
+      - name: Check the artifact
+        run: |
+          test -f package/index.js
+          test -f package/package.json
+          actual="$(node -p "require('./package/package.json').version")"
+          if [[ "$actual" != "$PI_HAPPY_VERSION" ]]; then
+            echo "::error::artifact is version $actual, the build job reported $PI_HAPPY_VERSION"
+            exit 1
+          fi
+
+      - name: Push to the split repository
+        env:
+          PI_HAPPY_DEPLOY_KEY: ${{ secrets.PI_HAPPY_DEPLOY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -z "$PI_HAPPY_DEPLOY_KEY" ]]; then
+            echo "::error::secret PI_HAPPY_DEPLOY_KEY is not set (an ed25519 private deploy key with write access to Ansarac/pi-happy)"
+            exit 1
+          fi
+
+          # Host keys from GitHub's published list, over TLS, and verified
+          # strictly: no trust-on-first-use. (The token only lifts the API's
+          # rate limit for shared runner addresses.)
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/meta \
+            | jq -r '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+
+          # The key lives in an ssh-agent for this step only, never on disk.
+          eval "$(ssh-agent -s)" > /dev/null
+          trap 'ssh-agent -k > /dev/null' EXIT
+          printf '%s\n' "$PI_HAPPY_DEPLOY_KEY" | ssh-add - 2> /dev/null
+
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # Start from what the split repository has, which may be nothing at
+          # all (no main branch yet). ls-remote exits non-zero when it cannot
+          # connect or authenticate, so an auth problem fails here instead of
+          # being mistaken for an empty repository.
+          git init --quiet --initial-branch=main split
+          cd split
+          git remote add origin "$SPLIT_REPO"
+          if [[ -n "$(git ls-remote --heads origin main)" ]]; then
+            git fetch --quiet --depth=1 origin main
+            git checkout --quiet -B main FETCH_HEAD
+          else
+            echo "origin has no main branch yet: creating it"
+          fi
+
+          # Replace everything with the package, so a file removed from the
+          # bundle disappears from the repository too.
+          find . -mindepth 1 -maxdepth 1 -not -name .git -exec rm -rf {} +
+          cp -a ../package/. .
+          git add --all
+
+          short="${GITHUB_SHA:0:7}"
+          if git rev-parse --quiet --verify HEAD > /dev/null && git diff --cached --quiet; then
+            echo "Content of pi-happy $PI_HAPPY_VERSION is unchanged: nothing to commit."
+            echo "pi-happy $PI_HAPPY_VERSION: unchanged, nothing pushed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            git commit --quiet --message "pi-happy $PI_HAPPY_VERSION from $GITHUB_REPOSITORY@$short"
+            git push origin main
+            echo "Pushed pi-happy $PI_HAPPY_VERSION from $GITHUB_REPOSITORY@$short to main of the split repository" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          # One tag per version, created the first time that version is
+          # published. An existing tag is left where it is (tags are never
+          # moved): bump the version in packages/pi-happy/package.json and add
+          # a CHANGELOG entry to release changes to users pinned to a tag.
+          tag="v$PI_HAPPY_VERSION"
+          if [[ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]]; then
+            echo "Tag $tag already exists: left alone."
+          else
+            git tag "$tag"
+            git push origin "refs/tags/$tag"
+            echo "Created tag $tag" >> "$GITHUB_STEP_SUMMARY"
+          fi

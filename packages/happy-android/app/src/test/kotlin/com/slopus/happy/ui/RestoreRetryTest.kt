@@ -1,5 +1,6 @@
 package com.slopus.happy.ui
 
+import androidx.compose.ui.test.onNodeWithTag
 import android.os.Looper
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
@@ -47,13 +48,14 @@ class RestoreRetryTest {
     val rule = createComposeRule()
 
     private val server = FakeHappyServer().start()
+    // Happy Cloud off: no toggle, and Start pairs a computer.
     private val graph = AppGraph(
         context = ApplicationProvider.getApplicationContext(),
         clientId = "android/test",
         defaultServerUrl = server.url,
         secureStoreKeys = SoftwareKeys(),
         databaseName = null,
-    )
+    ).also { it.happyCloud.set(false) }
 
     @After
     fun tearDown() = server.close()
@@ -61,7 +63,7 @@ class RestoreRetryTest {
     /** From the first screen, or the next one where its ways in are, under ⋮. */
     private fun openRestore() {
         rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag(StartTags.CONTENT) or hasTestTag(InstallDesktopTags.CONTENT)).fetchSemanticsNodes().isNotEmpty() }
-        if (rule.onAllNodes(hasTestTag(InstallDesktopTags.CONTENT)).fetchSemanticsNodes().isEmpty()) rule.onNodeWithText("Start").performClick()
+        if (rule.onAllNodes(hasTestTag(InstallDesktopTags.CONTENT)).fetchSemanticsNodes().isEmpty()) rule.onNodeWithTag(StartTags.CONNECT).performClick()
         rule.onNodeWithContentDescription("More").performClick()
         rule.onNodeWithText("Restore Happy CLI account").performClick()
     }

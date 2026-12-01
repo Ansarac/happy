@@ -468,7 +468,10 @@ final class SidebarList: UIView {
         contentInsets = insets
         edge.contentInset = insets
         resizeList()
-        list.applyChanges(newSize: band.width > 0 ? band.size : nil, newInsets: .init(top: insets.top, bottom: insets.bottom), anchorMode: keepsTop ? .automatic : .preserveVisibleContent, compensatesInsetChange: keepsTop, transition: .none)
+        // UltraList never moves inside a UIView animation: inside one (the
+        // call's bar coming or going) the rows go on its time, with the bar.
+        let duration = UIView.inheritedAnimationDuration
+        list.applyChanges(newSize: band.width > 0 ? band.size : nil, newInsets: .init(top: insets.top, bottom: insets.bottom), anchorMode: keepsTop ? .automatic : .preserveVisibleContent, compensatesInsetChange: keepsTop, transition: duration > 0 ? .easeInOut(duration) : .none)
         mirror()
     }
 
@@ -872,7 +875,7 @@ final class SidebarList: UIView {
         picture.layer.shadowOffset = CGSize(width: 0, height: SidebarCarryLayout.shadowOffset)
         picture.layer.shadowOpacity = 0
         snapshot.frame = picture.bounds
-        snapshot.layer.cornerRadius = GroupedSidebarMetrics.radius
+        snapshot.layer.cornerRadius = GroupedSidebarMetrics.cornerRadius(height: card.height)
         snapshot.layer.cornerCurve = .continuous
         snapshot.layer.masksToBounds = true
         picture.addSubview(snapshot)

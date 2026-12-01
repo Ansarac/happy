@@ -1,0 +1,27 @@
+# Changelog
+
+## [0.4.0]
+
+### Added
+
+- **Photo and file attachments from the phone.** Preceding session-protocol `file` events are downloaded and decrypted with the session's blob key (`Happy Blobs`) and delivered with the user message that follows them, in arrival order. PNG, JPEG, GIF and WebP images go to pi inline as `ImageContent` when the active model accepts `image` input; any other file (and images when the active model is text-only) is saved under `.happy/attachments/` in the session's working directory and referenced in the prompt. Image- or file-only messages without caption text are delivered instead of dropped.
+
+## [0.3.0]
+
+### Added
+
+- **Dictation from the phone.** A new session RPC `transcribe` takes a clip recorded in the app (`audio/mp4`, `audio/m4a`, `audio/aac`, `audio/ogg` or `audio/wav`, at most 3 MB) and answers with its transcript, made on the computer pi runs on by Gemini on Databricks (main model, then the fallback once). It needs `DATABRICKS_TOKEN` in pi's environment; `DATABRICKS_GEMINI_BASE`, `DATABRICKS_STT_MODEL`, `DATABRICKS_STT_FALLBACK_MODEL` and `DATABRICKS_STT_THINKING` tune it. The audio is end-to-end sealed on the way to the computer.
+
+## [0.2.0]
+
+### Added
+
+- **Opt-in.** pi-happy is now an installable pi package (`pi install git:github.com/Ansarac/pi-happy`) that loads in every pi session but stays dormant by default: no connection, no Happy session, no network, no footer status or widget, no notifications. It switches on with the `--happy` flag, with `PI_HAPPY=1` in the environment (read once at startup and removed, so nested pi processes do not inherit it), or with `/happy-connect` in a running session. A connected pi stays connected across `/new`, `/resume`, `/fork` and reload. `/happy-disconnect` switches it off again. `--no-happy` still forces it off and wins over `--happy` and `PI_HAPPY`.
+- `/happy-status` works while dormant and says how to start.
+- **Models and thinking level from the phone.** The session publishes the available models, the current model and thinking level, and applies the model and effort chosen in the app before delivering the message.
+- **Context usage.** Each assistant message reports token usage with the model's context window, for the app's context meter.
+- **Daemon start.** The Happy daemon can start a pi session from the app: it runs `pi --happy` in a dedicated tmux session, with the model and thinking level picked in the app.
+
+### Changed
+
+- The package is published as a single bundled file with no runtime dependencies, built by CI from the monorepo's `packages/pi-happy`.

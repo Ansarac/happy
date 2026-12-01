@@ -5,7 +5,11 @@
  * They do NOT require tmux to be installed on the system.
  * All tests mock environment variables and test string parsing only.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
     parseTmuxSessionIdentifier,
     formatTmuxSessionIdentifier,
@@ -453,4 +457,113 @@ describe('Round-trip consistency', () => {
         const parsed = parseTmuxSessionIdentifier(built.identifier!);
         expect(parsed).toEqual(params);
     });
+});
+
+describe('TmuxUtilities.spawnInTmux environment', () => {
+    const tricky = {
+        PLAIN: 'abc',
+        SPACED: 'x y',
+        QUOTED: 'say "hi"',
+        SLASHES: 'a\\b',
+        DOLLAR: '$HOME `id`',
+    };
+
+    it('passes -e KEY=value raw, with no quoting or escaping (no shell on this path)', async () => {
+        const utils = new TmuxUtilities('sess');
+        const calls: string[][] = [];
+        vi.spyOn(utils, 'executeTmuxCommand').mockImplementation(async (cmd: string[]) => {
+            calls.push(cmd);
+            return { returncode: 0, stdout: cmd[0] === 'new-window' ? '4242\n' : '', stderr: '', command: cmd };
+        });
+
+        const result = await utils.spawnInTmux(['echo', 'hi'], { sessionName: 'sess' }, { ...tricky, 'bad-name': 'x' });
+        expect(result.success).toBe(true);
+
+        const newWindow = calls.find((c) => c[0] === 'new-window')!;
+        // Flags and target come before the command, which is last.
+        expect(newWindow[newWindow.length - 1]).toBe('echo hi');
+        expect(newWindow.slice(newWindow.indexOf('-P'))).toEqual(['-P', '-F', '#{pane_pid}', '-t', 'sess:', 'echo hi']);
+        expect(newWindow.filter((a) => a === '-t')).toHaveLength(1);
+        const eFlags = newWindow.flatMap((a, i) => (newWindow[i - 1] === '-e' ? [a] : []));
+        expect(eFlags).toEqual([
+            'PLAIN=abc',
+            'SPACED=x y',
+            'QUOTED=say "hi"',
+            'SLASHES=a\\b',
+            'DOLLAR=$HOME `id`',
+        ]);
+    });
+
+    const tmuxAvailable = spawnSync('tmux', ['-V']).status === 0;
+    it.skipIf(!tmuxAvailable)('a real tmux child sees the exact values (private socket)', async () => {
+        const socket = `happy-test-${process.pid}-${Date.now()}`;
+        const dir = mkdtempSync(join(tmpdir(), 'happy-tmux-'));
+        const outFile = join(dir, 'env.txt');
+        const utils = new TmuxUtilities('happytest');
+        // Route every tmux invocation to the private server.
+        const runCommand = (utils as any).runCommand.bind(utils);
+        (utils as any).runCommand = (args: string[], options?: object) =>
+            runCommand(args[0] === 'tmux' ? ['tmux', '-L', socket, ...args.slice(1)] : args, options);
+        try {
+            const env = { ...tricky, OUT: outFile };
+            const scriptFile = join(dir, 'show.sh');
+            writeFileSync(scriptFile, 'printf \'%s\\n\' "$PLAIN" "$SPACED" "$QUOTED" "$SLASHES" "$DOLLAR" > "$OUT"\n');
+            const result = await utils.spawnInTmux(['sh', scriptFile], { sessionName: 'happytest' }, env);
+            expect(result.error ?? '').toBe('');
+            expect(result.success).toBe(true);
+            for (let i = 0; i < 50 && !existsSync(outFile); i++) {
+                await new Promise((r) => setTimeout(r, 100));
+            }
+            expect(readFileSync(outFile, 'utf8').split('\n').slice(0, 5)).toEqual([
+                tricky.PLAIN, tricky.SPACED, tricky.QUOTED, tricky.SLASHES, tricky.DOLLAR,
+            ]);
+        } finally {
+            spawnSync('tmux', ['-L', socket, 'kill-server']);
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }, 15000);
+
+    it.skipIf(!tmuxAvailable)('creates a missing named session detached instead of using a prefix-matching one (private socket)', async () => {
+        const socket = `happy-test-${process.pid}-${Date.now()}-c`;
+        const utils = new TmuxUtilities('happy');
+        const runCommand = (utils as any).runCommand.bind(utils);
+        (utils as any).runCommand = (args: string[], options?: object) =>
+            runCommand(args[0] === 'tmux' ? ['tmux', '-L', socket, ...args.slice(1)] : args, options);
+        const sessions = () => spawnSync('tmux', ['-L', socket, 'list-sessions', '-F', '#{session_name}']).stdout.toString().trim().split('\n').sort();
+        try {
+            // An unrelated session whose name starts with 'happy' must not catch the windows.
+            expect(spawnSync('tmux', ['-L', socket, 'new-session', '-d', '-s', 'happy-old']).status).toBe(0);
+            const result = await utils.spawnInTmux(['sleep 30'], { sessionName: 'happy' });
+            expect(result.error ?? '').toBe('');
+            expect(result.success).toBe(true);
+            expect(result.sessionId?.startsWith('happy:')).toBe(true);
+            expect(sessions()).toEqual(['happy', 'happy-old']);
+            const windows = (name: string) => spawnSync('tmux', ['-L', socket, 'list-windows', '-t', `=${name}`]).stdout.toString().trim().split('\n').length;
+            expect(windows('happy')).toBe(2);
+            expect(windows('happy-old')).toBe(1);
+        } finally {
+            spawnSync('tmux', ['-L', socket, 'kill-server']);
+        }
+    }, 15000);
+
+    it.skipIf(!tmuxAvailable)('a second spawn lands in the session even when a window is named happy-… (private socket)', async () => {
+        const socket = `happy-test-${process.pid}-${Date.now()}-d`;
+        const utils = new TmuxUtilities('happy');
+        const runCommand = (utils as any).runCommand.bind(utils);
+        (utils as any).runCommand = (args: string[], options?: object) =>
+            runCommand(args[0] === 'tmux' ? ['tmux', '-L', socket, ...args.slice(1)] : args, options);
+        try {
+            // The daemon names its windows happy-<ts>-<agent>; a bare `-t happy` matched
+            // such a window by prefix and new-window failed with "index 1 in use".
+            const first = await utils.spawnInTmux(['sleep 30'], { sessionName: 'happy', windowName: 'happy-1-pi' });
+            expect(first.error ?? '').toBe('');
+            const second = await utils.spawnInTmux(['sleep 30'], { sessionName: 'happy', windowName: 'happy-2-pi' });
+            expect(second.error ?? '').toBe('');
+            expect(second.success).toBe(true);
+            const names = spawnSync('tmux', ['-L', socket, 'list-windows', '-t', '=happy', '-F', '#{window_name}']).stdout.toString().trim().split('\n');
+            expect(names).toEqual(expect.arrayContaining(['happy-1-pi', 'happy-2-pi']));
+        } finally {
+            spawnSync('tmux', ['-L', socket, 'kill-server']);
+        }
+    }, 15000);
 });
