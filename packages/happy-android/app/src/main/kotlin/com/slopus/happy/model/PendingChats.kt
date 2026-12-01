@@ -66,8 +66,14 @@ fun pendingChatsBeside(chats: Collection<PendingChat>, tabIds: Collection<String
  * A start with the draft it runs from and, for Happy Agent, the catalog
  * destination it already knows. [target] wraps the destination so "none
  * given" (resolve it from the draft) differs from "a plain directory".
+ * [sameHarness]: the draft's harness or nothing; a computer that can no
+ * longer run it refuses the start instead of swapping in another harness.
  */
-data class SessionStartRequest(val draft: NewSessionDraft, val target: SpawnTargetOverride? = null)
+data class SessionStartRequest(
+    val draft: NewSessionDraft,
+    val target: SpawnTargetOverride? = null,
+    val sameHarness: Boolean = false,
+)
 
 /** A Happy Agent destination fixed by the caller; [target] null forces a plain directory. */
 data class SpawnTargetOverride(val target: HappyAgentSpawnTarget?)
@@ -77,8 +83,14 @@ data class SpawnTargetOverride(val target: HappyAgentSpawnTarget?)
  * directory, not its project's), with its harness and its picks. Happy
  * Agent is told the workspace or project rather than the path. Nothing is
  * typed for it: the draft's text belongs to whatever is being written elsewhere.
+ *
+ * A harness the app knows is picked and kept ([SessionStartRequest.sameHarness]):
+ * Happy Agent on the same computer does not take a Codex chat's sibling, and a
+ * pi chat on a computer that does not report pi is refused, not opened as
+ * Claude. Only a flavor the app cannot start at all (opencode, acp) falls back
+ * to Claude.
  */
-fun newSessionLikeSession(session: Session, sessionMirror: ComposerMirror?, piAvailable: Boolean): SessionStartRequest {
+fun newSessionLikeSession(session: Session, sessionMirror: ComposerMirror?): SessionStartRequest {
     val metadata = session.metadata
     // pi's picks are codes from that session's own catalogs, which a new pi session
     // publishes for itself, so they are never carried over (to pi or to Claude).
@@ -97,20 +109,22 @@ fun newSessionLikeSession(session: Session, sessionMirror: ComposerMirror?, piAv
     } else {
         null
     }
-    // A pi chat opens a pi draft where its computer offers pi ([piAvailable]), else Claude's as before.
-    val agent = when {
+    // No flavor is Claude's, as the CLI writes it (ChatSession.isClaudeFlavor).
+    val known = when {
         rig -> AgentType.Rig
-        metadata.isPi() -> if (piAvailable) AgentType.Pi else AgentType.Claude
-        else -> AgentType.entries.find { it.wire == metadata?.flavor && it != AgentType.Rig && it != AgentType.Pi } ?: AgentType.Claude
+        metadata.isPi() -> AgentType.Pi
+        metadata?.flavor == null -> AgentType.Claude
+        else -> AgentType.entries.find { it.wire == metadata?.flavor && it != AgentType.Rig && it != AgentType.Pi }
     }
+    val agent = known ?: AgentType.Claude
     return SessionStartRequest(
         draft = NewSessionDraft(
             input = "",
             selectedMachineId = metadata?.machineId,
             selectedPath = if (path.isEmpty()) null else formatPathRelativeToHome(path, metadata?.homeDir),
             agentType = agent,
-            // Picked, so a computer that also has Happy Agent still starts pi (an unpicked draft goes to Happy first).
-            pickedAgentType = AgentType.Pi.takeIf { agent == it },
+            // Picked, so a computer that also has Happy Agent still starts this harness (an unpicked draft goes to Happy first).
+            pickedAgentType = known,
             permissionMode = permissionMode,
             modelMode = modelMode,
             effortLevel = effortLevel,
@@ -118,5 +132,6 @@ fun newSessionLikeSession(session: Session, sessionMirror: ComposerMirror?, piAv
             worktreeKey = null,
         ),
         target = target,
+        sameHarness = known != null,
     )
 }

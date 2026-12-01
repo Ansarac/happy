@@ -83,6 +83,7 @@
     <string name="home_start_happy_cli_missing">你的電腦上沒有可用的 Happy CLI。請在電腦上執行 `happy daemon start`，然後重試。</string>
     <string name="home_start_happy_cli_offline">你電腦上的 Happy CLI 處於離線狀態。請在電腦上執行 `happy daemon start`，然後重試。</string>
     <string name="home_start_cannot_start_happy_agent">這台裝置無法開始 Happy Agent 工作階段</string>
+    <string name="home_start_harness_unavailable">此對話的 harness 目前在其電腦上無法使用，因此沒有在旁邊開啟新對話。</string>
     <string name="home_start_project_needs_happy_agent">只有 Happy Agent 知道這個專案在哪裡，其他執行環境無法開啟它。請把執行環境切回 Happy Agent，或選擇專案的資料夾。</string>
     <string name="home_start_workspace_unavailable">所選的 Happy Agent 工作區已無法使用。</string>
     <string name="home_start_bots_unsupported">這台電腦上的 Happy Agent 還不能建立機器人。請更新後重試。</string>

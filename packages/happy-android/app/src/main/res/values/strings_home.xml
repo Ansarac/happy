@@ -92,6 +92,7 @@
     <string name="home_start_happy_cli_missing">Happy CLI is not available on your computer. Run `happy daemon start` on your computer, then try again.</string>
     <string name="home_start_happy_cli_offline">Happy CLI is offline on your computer. Run `happy daemon start` on your computer, then try again.</string>
     <string name="home_start_cannot_start_happy_agent">This machine cannot start Happy Agent sessions</string>
+    <string name="home_start_harness_unavailable">This chat’s harness is not available on its computer right now, so no chat was opened beside it.</string>
     <string name="home_start_project_needs_happy_agent">Only Happy Agent knows where this project is, so no other harness can open it. Switch the harness back to Happy Agent, or pick the project’s folder.</string>
     <string name="home_start_workspace_unavailable">The selected Happy Agent workspace is no longer available.</string>
     <string name="home_start_bots_unsupported">Happy Agent on this computer cannot create bots yet. Update it and try again.</string>

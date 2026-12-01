@@ -59,7 +59,6 @@ class PendingChatsTest {
         val request = newSessionLikeSession(
             session("""{"path":"/home/u/proj/sub","host":"h","homeDir":"/home/u","machineId":"m1","flavor":"codex"}"""),
             ComposerMirror(draft = "typed", permissionMode = "read-only", modelMode = "gpt-5", effortLevel = "high"),
-            piAvailable = false,
         )
         val draft = request.draft
         assertNull(request.target)
@@ -72,42 +71,46 @@ class PendingChatsTest {
         assertEquals("high", draft.effortLevel)
         assertEquals(SessionType.Simple, draft.sessionType)
         assertNull(draft.worktreeKey)
-
-        assertEquals(AgentType.Claude, newSessionLikeSession(session("""{"path":"/p","host":"h"}"""), null, piAvailable = false).draft.agentType)
     }
 
-    /** A computer that offers pi: a chat like a pi one is a pi draft, picked, and without pi's picks (they are codes of that session's catalogs). */
+    /**
+     * A harness the app knows is picked and kept: Happy Agent on the same
+     * computer does not take the sibling, and one the computer cannot run is
+     * refused at the start rather than swapped for Claude.
+     */
     @Test
-    fun aNewChatLikeAPiOneIsAPiDraftWithoutPisPicksWherePiIsOffered() {
+    fun aNewChatKeepsTheHarnessOfTheChatItIsOpenedBeside() {
+        for ((flavor, agent) in listOf("codex" to AgentType.Codex, "agy" to AgentType.Agy, "claude" to AgentType.Claude, null to AgentType.Claude)) {
+            val metadata = if (flavor == null) """{"path":"/p","host":"h"}""" else """{"path":"/p","host":"h","flavor":"$flavor"}"""
+            val request = newSessionLikeSession(session(metadata), null)
+            assertEquals(flavor, agent, request.draft.agentType)
+            assertEquals(flavor, agent, request.draft.pickedAgentType)
+            assertTrue(flavor, request.sameHarness)
+        }
+        // A flavor the app cannot start at all is Claude's draft, unpicked, free to resolve.
+        val opencode = newSessionLikeSession(session("""{"path":"/p","host":"h","flavor":"opencode"}"""), null)
+        assertEquals(AgentType.Claude, opencode.draft.agentType)
+        assertNull(opencode.draft.pickedAgentType)
+        assertFalse(opencode.sameHarness)
+    }
+
+    /** A chat like a pi one is a pi draft, picked and kept, without pi's picks (they are codes of that session's catalogs). */
+    @Test
+    fun aNewChatLikeAPiOneIsAPiDraftWithoutPisPicks() {
         val metadata = """{"path":"/p","host":"h","machineId":"m1","flavor":"pi","models":[{"code":"m1","value":"M1"}]}"""
         val mirror = ComposerMirror(draft = "", permissionMode = "plan", modelMode = "m1", effortLevel = "high")
-        val draft = newSessionLikeSession(session(metadata), mirror, piAvailable = true).draft
+        val request = newSessionLikeSession(session(metadata), mirror)
+        val draft = request.draft
         assertEquals(AgentType.Pi, draft.agentType)
         assertEquals(AgentType.Pi, draft.pickedAgentType)
+        assertTrue(request.sameHarness)
         assertEquals("m1", draft.selectedMachineId)
         assertNull(draft.permissionMode)
         assertNull(draft.modelMode)
         assertNull(draft.effortLevel)
-    }
-
-    /** Where the computer does not offer pi (or says nothing), the draft is Claude's, as before pi was startable. */
-    @Test
-    fun aNewChatLikeAPiOneIsClaudeWithoutPisPicksElsewhere() {
-        val metadata = """{"path":"/p","host":"h","flavor":"pi","models":[{"code":"m1","value":"M1"}]}"""
-        val mirror = ComposerMirror(draft = "", permissionMode = "plan", modelMode = "m1", effortLevel = "high")
-        run {
-            val draft = newSessionLikeSession(session(metadata), mirror, piAvailable = false).draft
-            assertEquals(AgentType.Claude, draft.agentType)
-            assertNull(draft.pickedAgentType)
-            assertNull(draft.permissionMode)
-            assertNull(draft.modelMode)
-            assertNull(draft.effortLevel)
-        }
         // A pi flavor on a Happy Agent session is Happy's, never Pi.
         val client = """"client":{"id":"rig","name":"Happy Agent","version":"1"}"""
-        assertEquals(AgentType.Rig, newSessionLikeSession(session("""{"path":"/p","host":"h","flavor":"pi",$client}"""), null, piAvailable = true).draft.agentType)
-        // Other harnesses never become Pi through the wire lookup.
-        assertEquals(AgentType.Codex, newSessionLikeSession(session("""{"path":"/p","host":"h","flavor":"codex"}"""), null, piAvailable = true).draft.agentType)
+        assertEquals(AgentType.Rig, newSessionLikeSession(session("""{"path":"/p","host":"h","flavor":"pi",$client}"""), null).draft.agentType)
     }
 
     @Test
@@ -116,17 +119,16 @@ class PendingChatsTest {
         val workspace = newSessionLikeSession(
             session("""{"path":"/p","host":"h",$client,"workspace":{"id":"w1","kind":"workspace","name":"W"},"project":{"id":"p1","kind":"project","name":"P"},"permissionMode":"yolo"}"""),
             null,
-            piAvailable = false,
         )
         assertEquals(AgentType.Rig, workspace.draft.agentType)
         assertEquals(SpawnTargetOverride(HappyAgentSpawnTarget.Workspace("w1")), workspace.target)
         assertEquals("yolo", workspace.draft.permissionMode)
 
-        val project = newSessionLikeSession(session("""{"path":"/p","host":"h",$client,"project":{"id":"p1","kind":"project","name":"P"}}"""), null, piAvailable = false)
+        val project = newSessionLikeSession(session("""{"path":"/p","host":"h",$client,"project":{"id":"p1","kind":"project","name":"P"}}"""), null)
         assertEquals(SpawnTargetOverride(HappyAgentSpawnTarget.Project("p1")), project.target)
 
         // Neither: a plain directory, said explicitly.
-        assertEquals(SpawnTargetOverride(null), newSessionLikeSession(session("""{"path":"/p","host":"h",$client}"""), null, piAvailable = false).target)
+        assertEquals(SpawnTargetOverride(null), newSessionLikeSession(session("""{"path":"/p","host":"h",$client}"""), null).target)
     }
 
     /** storageTypes.ts AgentGoalStatusSchema: only an active goal from a known source, its capabilities as booleans. */
