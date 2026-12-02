@@ -1,5 +1,8 @@
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 
 import axios from 'axios';
 
@@ -19,6 +22,34 @@ export type PiHappyRuntimeSession = {
   thinking: boolean;
 };
 
+const execFileAsync = promisify(execFile);
+
+/** Longest the git lookup at connect may take before the field is left out. */
+export const GIT_LOOKUP_TIMEOUT_MS = 2_000;
+
+/**
+ * The main checkout of the linked git worktree [cwd] lies in, or undefined when
+ * [cwd] is a main checkout, a bare repository's worktree, outside git, or git
+ * fails. Published as `gitRepoPath` so the app groups a worktree outside
+ * `<repo>/.dev/worktree/` under its repository.
+ */
+export async function readGitRepoPath(cwd: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'],
+      { cwd, timeout: GIT_LOOKUP_TIMEOUT_MS, windowsHide: true },
+    );
+    const [gitDir, commonDir] = stdout.split(/\r?\n/).map(line => line.trim());
+    if (!gitDir || !commonDir || gitDir === commonDir || path.basename(commonDir) !== '.git') {
+      return undefined;
+    }
+    return path.dirname(commonDir);
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildInitialAgentState(): HappySessionAgentState {
   return {
     controlledByUser: false,
@@ -36,6 +67,8 @@ export function buildSessionMetadata(
    * once at startup (see index.ts) and passes the result here.
    */
   daemon: boolean,
+  /** readGitRepoPath(ctx.cwd); omitted, never null, when undefined. */
+  gitRepoPath?: string,
 ): HappySessionMetadata {
   return {
     path: ctx.cwd,
@@ -55,6 +88,7 @@ export function buildSessionMetadata(
     flavor: 'pi',
     sandbox: null,
     dangerouslySkipPermissions: null,
+    ...(gitRepoPath ? { gitRepoPath } : {}),
     ...metadataPatch,
   };
 }

@@ -205,6 +205,7 @@ The extension populates all metadata fields that the Happy mobile app expects fo
 | Field | Source |
 |-------|--------|
 | `path` | `ctx.cwd` — current working directory |
+| `gitRepoPath` | The main checkout when `path` is in a linked git worktree (`git rev-parse --git-common-dir`); left out otherwise. The app groups the session under it |
 | `host` | `os.hostname()` |
 | `version` | `pi-happy` package version |
 | `os` | `os.platform()` |

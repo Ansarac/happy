@@ -16,12 +16,13 @@ class ProjectGroupsTest {
     private fun rig(id: String, projectId: String? = null, projectName: String = "Repo", workspaceId: String? = null, workspaceName: String = "wt", active: Boolean = true) =
         session(id, rigMetadata(projectId = projectId, projectName = projectName, workspaceId = workspaceId, workspaceName = workspaceName), active = active)
 
-    private fun happy(id: String, path: String, machineId: String = "machine-1", homeDir: String? = null, active: Boolean = true) =
+    private fun happy(id: String, path: String, machineId: String = "machine-1", homeDir: String? = null, active: Boolean = true, gitRepoPath: String? = null) =
         session(
             id,
             metadata(path) {
                 put("machineId", machineId)
                 homeDir?.let { put("homeDir", it) }
+                gitRepoPath?.let { put("gitRepoPath", it) }
             },
             active = active,
         )
@@ -121,6 +122,31 @@ class ProjectGroupsTest {
         assertEquals(listOf("", "/projects/happy/.dev/worktree/simpler-home"), workspaces.map { it.id })
         assertEquals(listOf(null, "simpler-home"), workspaces.map { it.name })
         assertEquals(listOf(listOf("main"), listOf("worktree")), workspaces.map { w -> w.sessions.map { it.id } })
+    }
+
+    @Test
+    fun nestsALinkedWorktreeOutsideTheRepoUnderTheMainCheckoutItReports() {
+        val groups = buildPathProjectGroups(
+            listOf(
+                happy("review", "/projects/capital-stack-review-2026-12-02", gitRepoPath = "/projects/capital-stack"),
+                happy("main", "/projects/capital-stack"),
+            ),
+            toRow, isActive, "happy",
+        )
+        assertEquals(1, groups.size)
+        assertEquals("capital-stack", groups[0].name)
+        val workspaces = groups[0].workspaces
+        assertEquals(listOf("", "/projects/capital-stack-review-2026-12-02"), workspaces.map { it.id })
+        assertEquals(listOf(null, "capital-stack-review-2026-12-02"), workspaces.map { it.name })
+    }
+
+    @Test
+    fun keepsAPathWithoutAReportedRepoAsItsOwnProject() {
+        val groups = buildPathProjectGroups(
+            listOf(happy("review", "/projects/capital-stack-review-2026-12-02"), happy("main", "/projects/capital-stack")),
+            toRow, isActive, "happy",
+        )
+        assertEquals(listOf("capital-stack-review-2026-12-02", "capital-stack"), groups.map { it.name })
     }
 
     @Test

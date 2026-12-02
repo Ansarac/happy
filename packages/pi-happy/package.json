@@ -1,6 +1,6 @@
 {
   "name": "pi-happy",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Pi extension package for syncing pi sessions with Happy",
   "type": "module",

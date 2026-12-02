@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1]
+
+### Fixed
+
+- **A session in a linked git worktree outside its repository is grouped under that repository.** The app nested only worktrees under `<repo>/.dev/worktree/` and listed any other, such as a sibling `../repo-review`, as a separate project. The session now publishes `gitRepoPath`, the worktree's main checkout (from `git rev-parse --git-common-dir`, at most 2 s at connect), and the Android app places the session there, named by its folder. Left out in a main checkout or outside git.
+
 ## [0.4.0]
 
 ### Added

@@ -26,6 +26,7 @@ import {
   buildInitialAgentState,
   buildSessionMetadata,
   notifyDaemonSessionStarted,
+  readGitRepoPath,
   startKeepAliveLoop,
   stopKeepAliveLoop,
   type PiHappyRuntimeSession,
@@ -417,7 +418,8 @@ async function connectNewSession(
   runtime.authenticated = true;
 
   const metadataPatch = collectMetadataPatch(pi, ctx);
-  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, runtime.startedByDaemon === true);
+  const gitRepoPath = await readGitRepoPath(ctx.cwd);
+  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, runtime.startedByDaemon === true, gitRepoPath);
   const mapper = new PiSessionMapper();
 
   // The offline stub this call returns; onSessionSwap compares against it so a

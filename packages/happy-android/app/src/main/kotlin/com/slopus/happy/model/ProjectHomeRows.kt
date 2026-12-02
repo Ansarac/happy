@@ -121,7 +121,7 @@ fun workspaceOrigin(session: SessionRowData): WorkspaceOrigin? {
     if (session.projectId != null) return WorkspaceOrigin(machineId, session.projectId, null)
     val path = session.path?.trim().orEmpty()
     if (path.isEmpty()) return null
-    return WorkspaceOrigin(machineId, null, if (WorktreePaths.isWorktree(path)) WorktreePaths.repoPath(path) else path)
+    return WorkspaceOrigin(machineId, null, WorktreePaths.place(path, session.gitRepoPath).repoPath)
 }
 
 private data class Activity(val unread: Boolean, val working: Boolean, val blocked: Boolean)

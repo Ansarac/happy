@@ -131,6 +131,13 @@ class SessionListTest {
         assertEquals("review", row.workspaceName)
     }
 
+    @Test
+    fun placesALinkedWorktreeRowByItsReportedRepo() {
+        val row = toFlatSessionRow(SessionRowData("a", path = "/projects/happy-review", gitRepoPath = "/projects/happy"))
+        assertEquals("happy", row.projectName)
+        assertEquals("happy-review", row.workspaceName)
+    }
+
     // flatSessionRowPresentation.test.ts
 
     @Test
