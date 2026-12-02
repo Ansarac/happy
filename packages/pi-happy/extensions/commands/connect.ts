@@ -10,7 +10,7 @@ import { loadSettings } from '../settings';
 import type { PiHappySettings } from '../settings';
 import { HappySessionClient } from '../happy-session-client';
 import type { HappySessionClientLike } from '../offline-stub';
-import { buildInitialAgentState, buildSessionMetadata, notifyDaemonSessionStarted } from '../session-lifecycle';
+import { buildInitialAgentState, buildSessionMetadata, notifyDaemonSessionStarted, readGitRepoPath } from '../session-lifecycle';
 import { collectMetadataPatch } from '../metadata-sync';
 import { registerInboundMessageBridge, type InboundSerializer } from '../inbound-messages';
 import { killPiSession } from '../session-shutdown';
@@ -118,7 +118,8 @@ export async function handleConnectCommand(
   deps.setAuthenticated(true);
 
   const metadataPatch = collectMetadataPatch(deps.live.getPi(), ctx);
-  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, deps.startedByDaemon?.() === true);
+  const gitRepoPath = await readGitRepoPath(ctx.cwd);
+  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, deps.startedByDaemon?.() === true, gitRepoPath);
 
   try {
     // The offline stub this call returns; a recovery that lands after the session

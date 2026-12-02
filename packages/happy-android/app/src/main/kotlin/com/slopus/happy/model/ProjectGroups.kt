@@ -70,8 +70,9 @@ fun buildProjectGroups(
 
 /**
  * buildPathProjectGroups: sessions without a native project, grouped by
- * machine and repository path. Happy-created worktree paths nest under their
- * main checkout; identical paths on different computers stay apart.
+ * machine and repository path. Happy-created worktree paths, and linked
+ * worktrees whose producer reports `gitRepoPath`, nest under their main
+ * checkout; identical paths on different computers stay apart.
  */
 fun buildPathProjectGroups(
     sessions: List<Session>,
@@ -84,10 +85,10 @@ fun buildPathProjectGroups(
     for (session in sessions) {
         val machineId = session.metadata?.machineId
         val sessionPath = session.metadata?.path?.trim().orEmpty()
-        val worktree = WorktreePaths.isWorktree(sessionPath)
-        val projectPath = if (worktree) WorktreePaths.repoPath(sessionPath) else sessionPath
-        val workspaceId = if (worktree) sessionPath else ""
-        val workspaceName = if (worktree) WorktreePaths.worktreeName(sessionPath) else null
+        val place = WorktreePaths.place(sessionPath, session.metadata?.gitRepoPath)
+        val projectPath = place.repoPath
+        val workspaceId = if (place.isWorktree) sessionPath else ""
+        val workspaceName = place.worktreeName
         // JSON.stringify([machineId, projectPath])
         val key = JsonArray(listOf(machineId?.let(::JsonPrimitive) ?: JsonNull, JsonPrimitive(projectPath))).toString()
         val group = projects.getOrPut(key) {

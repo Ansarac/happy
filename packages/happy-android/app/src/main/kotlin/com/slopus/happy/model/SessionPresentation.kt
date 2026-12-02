@@ -108,6 +108,24 @@ object WorktreePaths {
         val index = path.indexOf(MARKER)
         return if (index == -1) null else path.substring(index + MARKER.length)
     }
+
+    /** Where a checkout belongs: [repoPath] its repository's main checkout, [worktreeName] null for that main checkout. */
+    data class Place(val repoPath: String, val worktreeName: String?) {
+        val isWorktree: Boolean get() = worktreeName != null
+    }
+
+    /**
+     * The place of a session at [path]: a Happy worktree by its path, else a
+     * linked worktree by the main checkout its producer reported
+     * ([gitRepoPath], `metadata.gitRepoPath`) and named by its folder, else
+     * [path] itself.
+     */
+    fun place(path: String, gitRepoPath: String? = null): Place {
+        if (isWorktree(path)) return Place(repoPath(path), worktreeName(path))
+        val repo = gitRepoPath?.trim()?.trimEnd('/', '\\').orEmpty()
+        if (repo.isEmpty() || repo == path.trimEnd('/', '\\')) return Place(path, null)
+        return Place(repo, path.split('/', '\\').lastOrNull { it.isNotEmpty() } ?: path)
+    }
 }
 
 /** sessionFork.ts `getSessionForkSource` */

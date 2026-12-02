@@ -337,6 +337,10 @@ class ProjectHomeRowsTest {
     @Test fun workspaceOriginSendsACliWorktreeBackToItsMainCheckout() {
         assertEquals(WorkspaceOrigin("machine-a", null, "/repo"), workspaceOrigin(row("a", path = "/repo/.dev/worktree/gdansk")))
         assertEquals(WorkspaceOrigin("machine-a", null, "/repo"), workspaceOrigin(row("a", path = "/repo")))
+        assertEquals(
+            WorkspaceOrigin("machine-a", null, "/repo"),
+            workspaceOrigin(row("a", path = "/repo-review").copy(gitRepoPath = "/repo")),
+        )
     }
 
     @Test fun workspaceOriginNeedsAMachineAndAPlace() {

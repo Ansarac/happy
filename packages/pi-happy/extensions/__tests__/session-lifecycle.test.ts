@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-import { buildSessionMetadata } from '../session-lifecycle';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { buildSessionMetadata, readGitRepoPath } from '../session-lifecycle';
 
 const config = { serverUrl: 'http://x', happyHomeDir: '/h', privateKeyFile: '', settingsFile: '', daemonStateFile: '' };
 const build = (daemon: boolean) =>
@@ -29,5 +34,55 @@ describe('buildSessionMetadata startedBy', () => {
         process.env.HAPPY_STARTED_BY = original;
       }
     }
+  });
+});
+
+describe('buildSessionMetadata gitRepoPath', () => {
+  const withRepo = (gitRepoPath?: string) =>
+    buildSessionMetadata({ cwd: '/w' }, config, { machineId: 'm' }, '1.0.0', { tools: [], slashCommands: [] }, false, gitRepoPath);
+
+  it('is published when given', () => {
+    expect(withRepo('/repo')).toMatchObject({ path: '/w', gitRepoPath: '/repo' });
+  });
+
+  it('is left out, never null, when not given', () => {
+    expect(withRepo()).not.toHaveProperty('gitRepoPath');
+  });
+});
+
+describe('readGitRepoPath', () => {
+  let root: string;
+  let repo: string;
+  let worktree: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'pi-happy-git-')));
+    repo = path.join(root, 'repo');
+    worktree = path.join(root, 'repo-review');
+    execFileSync('git', ['init', '-q', repo]);
+    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init');
+    git(repo, 'worktree', 'add', '-q', worktree, '-b', 'review');
+  });
+
+  afterAll(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('is the main checkout for a linked worktree outside it', async () => {
+    expect(await readGitRepoPath(worktree)).toBe(repo);
+  });
+
+  it('is the main checkout from a directory inside the worktree', async () => {
+    mkdirSync(path.join(worktree, 'sub'), { recursive: true });
+    expect(await readGitRepoPath(path.join(worktree, 'sub'))).toBe(repo);
+  });
+
+  it('is undefined in the main checkout', async () => {
+    expect(await readGitRepoPath(repo)).toBeUndefined();
+  });
+
+  it('is undefined outside git', async () => {
+    expect(await readGitRepoPath(root)).toBeUndefined();
   });
 });

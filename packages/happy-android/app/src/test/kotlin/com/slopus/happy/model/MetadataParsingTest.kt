@@ -56,6 +56,7 @@ class MetadataParsingTest {
                 put("machineId", "m1")
                 put("lastMeaningfulMessageAt", 1234)
                 put("gitBranch", "main")
+                put("gitRepoPath", "/Users/dev/happy-main")
                 put("futureField", true)
                 putJsonObject("summary") {
                     put("text", "Fix the list")
@@ -75,6 +76,7 @@ class MetadataParsingTest {
         assertEquals("Fix the list", parsed.summary?.text)
         assertEquals(1234L, parsed.lastMeaningfulMessageAt)
         assertEquals("main", parsed.gitBranch)
+        assertEquals("/Users/dev/happy-main", parsed.gitRepoPath)
         assertEquals("assistant", parsed.bot?.username)
         assertNull(parsed.bot?.systemKey)
         assertEquals(listOf("Bash"), parsed.tools)

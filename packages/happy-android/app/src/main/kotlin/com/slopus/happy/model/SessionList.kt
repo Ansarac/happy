@@ -52,6 +52,8 @@ data class SessionRowData(
     /** Only when the session's machine is known to be offline; unknown machines count as online. */
     val machineOffline: Boolean = false,
     val path: String? = null,
+    /** `metadata.gitRepoPath`: the main checkout when [path] is a linked worktree outside it. */
+    val gitRepoPath: String? = null,
     val homeDir: String? = null,
     val hasUnread: Boolean = false,
     val projectId: String? = null,
@@ -181,6 +183,7 @@ fun buildSessionRowData(session: Session, inputs: SessionListInputs): SessionRow
             ?: metadata?.host?.takeIf { it.isNotEmpty() },
         machineOffline = machine != null && !machine.isOnline,
         path = metadata?.path,
+        gitRepoPath = metadata?.gitRepoPath,
         homeDir = metadata?.homeDir,
         hasUnread = session.id in inputs.unreadSessionIds,
         projectId = projectId,
@@ -374,13 +377,11 @@ fun toFlatSessionRow(session: SessionRowData): FlatSessionRowData {
     if (session.botId != null) return FlatSessionRowData(session, "@${session.botUsername ?: ""}", null)
     // A task's place is its folder under Tasks (its subtitle).
     if (session.task) return FlatSessionRowData(session, session.subtitle ?: "~/Tasks", null)
-    val path = session.path?.trim().orEmpty()
-    val worktree = WorktreePaths.isWorktree(path)
-    val projectPath = if (worktree) WorktreePaths.repoPath(path) else path
+    val place = WorktreePaths.place(session.path?.trim().orEmpty(), session.gitRepoPath)
     return FlatSessionRowData(
         session = session,
-        projectName = session.projectName ?: projectPath.split(Regex("[\\\\/]")).lastOrNull { it.isNotEmpty() } ?: "",
-        workspaceName = session.workspaceName ?: if (worktree) WorktreePaths.worktreeName(path) else null,
+        projectName = session.projectName ?: place.repoPath.split(Regex("[\\\\/]")).lastOrNull { it.isNotEmpty() } ?: "",
+        workspaceName = session.workspaceName ?: place.worktreeName,
     )
 }
 

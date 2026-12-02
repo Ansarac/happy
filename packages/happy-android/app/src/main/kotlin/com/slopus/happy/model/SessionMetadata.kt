@@ -11,7 +11,7 @@ import kotlinx.serialization.json.booleanOrNull
 // returns null), so [SessionMetadata.parse] returns null for it too. The raw
 // object is kept: read-modify-write updates must not drop fields from newer
 // writers, and a few readers look at keys the schema does not declare
-// (`gitBranch`).
+// (`gitBranch`, `gitRepoPath`).
 
 /** happy-wire RigBotSchema */
 @Immutable
@@ -299,6 +299,10 @@ data class SessionMetadata(
     /** The branch the agent last reported for its checkout: not in the schema, read through passthrough. */
     val gitBranch: String?
         get() = (raw["gitBranch"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+
+    /** The main checkout of the linked git worktree [path] lies in, as pi-happy reports it: not in the schema, read through passthrough. */
+    val gitRepoPath: String?
+        get() = (raw["gitRepoPath"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
 
     companion object {
         /** MetadataSchema.safeParse: null when the document does not match. */
