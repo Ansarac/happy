@@ -38,3 +38,12 @@ When the user says `sync to main` or `synt to main`, they mean:
    `git push origin HEAD:main`
 
 Do not force push for this workflow.
+
+## History
+
+`main` stays linear except for upstream syncs. Sync upstream by merging
+`upstream/main` into `main` as one commit titled
+`Merge upstream/main (<short sha>) into main`, listing resolved conflicts in
+its body. Everything else lands by rebase; no other merge commits.
+`git push --force-with-lease` is fine on your own branches; `main` is never
+force-pushed unless the user asks in the current conversation.
