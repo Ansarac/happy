@@ -747,13 +747,13 @@ final class HappyCloudUITests: XCTestCase {
             guard parts.count == 2, let url = URL(string: parts[1]) else { continue }
             let state = parts[0]
             XCUIDevice.shared.system.open(url)
-            let status = element("cloud-invite-status")
+            let status = element(state == "mismatch" ? "cloud-invite-status" : "warning-toast-text")
             film("e-\(state)", seconds: 30) { status.exists && !status.label.isEmpty }
             require(status.exists, "\(state) didn't open the invite")
             if state == "mismatch" {
                 film("e-\(state)-ready", seconds: 20) { join.isEnabled }
                 join.tap()
-                film("e-\(state)-joined", seconds: 20) { status.label.contains("Sign in with that email") }
+                film("e-\(state)-joined", seconds: 20) { self.element("warning-toast-text").label.contains("Sign in with that email") }
             }
             Thread.sleep(forTimeInterval: 1)
             capture("i7-\(state)")
@@ -873,7 +873,7 @@ final class HappyCloudUITests: XCTestCase {
 
     /// The invite screen's title, status line and button, where they are.
     private func inviteFrames() -> [CGRect] {
-        [element("cloud-invite-title").frame, element("cloud-invite-status").frame, element("cloud-invite-join").frame]
+        [element("cloud-invite-title").frame, element("cloud-invite-join").frame]
     }
 
     private func report(_ state: String, _ frames: [CGRect]) {
@@ -984,7 +984,7 @@ final class HappyCloudUITests: XCTestCase {
     /// A fresh server's onboarding on a real deployment, gate by gate, as
     /// the server plans it: `TEST_RUNNER_LIVE_SERVER` is created (or, made
     /// before, joined) by the test account. The profile is named, the
-    /// admin bot keeps its name, the provider chooser is shown and closed,
+    /// admin bot keeps its name, ChatGPT's provider sheet is shown and closed,
     /// a plugin's page opened, nobody is invited, notifications are turned
     /// on through the system's prompt, and the finish opens the admin bot.
     /// Pictures of every step. The server is deleted only with
@@ -1052,18 +1052,16 @@ final class HappyCloudUITests: XCTestCase {
             case "onboarding-admin-bot":
                 primary.tap()
             case "onboarding-inference":
-                primary.tap()
-                let chatGPT = app.buttons["settings:provider-family-chatgpt"]
-                require(chatGPT.waitForExistence(timeout: 15), "no provider chooser")
+                let chatGPT = element("onboarding-provider-chatgpt")
+                require(chatGPT.waitForExistence(timeout: 15), "no provider rows")
                 Thread.sleep(forTimeInterval: 1)
-                capture(shot + "-chooser")
+                capture(shot + "-rows")
                 chatGPT.tap()
+                let close = element("provider-sheet-close")
+                require(close.waitForExistence(timeout: 10), "no ChatGPT sheet")
                 Thread.sleep(forTimeInterval: 1.5)
                 capture(shot + "-chatgpt")
-                // The sheet's own bars: the flow's Not Now is under them.
-                app.navigationBars["ChatGPT"].buttons.firstMatch.tap()
-                Thread.sleep(forTimeInterval: 1)
-                app.navigationBars["Add a provider"].buttons.firstMatch.tap()
+                close.tap()
                 Thread.sleep(forTimeInterval: 1.5)
                 require(secondary.exists, "the inference step is required here: no provider was connected")
                 secondary.tap()

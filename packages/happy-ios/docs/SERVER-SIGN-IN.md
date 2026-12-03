@@ -93,17 +93,39 @@ All three are compiled into the app (`HappyCloud.accounts`,
 The contract shared with Android, desktop and the backend is the accounts
 split contract (v1, frozen 2026-11-15).
 
-- **Where.** "Use Happy Cloud", a text action under the first screen's
-  Start, and "Connect to Happy Cloud" in the account switcher's menu (the
-  list of accounts and servers, under Add) and in Settings
-  (`AccountAdding.connectToCloud`). Not in any ⋯: the first screen has
-  none, and the next screens' and the scanner's ⋯ hold the self-hosted
-  ways in only. Only while Settings' Happy Cloud switch is on
-  (`HappyCloud.isOffered`, Kirill): this phone's own, never synced. Its
-  value is an override over the build's default (`isOfferedByDefault`: on
-  in development and preview, off in production), kept in UserDefaults
-  `happy-cloud` only once the switch is turned, so a phone that never turns
-  it follows each build's default. While off, none of these entries show,
+- **Where.** The first screen's toggle over Start, Happy Cloud or My
+  computer (`StartViewController`, `ConnectToggle`), and "Connect to Happy
+  Cloud" in the account switcher's menu (the list of accounts and
+  servers, under Add) and in Settings (`AccountAdding.connectToCloud`).
+  Not in any ⋯: the first screen has none, and the next screens' and the
+  scanner's ⋯ hold the self-hosted ways in only. Only while Happy Cloud is
+  offered (`HappyCloud.isOffered`, Kirill): this phone's own, never
+  synced. It is offered when any of three says so:
+  - the build's default (`isOfferedByDefault`: on in development and
+    preview, off in production);
+  - PostHog's `happy-cloud-onboarding` flag for this install (project
+    202516), asked by HappyAnalytics in the same `/flags` request as the
+    migration card's (`FeatureFlagAsk`), when consent allows it and each
+    time the app comes back, and held in memory for the launch
+    (`FeatureFlag.cloudOnboarding`). It follows analytics' rules
+    (docs/product-analytics.md): a release build with a key, every
+    account allowing analytics; with analytics off, or in a debug build,
+    it reads as off;
+  - this phone's override in UserDefaults `happy-cloud`, kept only once
+    something turns it: ten taps on the first screen while Happy Cloud
+    isn't offered (`HappyCloud.turnOnFromStart`), each within two seconds
+    of the last, as Settings › Version's (`MultiClickCounter`); or
+    Settings' switch. A tap on a control (Start, ?, the dots) doesn't
+    count. The tenth gives a success haptic, VoiceOver says "Happy Cloud
+    is on", and the toggle fades in, on My computer, in the place the
+    first screen keeps for it (`StartLayout` is always given the toggle
+    and both ways' words), so nothing else moves. Once the toggle shows
+    the taps do nothing more. The first screen also follows the flag as
+    it arrives. The Cloud welcome's own ten taps on its mark (its test
+    account) are on the next screen and unchanged.
+
+  A phone that never turns the override follows each build's default and
+  the flag. While Happy Cloud isn't offered, none of these entries show,
   and that is all it does (Kirill): it hides the ways in, never protects.
   A Cloud flow reached anyway opens and works: a signed-out cloud server's
   Sign In, an invite link that reaches the app, a `servers` settings link,
@@ -114,6 +136,9 @@ split contract (v1, frozen 2026-11-15).
   card above Privacy in Settings, in developer mode only (ten taps on
   Version), and nowhere else: outside developer mode no card, footer or
   search result (home's search included), never on Start or in onboarding.
+  It shows whether Happy Cloud is offered, and turning it writes the
+  override either way: its off wins over the build and the flag, and
+  clears what the first screen's taps turned on.
   Entering or leaving developer mode changes nothing but whether it shows.
   While developer mode is on, About's footer opens with a line saying so
   and that ten more taps on Version turn it off
@@ -131,7 +156,7 @@ split contract (v1, frozen 2026-11-15).
   over the Happy mark, 🤖, 🔒, ✨ and 👐) in the first screen's gallery at
   its place, moving on every 12 s, and Continue where Start is. Continue
   signs in, or, while the account's session lasts, goes straight to Join a
-  server. Opened again after the session ended, a note over Continue says so.
+  server. Opened again after the session ended, a top toast says so.
 - **Sign in** (`CloudSignInViewController`, `CloudAccount`): "Sign in or
   create your Happy Cloud account.", with four buttons, all native to the
   app (Apple, Google, GitHub, then email); there is no other way and no
@@ -148,8 +173,12 @@ split contract (v1, frozen 2026-11-15).
     `nonce` the SHA-256 of a fresh random one. `POST /v2/auth/native` gets
     `provider` `apple`, the identity token, the raw nonce, the
     authorization code and, when Apple gives it (the first time only), the
-    person's full name. The `com.apple.developer.applesignin` entitlement
-    is on the development and preview apps.
+    person's full name. Every variant requests
+    `com.apple.developer.applesignin` with `Default`. The production App ID
+    (`com.ex3ndr.happy`) needs Sign in with Apple enabled. Before uploading,
+    verify the production distribution profile authorizes the entitlement
+    and the signed app carries it; a working Preview build only verifies
+    its own App ID and signature.
   - *Sign in with GitHub*: authorization code + PKCE S256 at
     `auth.happy.engineering/authorize`, `client_id` `happy`, the usual
     redirect, `scope=openid` and no `resource`, and `provider=github`, which
@@ -385,12 +414,11 @@ split contract (v1, frozen 2026-11-15).
   - A **refused** invite keeps the screen. Its title says why, in the
     words every Happy client uses: "Invalid invitation", "Invitation
     expired", "Invitation revoked", "Invitation used up", "Invitation
-    already accepted". Under it, in the status line, is the API's own
+    already accepted". A toast shows the API's own
     sentence (the 410's `error`, `CloudInviteRefusal.message`), and the
     app's only when there was none to take (a link without a token asks
-    nothing). That sentence is what the screen now is, not something to
-    try again: it stays in its place, in the colour the role's line has,
-    not red, and is no toast. Its one button is Show My Servers, which puts the list in
+    nothing). The refusal state and its next action remain after the
+    toast is dismissed. Its one button is Show My Servers, which puts the list in
     the invite's place with the flow's Close (`CloudScreens.replace`),
     or Close while the account is signed out. One for another email
     reads "Use your invited email" with the hinted address, and Sign in
@@ -430,20 +458,27 @@ split contract (v1, frozen 2026-11-15).
   name Apple gave this sign-in (only on an Apple ID's first authorization;
   in memory only), else the server's suggestion, which is
   `GET /v0/profile`'s `name` while the profile is unsaved. What they give
-  is saved with `PATCH /v0/profile`, then the server is kept and opens
-  from that screen, the flow ending over it: nothing pops back to
-  Connecting or the list first. If they cancel, the screen says the
-  server needs a name and offers Try Again. The app never makes a name
+  is saved with `PATCH /v0/profile`. An invite or an explicit Open then
+  opens the server without popping back to Connecting first. Join on
+  Your servers instead returns to the same row and scroll position with
+  Open. If they cancel, the server still needs a name and can be retried.
+  The app never makes a name
   up. A connected cloud server whose onboarding still says the member's
   `profile` step isn't done (`Onboarding.needsName`) asks the same over
   home, once a launch, with Not Now. A name in the profile alone decides
   nothing.
-- **Nothing moves but for the keyboard** (`CloudStageViewController`).
-  - A status, error or helper line keeps two lines' room whether or not
-    it says anything, and each step is centred by its steady measure, so
-    a failure, a countdown, "Checking…" or a taken name moves nothing;
-    the list arriving on Join a server grows down from where the spinner
-    was. The welcome keeps the note's room over its buttons.
+- **Fullscreen design** (`CloudFullscreenViewController`, `CloudStageViewController`).
+  - Errors and warnings use the shared `WarningToastView` overlay just
+    below the top safe area, including the navigation bar. They reserve
+    no inline space and never move the form, buttons, or scroll position.
+    VoiceOver announces the toast. Only the card intercepts touches; the
+    bar and the rest of the screen remain usable. Close, accessibility
+    escape, the next attempt, or leaving the step clears the toast.
+    Dismissing it does not unlock a required step or remove Retry.
+  - Neutral helper text may be inline. The Your servers title and account
+    are near the top without a hero; rows use the remaining scroll space.
+    Join changes that row's button to Open without moving its row or
+    section, resetting scroll, or opening the server.
   - A step that types (email, code, test account, Bootstrap, Join with an
     invite, Your name) is pushed with its keyboard (`KeyboardPush`): the
     push and the keyboard start together, and the step follows the
@@ -452,7 +487,10 @@ split contract (v1, frozen 2026-11-15).
     drags the keyboard down it follows the layout guide. Between two
     steps that type (Send code, Change email, I have an invite) the
     keyboard stays up and only changes kind; back to one that doesn't, it
-    goes down with the pop.
+    goes down with the pop. While typing, the form reserves room for the
+    QuickType/AutoFill strip instead of moving when it changes height.
+    The scroll viewport follows the actual keyboard so fields and actions
+    remain reachable on short screens.
   - A step done for good is replaced, never pushed over or popped through
     (`CloudScreens.replace`): signed in by any way, Join a server takes
     the place of the welcome and every sign-in step, wearing the flow's
