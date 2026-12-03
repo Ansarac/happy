@@ -127,7 +127,7 @@ matches. pi needs its provider keys in the daemon's environment: the systemd
 unit reads them through a drop-in `EnvironmentFile`, whose file must hold plain
 `KEY=VALUE` lines (systemd skips lines starting with `export`).
 
-The native Android client (`android/main`, released as `android-vX.Y.Z` by
+The native Android client (on `main`, released as `android-vX.Y.Z` by
 `.github/workflows/fork-android-release.yml`) offers Pi when the machine reports
 `cliAvailability.pi`, lists the session's own models and thinking levels, and
 keeps Settings > Agents > Pi defaults.

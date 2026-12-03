@@ -1,7 +1,7 @@
 name: Android Release
 
 # Builds the native Android client (packages/happy-android, preview variant:
-# com.slopus.happy.preview, "Happy (preview)") from this fork's android/main
+# com.slopus.happy.preview, "Happy (preview)") from this fork's main
 # (upstream main + fork patches) and publishes the APK as a GitHub Release.
 #
 # Versions are the fork's own X.Y.Z (from 2.0.0; the React Native app was
@@ -21,7 +21,7 @@ on:
         required: true
       ref:
         description: Branch, tag or commit of Ansarac/happy
-        default: android/main
+        default: main
       draft:
         description: Create the GitHub Release as a draft instead of publishing it as Latest
         type: boolean
