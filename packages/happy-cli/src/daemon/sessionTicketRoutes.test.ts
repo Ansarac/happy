@@ -33,6 +33,15 @@ it('/session-ticket needs no bearer; the ticket alone authenticates it', async (
   } finally { await app.close(); }
 });
 
+it('/session-ticket passes the spawn pid through as hostPid when the daemon has it', async () => {
+  const { app, callbacks } = setup();
+  try {
+    callbacks.exchangeSessionTicket.mockResolvedValueOnce({ ...exchange, hostPid: 777 } as typeof exchange);
+    const res = await app.inject({ method: 'POST', url: '/session-ticket', payload: { ticket: 'good-ticket' } });
+    expect(res.json()).toEqual({ ...exchange, hostPid: 777 });
+  } finally { await app.close(); }
+});
+
 it('answers every ticket failure the same, and 401 when the daemon has no ticket support', async () => {
   const { app, callbacks } = setup();
   try {
