@@ -56,7 +56,6 @@ describe('SandboxConfigSchema', () => {
             deniedDomains: [],
             allowLocalBinding: true,
             allowEnv: [],
-            secretEnvFiles: {},
         });
     });
 
@@ -89,11 +88,19 @@ describe('SandboxConfigSchema', () => {
         expect(() => SandboxConfigSchema.parse({ allowEnv: [1] })).toThrow();
     });
 
-    it('defaults secretEnvFiles to {} and validates names and paths', () => {
-        expect(SandboxConfigSchema.parse({ enabled: true }).secretEnvFiles).toEqual({});
-        expect(SandboxConfigSchema.parse({ secretEnvFiles: { GH_TOKEN: '~/.config/happy-sandbox/gh-token' } }).secretEnvFiles).toEqual({ GH_TOKEN: '~/.config/happy-sandbox/gh-token' });
-        expect(() => SandboxConfigSchema.parse({ secretEnvFiles: { gh_token: '/x' } })).toThrow();
-        expect(() => SandboxConfigSchema.parse({ secretEnvFiles: { GH_TOKEN: 'relative' } })).toThrow();
+    it('leaves secretEnvFile unset by default and validates the path', () => {
+        expect(SandboxConfigSchema.parse({ enabled: true }).secretEnvFile).toBeUndefined();
+        expect(SandboxConfigSchema.parse({ secretEnvFile: '~/.config/happy-sandbox/env' }).secretEnvFile).toBe('~/.config/happy-sandbox/env');
+        expect(SandboxConfigSchema.parse({ secretEnvFile: '/etc/x' }).secretEnvFile).toBe('/etc/x');
+        for (const path of ['relative', '', '~other/x', './x']) {
+            expect(() => SandboxConfigSchema.parse({ secretEnvFile: path })).toThrow();
+        }
+    });
+
+    it('ignores the unreleased secretEnvFiles key instead of failing', () => {
+        const parsed = SandboxConfigSchema.parse({ enabled: true, secretEnvFiles: { gh_token: 'relative' } });
+        expect(parsed).not.toHaveProperty('secretEnvFiles');
+        expect(parsed.secretEnvFile).toBeUndefined();
     });
 
     it('keeps denyEnv optional so settings written before it existed still parse', () => {
@@ -144,11 +151,22 @@ describe('readSettings with an invalid sandbox config', () => {
     it('fails closed: an invalid enabled config stays enabled and carries the reason', async () => {
         writeFileSync(mockConfiguration.settingsFile, JSON.stringify({
             schemaVersion: 2,
-            sandboxConfig: { enabled: true, secretEnvFiles: { gh_token: '~/.config/happy-sandbox/gh-token' } },
+            sandboxConfig: { enabled: true, secretEnvFile: 'relative/env' },
         }));
         const settings = await readSettings();
         expect(settings.sandboxConfig?.enabled).toBe(true);
         expect(settings.sandboxConfig?.invalidReason).toContain('sandboxConfig in settings.json is invalid');
+    });
+
+    it('an old settings.json with secretEnvFiles still parses: no invalidReason, the key is dropped', async () => {
+        writeFileSync(mockConfiguration.settingsFile, JSON.stringify({
+            schemaVersion: 2,
+            sandboxConfig: { enabled: true, secretEnvFiles: { GH_TOKEN: '~/.config/happy-sandbox/gh-token' } },
+        }));
+        const config = (await readSettings()).sandboxConfig;
+        expect(config?.enabled).toBe(true);
+        expect(config?.invalidReason).toBeUndefined();
+        expect(config).not.toHaveProperty('secretEnvFiles');
     });
 
     it('fails closed when `enabled` is missing or malformed too', async () => {

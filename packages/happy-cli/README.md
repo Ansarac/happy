@@ -150,31 +150,47 @@ happy sandbox disable
 #### Giving a sandboxed session a secret (e.g. a GitHub token)
 
 The sandbox passes only allowlisted environment variables and cannot read your credential
-stores. To give it one dedicated secret without putting it in your shell or the daemon
-environment, keep it in a file only you can read and name it in `secretEnvFiles`:
+stores. To give it dedicated secrets without putting them in your shell or the daemon
+environment, keep them in one file only you can read and name it in `secretEnvFile`:
 
 ```bash
-mkdir -p ~/.config/happy-sandbox
-install -m 600 /dev/null ~/.config/happy-sandbox/gh-token
-$EDITOR ~/.config/happy-sandbox/gh-token   # paste a fine-grained token, nothing else
+mkdir -p ~/.config/happy-sandbox && chmod 700 ~/.config/happy-sandbox
+install -m 600 /dev/null ~/.config/happy-sandbox/env
+$EDITOR ~/.config/happy-sandbox/env
+```
+
+```dotenv
+# ~/.config/happy-sandbox/env
+GH_TOKEN=github_pat_...
 ```
 
 ```jsonc
 // ~/.happy/settings.json
-"sandboxConfig": { /* ... */ "secretEnvFiles": { "GH_TOKEN": "~/.config/happy-sandbox/gh-token" } }
+"sandboxConfig": { /* ... */ "secretEnvFile": "~/.config/happy-sandbox/env" }
 ```
 
-Before each launch Happy reads the file on the host and sets `GH_TOKEN` in the sandboxed
-process only. The launch is refused if the file is missing, a symlink, not owned by you,
-accessible to group/others (`chmod 600`), larger than 16 KiB or empty, or if the name is in
-`denyEnv`. The file (and `~/.config/happy-sandbox`) is always read-denied inside. With a
-`GH_TOKEN`, `GITHUB_TOKEN` or `GH_ENTERPRISE_TOKEN`, `GH_PROMPT_DISABLED=1` and
-`GH_NO_UPDATE_NOTIFIER=1` are set too. `happy sandbox status` lists names and paths, never values.
+Nothing is read unless `secretEnvFile` is set. To add a variable, add a line to the file: no
+settings change and no daemon restart (the file is read again before every launch, and its
+current values reach every command the sandboxed agent starts).
 
-The agent can read the token **value** (it is in its environment), so scope it accordingly:
-a fine-grained token for selected repositories only, with Contents, Pull requests and Issues
-read/write and Metadata read; no Workflows, Administration, Secrets or Actions write; expiry
-30-90 days.
+Format, deliberately strict and without shell semantics: UTF-8; blank lines and lines starting
+with `#` are ignored; every other line is `NAME=VALUE` with `NAME` matching `[A-Z_][A-Z0-9_]*`.
+The value is everything after the first `=`, with surrounding whitespace trimmed; if it is wrapped
+in matching single or double quotes, that one pair is removed. There are no escapes, no `$VAR`
+expansion and no `export ` prefix (that is an error). Duplicate names and empty values are errors.
+
+The launch is refused if the file is missing, a symlink, not owned by you, accessible to
+group/others (`chmod 600 <path>`), larger than 64 KiB or malformed (the message names the file and
+the line number, never the line), or if a name in it is in `denyEnv`. The file (and
+`~/.config/happy-sandbox`) is always read-denied inside the sandbox. With a `GH_TOKEN`,
+`GITHUB_TOKEN` or `GH_ENTERPRISE_TOKEN`, `GH_PROMPT_DISABLED=1` and `GH_NO_UPDATE_NOTIFIER=1` are
+set too. The agent is told the variable names (`HAPPY_SANDBOX_INFO`, system prompt). `happy sandbox
+status` shows the file and the names it currently defines, never values.
+
+The agent can read the injected **values** (they are in its environment), so scope them
+accordingly: for GitHub, a fine-grained token for selected repositories only, with Contents,
+Pull requests and Issues read/write and Metadata read; no Workflows, Administration, Secrets or
+Actions write; expiry 30-90 days.
 
 ### Building from source
 

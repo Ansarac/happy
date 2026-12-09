@@ -58,7 +58,7 @@ export function effectiveDenyRead(
     sessionPath: string,
     mandatoryDeps?: MandatoryDenyDeps,
 ): FilesystemPathEntry[] {
-    // The secret files are as untouchable as the credential stores: literal, and settings cannot drop them.
+    // The secret file is as untouchable as the credential stores: literal, and settings cannot drop them.
     const mandatory = [...new Set([...mandatoryDenyPaths(mandatoryDeps), ...secretEnvDenyPaths(sandboxConfig)])];
     const mandatorySet = new Set(mandatory);
     const user = uniquePaths(resolvePaths(sandboxConfig.denyReadPaths, sessionPath))

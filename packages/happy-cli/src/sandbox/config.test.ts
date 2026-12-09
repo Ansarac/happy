@@ -52,7 +52,6 @@ function createConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
         deniedDomains: [],
         allowLocalBinding: true,
         allowEnv: [],
-        secretEnvFiles: {},
         ...overrides,
     };
 }

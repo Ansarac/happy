@@ -16,7 +16,6 @@ const config: SandboxConfig = {
     deniedDomains: [],
     allowLocalBinding: true,
     allowEnv: [],
-    secretEnvFiles: {},
 };
 
 const enforced: EnforcedSandbox = {

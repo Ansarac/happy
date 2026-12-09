@@ -153,16 +153,16 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
         expect(spawnSync('pgrep', ['-f', marker]).status).toBe(1);
     }, 60_000);
 
-    describe('secretEnvFiles', () => {
+    describe('secretEnvFile', () => {
         let secretHome: string;
         let tokenFile: string;
         let secretEnv: NodeJS.ProcessEnv;
 
-        const writeSettings = (secretEnvFiles: Record<string, string>) => {
+        const writeSettings = (secretEnvFile: string) => {
             writeFileSync(join(secretHome, 'settings.json'), JSON.stringify({
                 schemaVersion: 2,
                 onboardingCompleted: true,
-                sandboxConfig: { ...config, secretEnvFiles },
+                sandboxConfig: { ...config, secretEnvFile },
             }));
         };
         const run = (args: string[]) => spawnSync(
@@ -175,30 +175,31 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             secretHome = join(root, 'secret-home');
             mkdirSync(secretHome);
             mkdirSync(join(root, 'secrets'));
-            tokenFile = join(root, 'secrets', 'gh-token');
-            writeFileSync(tokenFile, 'github_pat_dummy\n');
+            tokenFile = join(root, 'secrets', 'env');
+            writeFileSync(tokenFile, '# sandbox secrets\nGH_TOKEN=github_pat_dummy\nOTHER_SECRET="other_dummy"\n');
             chmodSync(tokenFile, 0o600);
             // GH_TOKEN in the host env must not matter: the file's value wins.
             secretEnv = { ...env, HAPPY_HOME_DIR: secretHome, GH_TOKEN: 'host-env-value' };
-            writeSettings({ GH_TOKEN: tokenFile });
+            writeSettings(tokenFile);
         });
 
-        it('puts the file value in the child env (with the gh extras) and keeps the file unreadable inside', () => {
+        it('puts both file values in the child env (with the gh extras) and keeps the file unreadable inside', () => {
             const script = `
                 const fs = require('fs');
                 const e = process.env;
                 let readable = true;
                 try { fs.readFileSync(${JSON.stringify(tokenFile)}); } catch { readable = false; }
                 console.log(JSON.stringify({
-                    token: e.GH_TOKEN === 'github_pat_dummy', prompt: e.GH_PROMPT_DISABLED, notifier: e.GH_NO_UPDATE_NOTIFIER,
+                    token: e.GH_TOKEN === 'github_pat_dummy', other: e.OTHER_SECRET === 'other_dummy', prompt: e.GH_PROMPT_DISABLED, notifier: e.GH_NO_UPDATE_NOTIFIER,
                     others: ['GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN'].filter((name) => name in e), readable,
                 }));`;
             const result = run([process.execPath, '-e', script]);
 
             expect(result.stderr).not.toContain('github_pat_dummy');
+            expect(result.stderr).not.toContain('other_dummy');
             expect(result.status).toBe(0);
             expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({
-                token: true, prompt: '1', notifier: '1', others: [], readable: false,
+                token: true, other: true, prompt: '1', notifier: '1', others: [], readable: false,
             });
         }, 60_000);
 
@@ -221,6 +222,21 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             expect(credential.trim()).toBe('present');
             expect(cat.trim()).toBe('denied');
             expect(result.stdout).not.toContain('github_pat_dummy');
+        }, 60_000);
+
+        it('refuses to start (exit 3) on a malformed line, naming the line number and never the content', () => {
+            writeFileSync(tokenFile, 'GH_TOKEN=github_pat_dummy\nnot-a-valid-line-pasted-secret\n');
+            try {
+                const result = run(['sh', '-c', 'echo SHOULD-NOT-RUN']);
+                expect(result.status).toBe(3);
+                expect(result.stdout).not.toContain('SHOULD-NOT-RUN');
+                expect(result.stderr).toContain(tokenFile);
+                expect(result.stderr).toContain('line 2');
+                expect(result.stderr).not.toContain('pasted-secret');
+                expect(result.stderr).not.toContain('github_pat_dummy');
+            } finally {
+                writeFileSync(tokenFile, '# sandbox secrets\nGH_TOKEN=github_pat_dummy\nOTHER_SECRET="other_dummy"\n');
+            }
         }, 60_000);
 
         it('refuses to start (exit 3) when the file is group-readable, naming it and chmod 600, and never runs the command', () => {

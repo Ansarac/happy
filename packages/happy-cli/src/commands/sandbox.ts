@@ -17,6 +17,7 @@ import {
     type SandboxAgent,
 } from '@/sandbox/session';
 import { formatSelftestTable, runSandboxSelftest } from '@/sandbox/selftest';
+import { SecretEnvError, secretEnvNames } from '@/sandbox/secretEnv';
 
 export { runSandboxSelftest };
 
@@ -193,12 +194,17 @@ export async function handleSandboxStatus(): Promise<void> {
     }
     console.log(`Network mode: ${config.networkMode}`);
     console.log(`Allow localhost binding: ${config.allowLocalBinding ? 'yes' : 'no'}`);
-    // Names and paths only: the values stay in the files.
-    const secrets = Object.entries(config.secretEnvFiles);
-    if (secrets.length > 0) {
-        console.log('Secret env files (read by the host, unreadable inside):');
-        for (const [name, path] of secrets) {
-            console.log(`  ${name} <- ${path}`);
+    // The file path and the variable names it defines now; the values stay in the file.
+    if (config.secretEnvFile) {
+        console.log(`Secret env file: ${config.secretEnvFile} (read by the host, unreadable inside)`);
+        try {
+            const names = secretEnvNames(config);
+            console.log(`  Variables: ${names.length > 0 ? names.join(', ') : '(none)'}`);
+        } catch (error) {
+            if (!(error instanceof SecretEnvError)) {
+                throw error;
+            }
+            console.log(chalk.red(`  Error: ${error.message}`));
         }
     }
 }
@@ -430,7 +436,7 @@ ${chalk.bold('happy sandbox')} - Sandbox management
 
 ${chalk.bold('Usage:')}
   happy sandbox configure      Configure sandbox settings interactively
-  happy sandbox status         Show current sandbox configuration (incl. secretEnvFiles names and paths)
+  happy sandbox status         Show current sandbox configuration (incl. the secret env file and its variable names)
   happy sandbox disable        Disable sandboxing
   happy sandbox selftest       Probe a real sandbox (--json, --config <json>, --use-settings)
   happy sandbox exec [--agent <agent>] [--cwd DIR] -- <cmd> [args...]
@@ -439,8 +445,9 @@ ${chalk.bold('Usage:')}
   happy sandbox help           Show this help
 
 ${chalk.bold('Secrets:')}
-  settings.json sandboxConfig.secretEnvFiles maps an env var to a mode-600 file, e.g.
-  { "GH_TOKEN": "~/.config/happy-sandbox/gh-token" }. The host reads the file and
-  injects the value into the sandboxed child only; the file itself is unreadable inside.
+  settings.json sandboxConfig.secretEnvFile names one mode-600 file of NAME=VALUE lines, e.g.
+  "secretEnvFile": "~/.config/happy-sandbox/env". The host reads it before each launch and
+  injects the variables into the sandboxed child only; the file itself is unreadable inside.
+  Add a variable by editing the file; no settings change or daemon restart is needed.
 `);
 }
