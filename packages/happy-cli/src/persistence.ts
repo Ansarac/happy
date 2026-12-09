@@ -39,6 +39,9 @@ export const SandboxConfigSchema = z.object({
     z.string().regex(/^[A-Z_][A-Z0-9_]*$/, 'must be an environment variable name like GH_TOKEN'),
     z.string().refine((path) => path.startsWith('/') || path.startsWith('~/'), 'must be an absolute path or start with ~/'),
   ).default({}),
+  // Set by readSettings when settings.json holds a sandbox config that does not parse. Such a config is
+  // treated as enabled and every sandboxed launch is refused with this reason (fail closed).
+  invalidReason: z.string().optional(),
 });
 
 export type SandboxConfig = z.infer<typeof SandboxConfigSchema>;
@@ -123,8 +126,15 @@ export async function readSettings(): Promise<Settings> {
       try {
         migrated.sandboxConfig = SandboxConfigSchema.parse(migrated.sandboxConfig);
       } catch (error: any) {
-        logger.warn(`⚠️ Invalid sandbox config - skipping. Error: ${error.message}`);
-        migrated.sandboxConfig = undefined;
+        const raw = migrated.sandboxConfig as { enabled?: unknown } | null;
+        if (raw && typeof raw === 'object' && raw.enabled === false) {
+          logger.warn(`⚠️ Invalid sandbox config (disabled) - skipping. Error: ${error.message}`);
+          migrated.sandboxConfig = undefined;
+        } else {
+          // Fail closed: an invalid config must not silently turn the sandbox off.
+          logger.warn(`⚠️ Invalid sandbox config - sandboxed launches will be refused. Error: ${error.message}`);
+          migrated.sandboxConfig = SandboxConfigSchema.parse({ enabled: true, invalidReason: `sandboxConfig in settings.json is invalid: ${error.message}` });
+        }
       }
     }
 

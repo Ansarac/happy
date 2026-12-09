@@ -8,6 +8,7 @@ import {
     markSessionStopped,
     persistSession,
     readPersistedSessions,
+    readSettings,
     releaseDaemonLock,
     removePersistedSession,
     SandboxConfigSchema,
@@ -21,6 +22,7 @@ const mockConfiguration = vi.hoisted(() => ({
     isDaemonProcess: false,
     logsDir: '/tmp',
     sessionsFile: '',
+    settingsFile: '',
 }));
 
 vi.mock('@/configuration', () => ({
@@ -126,6 +128,37 @@ describe('SandboxConfigSchema', () => {
                 denyReadPaths: [123],
             }),
         ).toThrow();
+    });
+});
+
+describe('readSettings with an invalid sandbox config', () => {
+    let dir: string;
+    beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'happy-settings-'));
+        mockConfiguration.settingsFile = join(dir, 'settings.json');
+    });
+    afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('fails closed: an invalid enabled config stays enabled and carries the reason', async () => {
+        writeFileSync(mockConfiguration.settingsFile, JSON.stringify({
+            schemaVersion: 2,
+            sandboxConfig: { enabled: true, secretEnvFiles: { gh_token: '~/.config/happy-sandbox/gh-token' } },
+        }));
+        const settings = await readSettings();
+        expect(settings.sandboxConfig?.enabled).toBe(true);
+        expect(settings.sandboxConfig?.invalidReason).toContain('sandboxConfig in settings.json is invalid');
+    });
+
+    it('fails closed when `enabled` is missing or malformed too', async () => {
+        writeFileSync(mockConfiguration.settingsFile, JSON.stringify({ schemaVersion: 2, sandboxConfig: { networkMode: 'nope' } }));
+        expect((await readSettings()).sandboxConfig?.invalidReason).toBeDefined();
+    });
+
+    it('drops an invalid config that is explicitly disabled', async () => {
+        writeFileSync(mockConfiguration.settingsFile, JSON.stringify({ schemaVersion: 2, sandboxConfig: { enabled: false, networkMode: 'nope' } }));
+        expect((await readSettings()).sandboxConfig).toBeUndefined();
     });
 });
 
