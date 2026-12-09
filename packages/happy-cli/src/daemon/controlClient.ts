@@ -116,6 +116,22 @@ export async function getDaemonConnectionStatus(timeoutMs = 1000): Promise<Daemo
     : null;
 }
 
+/**
+ * Ask the running daemon for the session ticket of a terminal-started pi (see
+ * POST /issue-session-ticket). `pid` is the process the daemon should track.
+ * The error text never contains the ticket.
+ */
+export async function issueTerminalSessionTicket(
+  directory: string,
+  pid: number,
+): Promise<{ ticket: string; daemonPort: number } | { error: string }> {
+  const result = await daemonPost('/issue-session-ticket', { directory, pid });
+  if (typeof result?.ticket === 'string' && result.ticket && Number.isInteger(result.daemonPort) && result.daemonPort > 0) {
+    return { ticket: result.ticket, daemonPort: result.daemonPort };
+  }
+  return { error: typeof result?.error === 'string' ? result.error : 'The daemon returned no session ticket' };
+}
+
 export async function stopDaemonSession(sessionId: string): Promise<boolean> {
   const result = await daemonPost('/stop-session', { sessionId });
   return result.success || false;

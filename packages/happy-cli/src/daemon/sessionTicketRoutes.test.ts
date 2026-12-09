@@ -13,6 +13,7 @@ function setup() {
     exchangeSessionTicket: vi.fn(async (ticket: string) => ticket === 'good-ticket' ? exchange : null),
     isReportToken: vi.fn((token: string) => token === exchange.reportToken),
     onReportedSession: vi.fn(() => true),
+    issueTerminalSessionTicket: vi.fn(() => ({ ticket: 't'.repeat(64), daemonPort: 4321 })),
   };
   return { callbacks, ...createDaemonControlServer(callbacks) };
 }
@@ -105,4 +106,47 @@ it('a bearer caller keeps pid matching even when it also sends a report token', 
     expect(callbacks.onHappySessionWebhook).toHaveBeenCalledWith('s1', report.metadata, undefined);
     expect(callbacks.onReportedSession).not.toHaveBeenCalled();
   } finally { await app.close(); }
+});
+
+it('/issue-session-ticket needs the control token: no bearer, a wrong one, and a report token are refused', async () => {
+  const { app, callbacks } = setup();
+  const payload = { directory: '/work', pid: 4242 };
+  try {
+    expect((await app.inject({ method: 'POST', url: '/issue-session-ticket', payload })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/issue-session-ticket', payload, headers: { authorization: 'Bearer nope' } })).statusCode).toBe(401);
+    const viaReport = await app.inject({ method: 'POST', url: '/issue-session-ticket', payload, headers: { 'x-happy-report-token': exchange.reportToken } });
+    expect(viaReport.statusCode).toBe(401);
+    expect(callbacks.issueTerminalSessionTicket).not.toHaveBeenCalled();
+  } finally { await app.close(); }
+});
+
+it('/issue-session-ticket registers the pid and directory and returns the ticket and the port', async () => {
+  const { app, controlToken, callbacks } = setup();
+  try {
+    const res = await app.inject({
+      method: 'POST', url: '/issue-session-ticket',
+      headers: { authorization: `Bearer ${controlToken}` }, payload: { directory: '/work', pid: 4242 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.json()).toEqual({ ticket: 't'.repeat(64), daemonPort: 4321 });
+    expect(callbacks.issueTerminalSessionTicket).toHaveBeenCalledWith({ directory: '/work', pid: 4242 });
+  } finally { await app.close(); }
+});
+
+it('/issue-session-ticket rejects a bad body, a pid the daemon refuses, and a daemon without ticket support', async () => {
+  const { app, controlToken, callbacks } = setup();
+  const headers = { authorization: `Bearer ${controlToken}` };
+  try {
+    for (const payload of [{}, { directory: '/work' }, { directory: '/work', pid: 0 }, { directory: '/work', pid: 'x' }, { directory: '', pid: 1 }]) {
+      expect((await app.inject({ method: 'POST', url: '/issue-session-ticket', headers, payload })).statusCode).toBe(400);
+    }
+    callbacks.issueTerminalSessionTicket.mockReturnValueOnce(null as never);
+    expect((await app.inject({ method: 'POST', url: '/issue-session-ticket', headers, payload: { directory: '/work', pid: 4242 } })).statusCode).toBe(409);
+  } finally { await app.close(); }
+  const bare = createDaemonControlServer({ getChildren: () => [], stopSession: vi.fn(), spawnSession: vi.fn() as any, requestShutdown: vi.fn(), onHappySessionWebhook: vi.fn() });
+  try {
+    const res = await bare.app.inject({ method: 'POST', url: '/issue-session-ticket', headers: { authorization: `Bearer ${bare.controlToken}` }, payload: { directory: '/work', pid: 4242 } });
+    expect(res.statusCode).toBe(501);
+  } finally { await bare.app.close(); }
 });

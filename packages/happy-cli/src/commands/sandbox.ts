@@ -3,7 +3,7 @@ import inquirer from 'inquirer';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import {
     SandboxConfigSchema,
     readSettings,
@@ -17,6 +17,9 @@ import {
     type SandboxAgent,
 } from '@/sandbox/session';
 import { formatSelftestTable, runSandboxSelftest } from '@/sandbox/selftest';
+import { configuration } from '@/configuration';
+import { ensureDaemonRunning } from '@/daemon/ensureDaemonRunning';
+import { issueTerminalSessionTicket } from '@/daemon/controlClient';
 import { SecretEnvError, secretEnvNames } from '@/sandbox/secretEnv';
 
 export { runSandboxSelftest };
@@ -346,6 +349,50 @@ export function parseExecArgs(args: string[], defaultCwd: string = process.cwd()
     return { agent, cwd, command };
 }
 
+const TRUTHY_ENV = /^(1|true|yes|on)$/i;
+
+/**
+ * Whether the command is a pi that will sync with Happy: `pi` with --happy (or
+ * PI_HAPPY=1), and not --no-happy. Only such a pi needs a daemon ticket; a plain
+ * `pi` never talks to Happy, and anything else is not ours to hand credentials to.
+ */
+export function wantsHappySessionTicket(command: string[], env: NodeJS.ProcessEnv = process.env): boolean {
+    if (basename(command[0] ?? '') !== 'pi') {
+        return false;
+    }
+    const args = command.slice(1);
+    if (args.includes('--no-happy')) {
+        return false;
+    }
+    return args.includes('--happy') || TRUTHY_ENV.test(env.PI_HAPPY ?? '');
+}
+
+/**
+ * The environment that lets a sandboxed terminal pi reach Happy without reading
+ * ~/.happy (denied inside): a single-use ticket from the daemon, and where to redeem it.
+ * The host reads the control token (daemon.control.json) here; the child never can.
+ * Null when the command needs none or already has one (a daemon spawn).
+ * Throws with a message safe to print when the daemon cannot be reached.
+ */
+async function terminalTicketEnv(command: string[], directory: string): Promise<Record<string, string> | null> {
+    if (!wantsHappySessionTicket(command) || process.env.HAPPY_SESSION_TICKET) {
+        return null;
+    }
+    await ensureDaemonRunning();
+    const issued = await issueTerminalSessionTicket(directory, process.pid);
+    if ('error' in issued) {
+        throw new Error(`cannot get a Happy session ticket for the sandboxed pi: ${issued.error}. `
+            + 'Is the daemon running (`happy daemon start`) and are you logged in (`happy auth login`)?');
+    }
+    return {
+        HAPPY_SESSION_TICKET: issued.ticket,
+        HAPPY_DAEMON_PORT: String(issued.daemonPort),
+        HAPPY_SERVER_URL: configuration.serverUrl,
+        HAPPY_HOME_DIR: configuration.happyHomeDir,
+        HAPPY_STARTED_BY: 'terminal',
+    };
+}
+
 function shellQuote(argument: string): string {
     return `'${argument.replace(/'/g, `'\\''`)}'`;
 }
@@ -412,9 +459,20 @@ export async function handleSandboxExec(args: string[]): Promise<void> {
         process.exit(SANDBOX_EXEC_EXIT_UNAVAILABLE);
     }
 
+    // After the sandbox is up and before anything runs: no ticket means no Happy session, and the
+    // command must not then start unsandboxed or with no way to reach the phone.
+    let ticketEnv: Record<string, string> | null;
+    try {
+        ticketEnv = await terminalTicketEnv(parsed.command, parsed.cwd);
+    } catch (error) {
+        await active.cleanup();
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(SANDBOX_EXEC_EXIT_UNAVAILABLE);
+    }
+
     const child = spawn('sh', ['-c', wrapped], {
         cwd: parsed.cwd,
-        env: active.env(process.env),
+        env: ticketEnv ? active.env(process.env, ticketEnv) : active.env(process.env),
         stdio: 'inherit',
     });
 
@@ -461,6 +519,7 @@ ${chalk.bold('Usage:')}
   happy sandbox exec [--agent <agent>] [--cwd DIR] -- <cmd> [args...]
                                Run a command inside the configured sandbox
                                (exit 2: sandbox not enabled, 3: cannot be enforced)
+                               A "pi --happy" command gets a daemon session ticket (the sandbox cannot read ~/.happy)
   happy sandbox help           Show this help
 
 ${chalk.bold('Secrets:')}

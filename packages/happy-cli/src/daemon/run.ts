@@ -283,6 +283,28 @@ export async function startDaemon(): Promise<void> {
       piSpawnTickets.release(spawn);
     };
 
+    // A pi the user started from a terminal under `sandbox exec`: the daemon does
+    // not spawn it, so it tracks the `sandbox exec` pid the caller names. No
+    // session is registered yet: the first report (by report token) adds it as
+    // an externally started one, and its exit releases the record.
+    // A terminal pi that never reported in has no tracked session for the pruning above to find.
+    const pruneDeadPiSpawns = () => {
+      for (const spawn of [...livePiSpawns]) {
+        if (spawn.pid !== undefined && !isPidAlive(spawn.pid)) {
+          onChildExited(spawn.pid);
+        }
+      }
+    };
+    const issueTerminalSessionTicket = ({ directory, pid }: { directory: string; pid: number }) => {
+      pruneDeadPiSpawns();
+      if (!isPidAlive(pid) || pid === process.pid || pidToTrackedSession.has(pid)) {
+        return null;
+      }
+      logger.debug(`[DAEMON RUN] Issuing a session ticket for terminal pi PID ${pid} in ${directory}`);
+      const ticketEnv = issuePiTicketEnv({ pid });
+      return { ticket: ticketEnv.HAPPY_SESSION_TICKET, daemonPort: controlPort };
+    };
+
     // A report authenticated by a report token is matched to its spawn by the
     // token, never by the reported hostPid.
     const onReportedSession = (reportToken: string, sessionId: string, sessionMetadata: Metadata, encryption?: SessionEncryptionData): boolean => {
@@ -1256,6 +1278,7 @@ export async function startDaemon(): Promise<void> {
       onHappySessionWebhook,
       isReportToken: (token) => piSpawnTickets.spawnForReportToken(token) !== null,
       onReportedSession,
+      issueTerminalSessionTicket,
       exchangeSessionTicket: async (ticket) => {
         const redeemed = piSpawnTickets.redeem(ticket);
         if (!redeemed) {
@@ -1370,6 +1393,8 @@ export async function startDaemon(): Promise<void> {
           onChildExited(pid);
         }
       }
+
+      pruneDeadPiSpawns();
 
       // Check if daemon needs update by detecting whether `dist/index.mjs` was
       // replaced on disk since the daemon started (npm install rewrites the file).

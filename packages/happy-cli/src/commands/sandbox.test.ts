@@ -13,9 +13,12 @@ import {
     parseExecArgs,
     piModelFromCommand,
     parseSelftestArgs,
+    wantsHappySessionTicket,
 } from './sandbox';
 
-const { mockPrompt, mockReadSettings, mockUpdateSettings, mockStartSessionSandbox, mockSpawn } = vi.hoisted(() => ({
+const { mockPrompt, mockReadSettings, mockUpdateSettings, mockStartSessionSandbox, mockSpawn, mockEnsureDaemon, mockIssueTicket } = vi.hoisted(() => ({
+    mockEnsureDaemon: vi.fn(),
+    mockIssueTicket: vi.fn(),
     mockPrompt: vi.fn(),
     mockReadSettings: vi.fn(),
     mockUpdateSettings: vi.fn(),
@@ -31,6 +34,13 @@ vi.mock('node:child_process', async () => {
 vi.mock('@/sandbox/session', async () => {
     const actual = await vi.importActual<typeof import('@/sandbox/session')>('@/sandbox/session');
     return { ...actual, startSessionSandbox: mockStartSessionSandbox };
+});
+
+vi.mock('@/daemon/ensureDaemonRunning', () => ({ ensureDaemonRunning: mockEnsureDaemon }));
+vi.mock('@/daemon/controlClient', () => ({ issueTerminalSessionTicket: mockIssueTicket }));
+vi.mock('@/configuration', async () => {
+    const actual = await vi.importActual<typeof import('@/configuration')>('@/configuration');
+    return { ...actual, configuration: Object.assign(Object.create(actual.configuration), { serverUrl: 'http://srv.test', happyHomeDir: '/home/u/.happy' }) };
 });
 
 vi.mock('inquirer', () => ({
@@ -382,5 +392,112 @@ describe('handleSandboxExec', () => {
 
         await expect(handleSandboxExec(['--', 'sleep', '5'])).rejects.toMatchObject({ code: 143 });
         expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+    });
+});
+
+describe('wantsHappySessionTicket', () => {
+    it('is true only for pi with --happy (or PI_HAPPY=1) and without --no-happy', () => {
+        expect(wantsHappySessionTicket(['pi', '--happy'], {})).toBe(true);
+        expect(wantsHappySessionTicket(['/usr/bin/pi', '-e', 'x', '--happy'], {})).toBe(true);
+        expect(wantsHappySessionTicket(['pi'], { PI_HAPPY: '1' })).toBe(true);
+        expect(wantsHappySessionTicket(['pi'], {})).toBe(false);
+        expect(wantsHappySessionTicket(['pi', '--happy', '--no-happy'], {})).toBe(false);
+        expect(wantsHappySessionTicket(['bash', '--happy'], { PI_HAPPY: '1' })).toBe(false);
+        expect(wantsHappySessionTicket(['echo', 'pi', '--happy'], {})).toBe(false);
+    });
+});
+
+describe('handleSandboxExec with a terminal pi --happy', () => {
+    class ExitSignal extends Error {
+        constructor(readonly code: number | undefined) {
+            super(`exit ${code}`);
+        }
+    }
+    const TICKET = 'a'.repeat(64);
+    const cleanup = vi.fn(async () => {});
+    const env = vi.fn((_base?: unknown, explicit?: Record<string, string>) => ({ CLEAN: '1', ...(explicit ?? {}) }));
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        delete process.env.HAPPY_SESSION_TICKET;
+        vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new ExitSignal(code);
+        }) as never);
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.spyOn(process, 'chdir').mockImplementation(() => {});
+        mockReadSettings.mockResolvedValue({ sandboxConfig: { enabled: true } });
+        mockStartSessionSandbox.mockResolvedValue({ wrap: async (c: string) => c, cleanup, env, enforced: {} });
+        mockEnsureDaemon.mockResolvedValue(undefined);
+        mockIssueTicket.mockResolvedValue({ ticket: TICKET, daemonPort: 4321 });
+        const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn> };
+        child.kill = vi.fn();
+        mockSpawn.mockImplementation(() => {
+            queueMicrotask(() => child.emit('close', 0, null));
+            return child;
+        });
+    });
+
+    const logged = () => JSON.stringify([
+        (console.error as unknown as { mock: { calls: unknown[] } }).mock.calls,
+        (console.log as unknown as { mock: { calls: unknown[] } }).mock.calls,
+    ]);
+
+    it('ensures the daemon, asks for a ticket for this process, and passes it to the child env only', async () => {
+        await expect(handleSandboxExec(['--agent', 'pi', '--cwd', '/work', '--', 'pi', '--happy'])).rejects.toMatchObject({ code: 0 });
+
+        expect(mockEnsureDaemon).toHaveBeenCalledTimes(1);
+        expect(mockIssueTicket).toHaveBeenCalledWith('/work', process.pid);
+        const passed = {
+            HAPPY_SESSION_TICKET: TICKET,
+            HAPPY_DAEMON_PORT: '4321',
+            HAPPY_SERVER_URL: 'http://srv.test',
+            HAPPY_HOME_DIR: '/home/u/.happy',
+            HAPPY_STARTED_BY: 'terminal',
+        };
+        expect(env).toHaveBeenCalledWith(process.env, passed);
+        expect(mockSpawn).toHaveBeenCalledWith('sh', ['-c', `'pi' '--happy'`], expect.objectContaining({ env: { CLEAN: '1', ...passed } }));
+        // Not on the command line, not in output.
+        expect(JSON.stringify(mockSpawn.mock.calls[0].slice(0, 2))).not.toContain(TICKET);
+        expect(logged()).not.toContain(TICKET);
+    });
+
+    it.each([
+        ['a command that is not pi', ['echo', '--happy']],
+        ['pi without --happy', ['pi', '-p', 'hi']],
+        ['pi with --no-happy', ['pi', '--happy', '--no-happy']],
+    ])('asks for no ticket for %s', async (_name, command) => {
+        await expect(handleSandboxExec(['--agent', 'pi', '--', ...command])).rejects.toMatchObject({ code: 0 });
+        expect(mockEnsureDaemon).not.toHaveBeenCalled();
+        expect(mockIssueTicket).not.toHaveBeenCalled();
+        expect(env).toHaveBeenCalledWith(process.env);
+    });
+
+    it('asks for no ticket when a daemon spawn already put one in the environment', async () => {
+        process.env.HAPPY_SESSION_TICKET = 'from-daemon';
+        try {
+            await expect(handleSandboxExec(['--agent', 'pi', '--', 'pi', '--happy'])).rejects.toMatchObject({ code: 0 });
+        } finally {
+            delete process.env.HAPPY_SESSION_TICKET;
+        }
+        expect(mockIssueTicket).not.toHaveBeenCalled();
+        expect(env).toHaveBeenCalledWith(process.env);
+    });
+
+    it('exits 3 with a clear message and starts nothing when the daemon cannot give a ticket', async () => {
+        mockIssueTicket.mockResolvedValue({ error: 'No daemon running, no state file found' });
+
+        await expect(handleSandboxExec(['--agent', 'pi', '--', 'pi', '--happy'])).rejects.toMatchObject({ code: 3 });
+
+        expect(mockSpawn).not.toHaveBeenCalled();
+        expect(cleanup).toHaveBeenCalledTimes(1);
+        expect(console.error).toHaveBeenCalledWith(expect.stringContaining('cannot get a Happy session ticket'));
+        expect(console.error).toHaveBeenCalledWith(expect.stringContaining('No daemon running'));
+    });
+
+    it('exits 3 when ensuring the daemon throws', async () => {
+        mockEnsureDaemon.mockRejectedValue(new Error('Cannot verify daemon lock'));
+        await expect(handleSandboxExec(['--agent', 'pi', '--', 'pi', '--happy'])).rejects.toMatchObject({ code: 3 });
+        expect(mockSpawn).not.toHaveBeenCalled();
     });
 });

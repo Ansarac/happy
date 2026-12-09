@@ -34,6 +34,7 @@ export function createDaemonControlServer({
   exchangeSessionTicket,
   isReportToken,
   onReportedSession,
+  issueTerminalSessionTicket,
 }: {
   getChildren: () => TrackedSession[];
   stopSession: (sessionId: string) => boolean;
@@ -51,6 +52,12 @@ export function createDaemonControlServer({
   isReportToken?: (reportToken: string) => boolean;
   /** A /session-started report authenticated by a report token; false when it cannot be matched to its spawn. */
   onReportedSession?: (reportToken: string, sessionId: string, metadata: Metadata, encryption?: SessionEncryptionData) => boolean;
+  /**
+   * Registers a pi the user started from a terminal under `happy sandbox exec`
+   * (tracked pid = that process) and mints its ticket. Null when the daemon
+   * refuses the pid (not alive, or already tracked). Backs POST /issue-session-ticket.
+   */
+  issueTerminalSessionTicket?: (request: { directory: string; pid: number }) => { ticket: string; daemonPort: number } | null;
 }) {
   const controlToken = randomBytes(32).toString('hex');
   const expected = Buffer.from(`Bearer ${controlToken}`);
@@ -156,6 +163,30 @@ export function createDaemonControlServer({
       }
       reply.header('cache-control', 'no-store');
       return exchange;
+    });
+
+    // `happy sandbox exec` asks (bearer only: the control token stays on the host)
+    // for the ticket of a pi it is about to start. The ticket goes to that pi's
+    // environment, never to a log or a response header.
+    typed.post('/issue-session-ticket', {
+      schema: {
+        body: z.object({ directory: z.string().min(1), pid: z.number().int().positive() }),
+        response: {
+          200: z.object({ ticket: z.string(), daemonPort: z.number().int().positive() }),
+          409: z.object({ error: z.string() }),
+          501: z.object({ error: z.string() }),
+        }
+      }
+    }, async (request, reply) => {
+      if (!issueTerminalSessionTicket) {
+        return reply.code(501).send({ error: 'Session tickets are not supported by this daemon' });
+      }
+      const issued = issueTerminalSessionTicket(request.body);
+      if (!issued) {
+        return reply.code(409).send({ error: 'The daemon cannot track that pid' });
+      }
+      reply.header('cache-control', 'no-store');
+      return issued;
     });
 
     // List all tracked sessions
