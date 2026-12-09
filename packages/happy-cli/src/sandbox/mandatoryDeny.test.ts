@@ -20,7 +20,7 @@ function deps(overrides: Partial<MandatoryDenyDeps> = {}): MandatoryDenyDeps {
 describe('mandatoryDenyPaths', () => {
     it('contains the home credential stores, krb5 cache and docker sockets', () => {
         const paths = mandatoryDenyPaths(deps());
-        for (const relative of ['.ssh', '.aws', '.gnupg', '.config/gh', '.netrc', '.docker', '.happy', '.kube', '.git-credentials', '.config/git/credentials', '.ocs', '.config/happy-sandbox']) {
+        for (const relative of ['.ssh', '.aws', '.gnupg', '.config/gh', '.netrc', '.docker', '.happy', '.kube', '.git-credentials', '.config/git/credentials', '.ocs', '.config/happy-sandbox', '.config/rclone', '.cloudflared', '.azure', '.config/gcloud']) {
             expect(paths).toContain(`/home/alice/${relative}`);
         }
         expect(paths).toContain('/tmp/krb5cc_1000');
@@ -69,7 +69,7 @@ describe('mandatoryDenyPaths', () => {
                 : []),
         }));
 
-        for (const relative of ['.ssh', '.docker', '.aws', '.kube', '.config/gh', '.git-credentials', 'AppData/Roaming/GitHub CLI']) {
+        for (const relative of ['.ssh', '.docker', '.aws', '.kube', '.config/gh', '.git-credentials', 'AppData/Roaming/GitHub CLI', '.happy', '.ocs', '.pi', '.claude', '.codex', '.gnupg', '.netrc', '_netrc', '.cloudflared', '.azure', '.config/gcloud', 'AppData/Roaming/rclone', 'AppData/Roaming/gcloud']) {
             expect(paths).toContain(`/mnt/c/Users/Bob/${relative}`);
         }
         expect(paths.some((path) => /\/mnt\/c\/Users\/(Public|Default|All Users|Default User)\//.test(path))).toBe(false);
