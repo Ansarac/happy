@@ -116,6 +116,16 @@ const sandboxConfig: SandboxConfig = {
     secretEnvFiles: {},
 };
 
+const sandboxInfo = {
+    v: 1 as const,
+    platform: 'linux' as const,
+    networkMode: 'allowed' as const,
+    writable: ['/tmp/workspace', '/tmp'],
+    deniedRead: ['~/.ssh'],
+    unixSocketsBlocked: true,
+    workspaceRoot: '/tmp/workspace',
+};
+
 const enforcedSandbox = {
     enforced: true as const,
     platform: 'linux' as const,
@@ -137,7 +147,7 @@ describe('CodexAppServerClient sandbox integration', () => {
         mockSandboxEnv.mockReturnValue({ FILTERED: '1' });
         mockStartSessionSandbox.mockImplementation(async (config: SandboxConfig | undefined) => (
             config?.enabled
-                ? { enforced: enforcedSandbox, wrap: mockWrap, env: mockSandboxEnv, cleanup: mockSandboxCleanup }
+                ? { enforced: enforcedSandbox, info: sandboxInfo, wrap: mockWrap, env: mockSandboxEnv, cleanup: mockSandboxCleanup }
                 : null
         ));
         mockSpawn.mockImplementation(() => createMockProcess());
@@ -199,6 +209,32 @@ describe('CodexAppServerClient sandbox integration', () => {
         expect(client.sandboxEnabled).toBe(true);
         expect(client.enforcedSandbox).toEqual(enforcedSandbox);
 
+        await client.disconnect();
+    });
+
+    it.each([
+        ['sandboxed', sandboxConfig, expect.stringContaining('Happy sandbox')],
+        ['unsandboxed', undefined, null],
+    ])('passes the sandbox note as developer instructions when %s', async (_name, config, expected) => {
+        const requests: MockRpcMessage[] = [];
+        mockSpawn.mockImplementation(() => createMockProcess({
+            onRequest: (msg, stdout) => {
+                requests.push(msg);
+                if (msg.method === 'thread/start') {
+                    pushJsonLine(stdout, { id: msg.id, result: {
+                        thread: { id: 'thread-note', path: '/tmp/thread-note' },
+                        model: 'gpt-test', modelProvider: 'openai', cwd: '/tmp/project',
+                        approvalPolicy: 'on-request', sandbox: { type: 'readOnly' }, reasoningEffort: null,
+                    } });
+                }
+            },
+        }));
+        const { CodexAppServerClient } = await import('./codexAppServerClient');
+        const client = new CodexAppServerClient(config);
+        await client.connect();
+        await client.startThread({ cwd: '/tmp/project' });
+
+        expect(requests.find((msg) => msg.method === 'thread/start')?.params).toMatchObject({ developerInstructions: expected });
         await client.disconnect();
     });
 
