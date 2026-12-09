@@ -1,17 +1,44 @@
-import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
+import { SandboxManager, type SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
 import { buildSandboxRuntimeConfig } from './config';
+
+export interface InitializedSandbox {
+    /** The exact runtime config handed to the sandbox runtime. */
+    runtimeConfig: SandboxRuntimeConfig;
+    cleanup: () => Promise<void>;
+}
+
+/** True when the process-wide SandboxManager singleton already holds a config. */
+export function isSandboxInitialized(): boolean {
+    return SandboxManager.isSandboxingEnabled();
+}
+
+export async function initializeSandboxWithConfig(
+    sandboxConfig: SandboxConfig,
+    sessionPath: string,
+): Promise<InitializedSandbox> {
+    const runtimeConfig = buildSandboxRuntimeConfig(sandboxConfig, sessionPath);
+    await SandboxManager.initialize(runtimeConfig);
+
+    return {
+        runtimeConfig,
+        cleanup: async () => {
+            await SandboxManager.reset();
+        },
+    };
+}
 
 export async function initializeSandbox(
     sandboxConfig: SandboxConfig,
     sessionPath: string,
 ): Promise<() => Promise<void>> {
-    const runtimeConfig = buildSandboxRuntimeConfig(sandboxConfig, sessionPath);
-    await SandboxManager.initialize(runtimeConfig);
+    const { cleanup } = await initializeSandboxWithConfig(sandboxConfig, sessionPath);
+    return cleanup;
+}
 
-    return async () => {
-        await SandboxManager.reset();
-    };
+/** Glob entries the Linux runtime cannot enforce. Only meaningful after initialize. */
+export function getLinuxGlobPatternWarnings(): string[] {
+    return SandboxManager.getLinuxGlobPatternWarnings();
 }
 
 export async function wrapCommand(command: string): Promise<string> {

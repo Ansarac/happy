@@ -28,6 +28,8 @@ export const SandboxConfigSchema = z.object({
   allowedDomains: z.array(z.string()).default([]),
   deniedDomains: z.array(z.string()).default([]),
   allowLocalBinding: z.boolean().default(true),
+  // Extra environment variable names removed from the sandboxed environment, on top of the mandatory list.
+  denyEnv: z.array(z.string()).optional(),
 });
 
 export type SandboxConfig = z.infer<typeof SandboxConfigSchema>;

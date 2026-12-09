@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildSandboxRuntimeConfig } from './config';
 import type { SandboxConfig } from '@/persistence';
+import { mandatoryDenyPaths, type MandatoryDenyDeps } from './mandatoryDeny';
 
 const sessionPath = '/tmp/happy-session';
 
@@ -14,14 +15,28 @@ function resolveLikeRuntime(pathValue: string): string {
     return resolve(sessionPath, expandedHome);
 }
 
-function expectedSharedAgentStatePaths(): string[] {
+/** allowWrite as built: the given leading paths, then /tmp and the shared agent state (codex, claude, pi), deduplicated. */
+function expectedAllowWrite(...leading: string[]): string[] {
     const codexHome = process.env.CODEX_HOME || '~/.codex';
     const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || '~/.claude';
+    const piAgentDir = process.env.PI_CODING_AGENT_DIR;
     return [...new Set([
+        ...leading,
+        '/tmp',
         resolveLikeRuntime(codexHome),
         resolveLikeRuntime(claudeConfigDir),
+        resolveLikeRuntime('~/.pi'),
+        ...(piAgentDir ? [resolveLikeRuntime(piAgentDir)] : []),
     ])];
 }
+
+const mandatoryDeps: MandatoryDenyDeps = {
+    env: {},
+    home: '/home/test',
+    uid: 1000,
+    procVersion: 'Linux',
+    readdir: () => [],
+};
 
 function createConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
     return {
@@ -40,6 +55,10 @@ function createConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
     };
 }
 
+function literalMandatory(): { path: string; literal: true }[] {
+    return mandatoryDenyPaths().map((path) => ({ path, literal: true }));
+}
+
 describe('buildSandboxRuntimeConfig', () => {
     it('builds strict filesystem isolation', () => {
         const runtimeConfig = buildSandboxRuntimeConfig(
@@ -48,31 +67,18 @@ describe('buildSandboxRuntimeConfig', () => {
         );
 
         expect(runtimeConfig.allowPty).toBe(true);
-        expect(runtimeConfig.filesystem?.allowWrite).toEqual([
-            resolve(sessionPath),
-            '/tmp',
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        expect(runtimeConfig.filesystem?.allowWrite).toEqual(expectedAllowWrite(resolve(sessionPath)));
     });
 
     it('builds workspace isolation using workspaceRoot fallback to sessionPath', () => {
         const withWorkspaceRoot = buildSandboxRuntimeConfig(createConfig(), sessionPath);
-        expect(withWorkspaceRoot.filesystem?.allowWrite).toEqual([
-            `${homedir()}/projects`,
-            resolve(sessionPath),
-            '/tmp',
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        expect(withWorkspaceRoot.filesystem?.allowWrite).toEqual(expectedAllowWrite(`${homedir()}/projects`, resolve(sessionPath)));
 
         const withoutWorkspaceRoot = buildSandboxRuntimeConfig(
             createConfig({ workspaceRoot: undefined }),
             sessionPath,
         );
-        expect(withoutWorkspaceRoot.filesystem?.allowWrite).toEqual([
-            resolve(sessionPath),
-            '/tmp',
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        expect(withoutWorkspaceRoot.filesystem?.allowWrite).toEqual(expectedAllowWrite(resolve(sessionPath)));
     });
 
     it('builds custom isolation from explicit custom paths', () => {
@@ -85,13 +91,12 @@ describe('buildSandboxRuntimeConfig', () => {
             sessionPath,
         );
 
-        expect(runtimeConfig.filesystem?.allowWrite).toEqual([
+        expect(runtimeConfig.filesystem?.allowWrite).toEqual(expectedAllowWrite(
             `${homedir()}/sandbox`,
             resolve(sessionPath, 'relative/write'),
             '/tmp',
             resolve(sessionPath, '../scratch'),
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        ));
     });
 
     it('maps blocked and allowed network modes', () => {
@@ -139,16 +144,15 @@ describe('buildSandboxRuntimeConfig', () => {
             sessionPath,
         );
 
-        expect(runtimeConfig.filesystem?.allowWrite).toEqual([
+        expect(runtimeConfig.filesystem?.allowWrite).toEqual(expectedAllowWrite(
             `${homedir()}/custom`,
             resolve(sessionPath, 'relative/custom'),
             `${homedir()}/extra`,
             resolve(sessionPath, './extra'),
-            ...expectedSharedAgentStatePaths(),
-        ]);
+        ));
         expect(runtimeConfig.filesystem?.denyRead).toEqual([
-            `${homedir()}/.ssh`,
             resolve(sessionPath, 'relative/read'),
+            ...literalMandatory(),
         ]);
         expect(runtimeConfig.filesystem?.denyWrite).toEqual([
             resolve(sessionPath, '.env'),
@@ -179,6 +183,71 @@ describe('buildSandboxRuntimeConfig', () => {
                 delete process.env.CLAUDE_CONFIG_DIR;
             } else {
                 process.env.CLAUDE_CONFIG_DIR = originalClaudeConfigDir;
+            }
+        }
+    });
+
+    it('always read-denies mandatory credential stores as literal entries, even with empty user settings', () => {
+        const runtimeConfig = buildSandboxRuntimeConfig(
+            createConfig({ denyReadPaths: [] }),
+            sessionPath,
+            mandatoryDeps,
+        );
+
+        const denyRead = runtimeConfig.filesystem?.denyRead ?? [];
+        expect(denyRead).toContainEqual({ path: '/home/test/.ssh', literal: true });
+        expect(denyRead).toContainEqual({ path: '/home/test/.happy', literal: true });
+        expect(denyRead).toContainEqual({ path: '/tmp/krb5cc_1000', literal: true });
+        expect(denyRead).toContainEqual({ path: '/var/run/docker.sock', literal: true });
+        expect(denyRead.every((entry) => typeof entry !== 'string')).toBe(true);
+    });
+
+    it('keeps user deny patterns as strings and does not duplicate mandatory paths', () => {
+        const runtimeConfig = buildSandboxRuntimeConfig(
+            createConfig({ denyReadPaths: ['/home/test/.ssh', '/data/**/*.pem'] }),
+            sessionPath,
+            mandatoryDeps,
+        );
+
+        const denyRead = runtimeConfig.filesystem?.denyRead ?? [];
+        expect(denyRead[0]).toBe('/data/**/*.pem');
+        expect(denyRead.filter((entry) => (typeof entry === 'string' ? entry : entry.path) === '/home/test/.ssh')).toHaveLength(1);
+    });
+
+    it('never allows unix sockets', () => {
+        for (const networkMode of ['blocked', 'allowed', 'custom'] as const) {
+            const runtimeConfig = buildSandboxRuntimeConfig(createConfig({ networkMode }), sessionPath, mandatoryDeps);
+            expect(runtimeConfig.network?.allowAllUnixSockets).toBeUndefined();
+            expect(runtimeConfig.network?.allowUnixSockets).toEqual([]);
+        }
+    });
+
+    it('denies secret env vars by default and adds user denyEnv', () => {
+        const defaults = buildSandboxRuntimeConfig(createConfig(), sessionPath, mandatoryDeps);
+        const names = (defaults.credentials?.envVars ?? []).map((entry) => entry.name);
+        expect(names).toContain('GITHUB_TOKEN');
+        expect(names).toContain('SSH_AUTH_SOCK');
+        expect(names).not.toContain('HAPPY_SESSION_TICKET');
+        expect(names).not.toContain('HAPPY_DAEMON_PORT');
+        expect((defaults.credentials?.envVars ?? []).every((entry) => entry.mode === 'deny')).toBe(true);
+
+        const extra = buildSandboxRuntimeConfig(createConfig({ denyEnv: ['MY_SECRET'] }), sessionPath, mandatoryDeps);
+        expect((extra.credentials?.envVars ?? []).map((entry) => entry.name)).toContain('MY_SECRET');
+        expect((extra.credentials?.envVars ?? []).map((entry) => entry.name)).toContain('GITHUB_TOKEN');
+    });
+
+    it('allows writing pi state and PI_CODING_AGENT_DIR', () => {
+        const original = process.env.PI_CODING_AGENT_DIR;
+        try {
+            process.env.PI_CODING_AGENT_DIR = '/opt/pi-agent';
+            const runtimeConfig = buildSandboxRuntimeConfig(createConfig(), sessionPath, mandatoryDeps);
+            expect(runtimeConfig.filesystem?.allowWrite).toContain(`${homedir()}/.pi`);
+            expect(runtimeConfig.filesystem?.allowWrite).toContain('/opt/pi-agent');
+        } finally {
+            if (original === undefined) {
+                delete process.env.PI_CODING_AGENT_DIR;
+            } else {
+                process.env.PI_CODING_AGENT_DIR = original;
             }
         }
     });
