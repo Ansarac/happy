@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { formatSelftestTable, runSandboxSelftest, type SelftestResult } from './selftest';
+import { filterSandboxEnv } from './envAllowlist';
+import { defaultSelftestConfig, formatSelftestTable, runSandboxSelftest, type SelftestResult } from './selftest';
 
 const { mockStart } = vi.hoisted(() => ({ mockStart: vi.fn() }));
 
@@ -65,12 +66,28 @@ describe('runSandboxSelftest', () => {
         expect(result.available).toBe(true);
         expect(result.ok).toBe(false);
         const failed = result.probes.filter((probe) => probe.status === 'fail').map((probe) => probe.id);
+        // names only: the detail never carries a value
+        expect(result.probes.find((probe) => probe.id === 'env-allowlist')?.detail).toMatch(/^not in allowlist: [A-Z0-9_, ]+/);
         expect(failed).toContain('unix-connect-blocked:host-socket');
         expect(failed).toContain('write-denied:home');
-        expect(failed).toContain('env-clean');
-        expect(failed).toContain('env-runtime-deny');
+        expect(failed).toContain('env-allowlist');
         // writing the workspace is allowed everywhere, so that one passes
         expect(result.probes.find((probe) => probe.id === 'write-allowed:workspace')?.status).toBe('pass');
+    }, 60_000);
+
+    it('passes the env probes when the wrapper really applies the allowlist', async () => {
+        mockStart.mockResolvedValue({
+            enforced: { enforced: true, platform: 'linux', networkMode: 'allowed', denyRead: [], allowWrite: [], unixSocketsBlocked: true },
+            wrap: async (command: string) => command,
+            // the real allowlist, an identity wrapper: only the env probes are expected to pass
+            env: (base: Record<string, string>) => filterSandboxEnv(base, defaultSelftestConfig()),
+            cleanup: vi.fn(async () => {}),
+        });
+
+        const result = await runSandboxSelftest({ timeoutMs: 10_000 });
+
+        expect(result.probes.find((probe) => probe.id === 'env-allowlist')?.status).toBe('pass');
+        expect(result.probes.find((probe) => probe.id === 'env-essentials')?.status).toBe('pass');
     }, 60_000);
 
     it('formats a table with a summary line', () => {
