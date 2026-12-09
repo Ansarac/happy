@@ -13,6 +13,15 @@ import { decodeBase64 } from '@/api/encryption';
 import { TrackedSession, SessionEncryptionData } from './types';
 import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/registerCommonHandlers';
 
+export interface SessionTicketExchange {
+  credentials: Record<string, unknown>;
+  serverUrl: string;
+  reportToken: string;
+  machineId?: string;
+}
+
+export const REPORT_TOKEN_HEADER = 'x-happy-report-token';
+
 export function createDaemonControlServer({
   getChildren,
   stopSession,
@@ -20,6 +29,9 @@ export function createDaemonControlServer({
   requestShutdown,
   onHappySessionWebhook,
   getConnectionStatus,
+  exchangeSessionTicket,
+  isReportToken,
+  onReportedSession,
 }: {
   getChildren: () => TrackedSession[];
   stopSession: (sessionId: string) => boolean;
@@ -27,15 +39,41 @@ export function createDaemonControlServer({
   requestShutdown: () => void;
   onHappySessionWebhook: (sessionId: string, metadata: Metadata, encryption?: SessionEncryptionData) => void;
   getConnectionStatus?: () => { machineId: string; cliVersion: string; serverUrl: string; connected: boolean };
+  /**
+   * Redeems a single-use session ticket (see sessionTickets.ts); null when it is
+   * unknown, used or expired. Backs POST /session-ticket, which is authenticated
+   * by the ticket alone.
+   */
+  exchangeSessionTicket?: (ticket: string) => Promise<SessionTicketExchange | null>;
+  /** Whether a report token belongs to a live spawn. Admits it to POST /session-started only. */
+  isReportToken?: (reportToken: string) => boolean;
+  /** A /session-started report authenticated by a report token; false when it cannot be matched to its spawn. */
+  onReportedSession?: (reportToken: string, sessionId: string, metadata: Metadata, encryption?: SessionEncryptionData) => boolean;
 }) {
   const controlToken = randomBytes(32).toString('hex');
   const expected = Buffer.from(`Bearer ${controlToken}`);
   const app = fastify({ logger: false });
+  // Requests admitted by a report token rather than the control token.
+  const reportTokenRequests = new WeakMap<object, string>();
   app.addHook('onRequest', async (request, reply) => {
-    const provided = Buffer.from(request.headers.authorization ?? '');
-    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
-      return reply.code(401).send({ error: 'Unauthorized' });
+    const path = request.url.split('?')[0];
+    // The ticket in the body is this route's only credential.
+    if (request.method === 'POST' && path === '/session-ticket') {
+      return;
     }
+    const provided = Buffer.from(request.headers.authorization ?? '');
+    if (provided.length === expected.length && timingSafeEqual(provided, expected)) {
+      return;
+    }
+    // A sandboxed pi has no control token; its report token admits it to
+    // /session-started and nowhere else.
+    const reportToken = request.headers[REPORT_TOKEN_HEADER];
+    if (request.method === 'POST' && path === '/session-started'
+      && typeof reportToken === 'string' && isReportToken?.(reportToken)) {
+      reportTokenRequests.set(request, reportToken);
+      return;
+    }
+    return reply.code(401).send({ error: 'Unauthorized' });
   });
   app.register(async (app) => {
 
@@ -63,10 +101,11 @@ export function createDaemonControlServer({
         response: {
           200: z.object({
             status: z.literal('ok')
-          })
+          }),
+          401: z.object({ error: z.string() })
         }
       }
-    }, async (request) => {
+    }, async (request, reply) => {
       const { sessionId, metadata, encryption } = request.body;
 
       logger.debug(`[CONTROL SERVER] Session started: ${sessionId}`);
@@ -82,9 +121,38 @@ export function createDaemonControlServer({
         };
       }
 
-      onHappySessionWebhook(sessionId, metadata, encryptionData);
+      const reportToken = reportTokenRequests.get(request);
+      if (reportToken === undefined) {
+        onHappySessionWebhook(sessionId, metadata, encryptionData);
+      } else if (!onReportedSession?.(reportToken, sessionId, metadata, encryptionData)) {
+        return reply.code(401).send({ error: 'Unauthorized' });
+      }
 
       return { status: 'ok' as const };
+    });
+
+    // A sandboxed pi trades its single-use ticket for credentials. The body
+    // ticket is the only authentication; every failure looks the same.
+    typed.post('/session-ticket', {
+      schema: {
+        body: z.object({ ticket: z.string() }),
+        response: {
+          200: z.object({
+            credentials: z.record(z.string(), z.any()),
+            serverUrl: z.string(),
+            reportToken: z.string(),
+            machineId: z.string().optional(),
+          }),
+          401: z.object({ error: z.string() }),
+        }
+      }
+    }, async (request, reply) => {
+      const exchange = await exchangeSessionTicket?.(request.body.ticket);
+      if (!exchange) {
+        return reply.code(401).send({ error: 'Invalid ticket' });
+      }
+      reply.header('cache-control', 'no-store');
+      return exchange;
     });
 
     // List all tracked sessions

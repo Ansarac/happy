@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   handlers: null as any,
   webhook: null as any,
+  control: null as any,
+  readCredentials: vi.fn(),
   children: null as any,
   access: vi.fn(),
   mkdir: vi.fn(),
@@ -49,6 +51,7 @@ vi.mock('./happyTerminalBoot', () => ({ startHappyTerminalDaemon: vi.fn() }));
 vi.mock('@/persistence', () => ({
   readPersistedSessions: () => ({}),
   readSettings: mocks.readSettings,
+  readCredentials: mocks.readCredentials,
   persistSession: vi.fn(), removePersistedSession: vi.fn(), markSessionStopped: vi.fn(), writeDaemonState: vi.fn(), readDaemonState: vi.fn(),
   acquireDaemonLock: async () => ({}), releaseDaemonLock: vi.fn(),
 }));
@@ -57,6 +60,7 @@ vi.mock('./controlClient', () => ({
   stopDaemon: vi.fn(), cleanupDaemonState: vi.fn(),
 }));
 vi.mock('./controlServer', () => ({ startDaemonControlServer: async (options: any) => {
+  mocks.control = options;
   mocks.webhook = options.onHappySessionWebhook;
   mocks.children = options.getChildren;
   return { port: 0, stop: vi.fn() };
@@ -250,6 +254,93 @@ describe('daemon pi spawn', () => {
     expect(mocks.children()[0]).toMatchObject({ startedBy: 'daemon', happySessionId: 'pi-session-2' });
   });
 
+  describe('session ticket', () => {
+    const launch = async (extra: Record<string, unknown> = {}) => {
+      const pending = spawnPi(extra);
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      const [commands, , env] = mocks.spawnInTmux.mock.calls[0];
+      return { pending, command: commands[0] as string, env: env as Record<string, string> };
+    };
+    const secret = { token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } };
+    const SENTINEL = 'HAPPY_SESSION_TICKET';
+
+    it('hands pi a ticket and the control port, and keeps them out of the sanitizer unset list', async () => {
+      const { env, command } = await launch();
+      expect(env.HAPPY_SESSION_TICKET).toMatch(/^[0-9a-f]{64}$/);
+      expect(env.HAPPY_DAEMON_PORT).toBe('0');
+      // The wrapper unsets stale keys for this window; ours must survive it.
+      expect(command).not.toMatch(/unset [^;]*HAPPY_SESSION_TICKET/);
+      expect(command).not.toMatch(/unset [^;]*HAPPY_DAEMON_PORT/);
+      expect(command).not.toContain(env.HAPPY_SESSION_TICKET);
+      expect(JSON.stringify(mocks.logger.debug.mock.calls)).not.toContain(env.HAPPY_SESSION_TICKET);
+    });
+
+    it('does not let the caller or the daemon environment inject a ticket', async () => {
+      const { env } = await launch({ environmentVariables: { [SENTINEL]: 'forged' } });
+      expect(env.HAPPY_SESSION_TICKET).not.toBe('forged');
+    });
+
+    it('redeems once for credentials, serverUrl, machineId and a report token', async () => {
+      mocks.readCredentials.mockResolvedValue(secret);
+      const { env } = await launch();
+      const redeemed = await mocks.control.exchangeSessionTicket(env.HAPPY_SESSION_TICKET);
+      expect(redeemed).toEqual({
+        credentials: { secret: 'AQID', token: 'tok' },
+        serverUrl: 'http://test.invalid',
+        machineId: 'machine-1',
+        reportToken: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
+      expect(redeemed.reportToken).not.toBe(env.HAPPY_SESSION_TICKET);
+      expect(await mocks.control.exchangeSessionTicket(env.HAPPY_SESSION_TICKET)).toBeNull();
+      expect(await mocks.control.exchangeSessionTicket('0'.repeat(64))).toBeNull();
+    });
+
+    it('tracks a report-token report by the spawn pid, whatever pid the sandboxed pi reports', async () => {
+      mocks.readCredentials.mockResolvedValue(secret);
+      const { env, pending } = await launch();
+      const { reportToken } = await mocks.control.exchangeSessionTicket(env.HAPPY_SESSION_TICKET);
+      expect(mocks.control.isReportToken(reportToken)).toBe(true);
+      expect(mocks.control.isReportToken('nope')).toBe(false);
+
+      // hostPid 2 is what pi sees inside its pid namespace.
+      expect(mocks.control.onReportedSession(reportToken, 'pi-session-1', { ...piMetadata, hostPid: 2 })).toBe(true);
+      expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+      expect(mocks.children()).toHaveLength(1);
+      expect(mocks.children()[0]).toMatchObject({
+        pid: 777, happySessionId: 'pi-session-1', happySessionMetadataFromLocalWebhook: { hostPid: 777 },
+      });
+
+      // /new keeps reporting through the same token and replaces the session.
+      expect(mocks.control.onReportedSession(reportToken, 'pi-session-2', { ...piMetadata, hostPid: 2 })).toBe(true);
+      expect(mocks.children()[0]).toMatchObject({ pid: 777, happySessionId: 'pi-session-2' });
+      expect(mocks.control.onReportedSession('0'.repeat(64), 'pi-session-3', piMetadata)).toBe(false);
+    });
+
+    it('does not let one spawn report as another', async () => {
+      mocks.readCredentials.mockResolvedValue(secret);
+      const first = await launch();
+      const firstToken = (await mocks.control.exchangeSessionTicket(first.env.HAPPY_SESSION_TICKET)).reportToken;
+      mocks.control.onReportedSession(firstToken, 'pi-session-1', piMetadata);
+      await first.pending;
+      mocks.spawnInTmux.mockResolvedValue({ success: true, sessionId: 'work:happy-2-pi', pid: 888 });
+      void spawnPi();
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(2));
+      // The first token, even claiming the second's pid, only touches the first spawn.
+      mocks.control.onReportedSession(firstToken, 'pi-session-x', { ...piMetadata, hostPid: 888 });
+      expect(mocks.children().find((child: any) => child.pid === 888)?.happySessionId).toBeUndefined();
+    });
+
+    it('forgets the spawn when tmux fails to start it', async () => {
+      mocks.spawnInTmux.mockResolvedValue({ success: false, error: 'boom' });
+      mocks.readCredentials.mockResolvedValue(secret);
+      const pending = spawnPi();
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      expect(await pending).toMatchObject({ type: 'error' });
+      const ticket = mocks.spawnInTmux.mock.calls[0][2].HAPPY_SESSION_TICKET;
+      expect(await mocks.control.exchangeSessionTicket(ticket)).toBeNull();
+    });
+  });
+
   it('expands ~ in the extension path', async () => {
     mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath: "~/it's/index.ts" });
     const pending = spawnPi();
@@ -367,6 +458,22 @@ describe('daemon pi spawn', () => {
       // /new keeps the pid and replaces the tracked session.
       mocks.webhook('pi-session-2', winMetadata);
       expect(mocks.children().find((child: any) => child.pid === 4242)).toMatchObject({ happySessionId: 'pi-session-2' });
+    });
+
+    it('adopts the pid through the report token, ignoring directory matching', async () => {
+      mocks.readCredentials.mockResolvedValue({ token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array([1]) } });
+      const pending = spawnWin();
+      await vi.waitFor(() => expect(mocks.startPiConsole).toHaveBeenCalledTimes(1));
+      const env = mocks.startPiConsole.mock.calls[0][2];
+      expect(env.HAPPY_SESSION_TICKET).toMatch(/^[0-9a-f]{64}$/);
+      const { reportToken } = await mocks.control.exchangeSessionTicket(env.HAPPY_SESSION_TICKET);
+
+      expect(mocks.control.onReportedSession(reportToken, 'pi-session-1', { ...winMetadata, path: String.raw`C:\elsewhere` })).toBe(true);
+      expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+      expect(mocks.children().find((child: any) => child.pid === 4242)).toMatchObject({ startedBy: 'daemon', spawnedAgent: 'pi', happySessionId: 'pi-session-1' });
+      // The spawn is no longer pending: a later bearer report in that directory is not adopted.
+      mocks.webhook('other', { ...winMetadata, hostPid: 5555 });
+      expect(mocks.children().find((child: any) => child.pid === 5555)?.startedBy).not.toBe('daemon');
     });
 
     it('returns the start error', async () => {
