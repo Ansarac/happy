@@ -8,12 +8,14 @@ const {
     mockStartSessionSandbox,
     mockWrapCommand,
     mockSandboxCleanup,
+    mockSandboxEnv,
 } = vi.hoisted(() => ({
     mockSpawn: vi.fn(),
     mockClaudeFindLastSession: vi.fn(),
     mockStartSessionSandbox: vi.fn(),
     mockWrapCommand: vi.fn(),
     mockSandboxCleanup: vi.fn(),
+    mockSandboxEnv: vi.fn(),
 }));
 
 vi.mock('cross-spawn', () => ({
@@ -75,6 +77,7 @@ const sandboxConfig = {
     allowedDomains: [],
     deniedDomains: [],
     allowLocalBinding: true,
+    allowEnv: [],
 };
 
 describe('claudeLocal --continue handling', () => {
@@ -107,9 +110,10 @@ describe('claudeLocal --continue handling', () => {
         vi.clearAllMocks();
         mockWrapCommand.mockResolvedValue('wrapped claude command');
         mockSandboxCleanup.mockResolvedValue(undefined);
+        mockSandboxEnv.mockImplementation((_base: unknown, explicit?: Record<string, string>) => ({ FILTERED: '1', ...explicit }));
         mockStartSessionSandbox.mockImplementation(async (config?: { enabled?: boolean }) => (
             config?.enabled
-                ? { enforced: enforcedSandbox, wrap: mockWrapCommand, cleanup: mockSandboxCleanup }
+                ? { enforced: enforcedSandbox, wrap: mockWrapCommand, env: mockSandboxEnv, cleanup: mockSandboxCleanup }
                 : null
         ));
     });
@@ -286,15 +290,18 @@ describe('claudeLocal --continue handling', () => {
             claudeArgs: [],
             sandboxConfig,
             onSandboxEnforced,
+            claudeEnvVars: { CHOSEN_BY_USER: '1' },
         });
 
         expect(mockStartSessionSandbox).toHaveBeenCalledWith(sandboxConfig, '/tmp/workspace', 'claude-local');
+        // Claude gets the sandbox-filtered env (plus --claude-env), never process.env wholesale.
+        expect(mockSandboxEnv).toHaveBeenCalledWith(expect.objectContaining({ CHOSEN_BY_USER: '1' }), { CHOSEN_BY_USER: '1' });
         expect(mockWrapCommand).toHaveBeenCalledWith(expect.stringContaining('--dangerously-skip-permissions'));
         expect(onSandboxEnforced).toHaveBeenCalledWith(enforcedSandbox);
         expect(mockSpawn).toHaveBeenCalledWith(
             'wrapped claude command',
             [],
-            expect.objectContaining({ shell: true, cwd: '/tmp/workspace' }),
+            expect.objectContaining({ shell: true, cwd: '/tmp/workspace', env: { FILTERED: '1', CHOSEN_BY_USER: '1' } }),
         );
         expect(mockSandboxCleanup).toHaveBeenCalledTimes(1);
     });

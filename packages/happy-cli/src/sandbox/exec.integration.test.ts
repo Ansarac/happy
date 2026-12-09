@@ -13,7 +13,7 @@ import { projectPath } from '@/projectPath';
 import { SandboxConfigSchema } from '@/persistence';
 import { checkSessionSandbox } from './session';
 
-const config = SandboxConfigSchema.parse({ enabled: true, sessionIsolation: 'strict', networkMode: 'allowed' });
+const config = SandboxConfigSchema.parse({ enabled: true, sessionIsolation: 'strict', networkMode: 'allowed', allowEnv: ['MY_TOOL_*'] });
 const cli = join(projectPath(), 'dist', 'index.mjs');
 
 function hasCommand(command: string): boolean {
@@ -62,6 +62,12 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             PI_HAPPY: '1',
             GITHUB_TOKEN: 'gh-secret',
             SSH_AUTH_SOCK: '/tmp/agent.sock',
+            KRB5CCNAME: join(root, 'no-such-krb5cc'),
+            DATABRICKS_TOKEN: 'dbx-secret',
+            PI_VOICE_TOKEN: 'voice-secret',
+            COPILOT_TOKEN: 'copilot-secret',
+            MY_TOOL_FLAG: '1',
+            UNLISTED_THING: '1',
         };
     });
 
@@ -77,7 +83,7 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
         );
     }
 
-    it('passes the ticket and HAPPY_* env into the child but denies the happy home, and strips secrets', () => {
+    it('passes the ticket and HAPPY_* env into the child but denies the happy home, and passes only allowlisted variables', () => {
         const script = `
             const fs = require('fs');
             const readable = (path) => { try { fs.readFileSync(path); return true; } catch { return false; } };
@@ -90,8 +96,8 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 startedBy: e.HAPPY_STARTED_BY,
                 piHappy: e.PI_HAPPY,
                 homeDir: e.HAPPY_HOME_DIR === ${JSON.stringify(happyHome)},
-                githubToken: 'GITHUB_TOKEN' in e,
-                sshAuthSock: 'SSH_AUTH_SOCK' in e,
+                absent: ['GITHUB_TOKEN', 'SSH_AUTH_SOCK', 'KRB5CCNAME', 'DATABRICKS_TOKEN', 'PI_VOICE_TOKEN', 'UNLISTED_THING'].filter((name) => name in e),
+                present: ['PATH', 'HOME', 'COPILOT_TOKEN', 'MY_TOOL_FLAG'].filter((name) => name in e),
                 accessKeyReadable: readable(${JSON.stringify(join(happyHome, 'access.key'))}),
                 settingsReadable: readable(${JSON.stringify(join(happyHome, 'settings.json'))}),
                 happyHomeListable: listable(${JSON.stringify(happyHome)}),
@@ -110,8 +116,8 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             startedBy: 'daemon',
             piHappy: '1',
             homeDir: true,
-            githubToken: false,
-            sshAuthSock: false,
+            absent: [],
+            present: ['PATH', 'HOME', 'COPILOT_TOKEN', 'MY_TOOL_FLAG'],
             accessKeyReadable: false,
             settingsReadable: false,
             happyHomeListable: false,

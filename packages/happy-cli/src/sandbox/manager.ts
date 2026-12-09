@@ -60,8 +60,13 @@ export function getLinuxGlobPatternWarnings(): string[] {
     return SandboxManager.getLinuxGlobPatternWarnings();
 }
 
+/**
+ * The inner shell is `sh`, not the runtime's default bash: a non-interactive
+ * bash whose stdin is a socket (every node pipe is one) sources ~/.bashrc,
+ * which would put whatever that exports back into the filtered environment.
+ */
 export async function wrapCommand(command: string): Promise<string> {
-    return SandboxManager.wrapWithSandbox(command);
+    return SandboxManager.wrapWithSandbox(command, 'sh');
 }
 
 export async function wrapForMcpTransport(
