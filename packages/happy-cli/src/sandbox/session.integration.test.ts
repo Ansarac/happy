@@ -108,16 +108,20 @@ describe.skipIf(!supported)('real session sandbox', () => {
         expect(allowed.stdout).toContain('rc=0');
     });
 
-    it('strips secrets from the environment, even when not sanitized by the caller', async () => {
-        const dirty = { ...process.env, GITHUB_TOKEN: 'g', SSH_AUTH_SOCK: '/s', AWS_SECRET_ACCESS_KEY: 'a', HAPPY_SESSION_TICKET: 'ticket' };
+    it('passes only allowlisted variables into the sandbox', async () => {
+        const dirty = {
+            ...process.env,
+            DATABRICKS_TOKEN: 'd', PI_VOICE_TOKEN: 'v', GITHUB_TOKEN: 'g', SSH_AUTH_SOCK: '/s', AWS_SECRET_ACCESS_KEY: 'a',
+            COPILOT_TOKEN: 'copilot', HAPPY_SESSION_TICKET: 'ticket',
+        };
 
-        const sanitized = await run('env', sandbox!.env(dirty));
-        const raw = await run('env', dirty);
+        const result = await run('env', sandbox!.env(dirty));
 
-        for (const output of [sanitized.stdout, raw.stdout]) {
-            expect(output).not.toMatch(/^(GITHUB_TOKEN|SSH_AUTH_SOCK|AWS_SECRET_ACCESS_KEY)=/m);
-        }
-        expect(sanitized.stdout).toMatch(/^HAPPY_SESSION_TICKET=ticket$/m);
+        expect(result.stdout).not.toMatch(/^(DATABRICKS_TOKEN|PI_VOICE_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK|KRB5CCNAME|AWS_SECRET_ACCESS_KEY)=/m);
+        expect(result.stdout).toMatch(/^HAPPY_SESSION_TICKET=ticket$/m);
+        expect(result.stdout).toMatch(/^COPILOT_TOKEN=copilot$/m);
+        expect(result.stdout).toMatch(/^PATH=/m);
+        expect(result.stdout).toMatch(/^HOME=/m);
     });
 
     it('refuses a second, different session in this process', async () => {

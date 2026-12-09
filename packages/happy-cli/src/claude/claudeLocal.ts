@@ -323,7 +323,9 @@ export async function claudeLocal(opts: {
                         stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
                         signal: opts.abort,
                         cwd: opts.path,
-                        env,
+                        // The sandboxed Claude gets only allowlisted variables, plus the ones
+                        // chosen explicitly with --claude-env.
+                        env: sandbox ? sandbox.env(env, opts.claudeEnvVars) : env,
                         shell: spawnWithShell,
                         windowsHide: true,
                     },

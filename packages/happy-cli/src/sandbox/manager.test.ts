@@ -70,6 +70,7 @@ describe('sandbox manager', () => {
             allowedDomains: [],
             deniedDomains: [],
             allowLocalBinding: true,
+            allowEnv: [],
         };
 
         const cleanup = await initializeSandbox(sandboxConfig, '/workspace/session');
@@ -93,6 +94,7 @@ describe('sandbox manager', () => {
             allowedDomains: [],
             deniedDomains: [],
             allowLocalBinding: false,
+            allowEnv: [],
         };
 
         await initializeSandbox(sandboxConfig, '/workspace/session');
@@ -135,10 +137,10 @@ describe('sandbox manager', () => {
         expect(getLinuxGlobPatternWarnings()).toEqual(['/a/*']);
     });
 
-    it('wrapCommand delegates to SandboxManager.wrapWithSandbox', async () => {
+    it('wrapCommand delegates to SandboxManager.wrapWithSandbox with sh (bash would source ~/.bashrc on a socket stdin)', async () => {
         const wrapped = await wrapCommand('node script.js');
 
-        expect(mockWrapWithSandbox).toHaveBeenCalledWith('node script.js');
+        expect(mockWrapWithSandbox).toHaveBeenCalledWith('node script.js', 'sh');
         expect(wrapped).toBe('sandbox wrapped command');
     });
 
@@ -147,7 +149,7 @@ describe('sandbox manager', () => {
 
         const wrapped = await wrapForMcpTransport('codex', ['mcp-server']);
 
-        expect(mockWrapWithSandbox).toHaveBeenCalledWith('codex mcp-server');
+        expect(mockWrapWithSandbox).toHaveBeenCalledWith('codex mcp-server', 'sh');
         expect(wrapped).toEqual({
             command: 'sh',
             args: ['-c', 'sandbox codex command'],

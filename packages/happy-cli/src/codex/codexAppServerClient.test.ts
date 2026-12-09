@@ -6,12 +6,14 @@ const {
     mockStartSessionSandbox,
     mockWrap,
     mockSandboxCleanup,
+    mockSandboxEnv,
     mockSpawn,
 } = vi.hoisted(() => ({
     mockExecSync: vi.fn(),
     mockStartSessionSandbox: vi.fn(),
     mockWrap: vi.fn(),
     mockSandboxCleanup: vi.fn(),
+    mockSandboxEnv: vi.fn(),
     mockSpawn: vi.fn(),
 }));
 
@@ -110,6 +112,7 @@ const sandboxConfig: SandboxConfig = {
     allowedDomains: [],
     deniedDomains: [],
     allowLocalBinding: true,
+    allowEnv: [],
 };
 
 const enforcedSandbox = {
@@ -130,9 +133,10 @@ describe('CodexAppServerClient sandbox integration', () => {
         mockExecSync.mockReturnValue('codex-cli 0.153.0');
         mockWrap.mockResolvedValue('wrapped codex app-server');
         mockSandboxCleanup.mockResolvedValue(undefined);
+        mockSandboxEnv.mockReturnValue({ FILTERED: '1' });
         mockStartSessionSandbox.mockImplementation(async (config: SandboxConfig | undefined) => (
             config?.enabled
-                ? { enforced: enforcedSandbox, wrap: mockWrap, cleanup: mockSandboxCleanup }
+                ? { enforced: enforcedSandbox, wrap: mockWrap, env: mockSandboxEnv, cleanup: mockSandboxCleanup }
                 : null
         ));
         mockSpawn.mockImplementation(() => createMockProcess());
@@ -182,11 +186,15 @@ describe('CodexAppServerClient sandbox integration', () => {
             ['-c', 'wrapped codex app-server'],
             expect.objectContaining({
                 env: expect.objectContaining({
+                    FILTERED: '1',
                     CODEX_SANDBOX: 'seatbelt',
                     RUST_LOG: expect.stringContaining('codex_core::rollout::list=off'),
                 }),
             }),
         );
+        // the env comes from the sandbox allowlist, not process.env wholesale
+        expect(mockSandboxEnv).toHaveBeenCalledWith(process.env);
+        expect(mockSpawn.mock.calls[0]?.[2].env).not.toHaveProperty('PATH');
         expect(client.sandboxEnabled).toBe(true);
         expect(client.enforcedSandbox).toEqual(enforcedSandbox);
 
@@ -253,6 +261,8 @@ describe('CodexAppServerClient sandbox integration', () => {
 
     it('appends rollout log filter to existing RUST_LOG', async () => {
         process.env.RUST_LOG = 'info,codex_core=warn';
+        // RUST_LOG is not on the default allowlist; a user who adds it to allowEnv keeps it.
+        mockSandboxEnv.mockImplementation((base: Record<string, string>) => ({ RUST_LOG: base.RUST_LOG }));
         const { CodexAppServerClient } = await import('./codexAppServerClient');
         const client = new CodexAppServerClient(sandboxConfig);
 

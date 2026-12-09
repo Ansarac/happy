@@ -635,8 +635,9 @@ export class CodexAppServerClient {
         }
 
         // Build env — same filtering as the old MCP client
+        // With the sandbox on, only allowlisted variables are passed on.
         const env: Record<string, string> = {};
-        for (const [key, value] of Object.entries(process.env)) {
+        for (const [key, value] of Object.entries(sandbox ? sandbox.env(process.env) : process.env)) {
             if (typeof value === 'string') env[key] = value;
         }
         // Mute noisy rollout list logging
