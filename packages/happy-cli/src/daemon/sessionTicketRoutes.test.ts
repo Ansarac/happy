@@ -1,0 +1,99 @@
+import { expect, it, vi } from 'vitest';
+import { createDaemonControlServer } from './controlServer';
+
+vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }));
+
+const exchange = { credentials: { token: 'tok', secret: 'AQID' }, serverUrl: 'http://s', reportToken: 'r'.repeat(64), machineId: 'm1' };
+
+function setup() {
+  const callbacks = {
+    getChildren: vi.fn(() => []), stopSession: vi.fn(), onHappySessionWebhook: vi.fn(),
+    spawnSession: vi.fn(async () => ({ type: 'success' as const, sessionId: 'test' })),
+    requestShutdown: vi.fn(),
+    exchangeSessionTicket: vi.fn(async (ticket: string) => ticket === 'good-ticket' ? exchange : null),
+    isReportToken: vi.fn((token: string) => token === exchange.reportToken),
+    onReportedSession: vi.fn(() => true),
+  };
+  return { callbacks, ...createDaemonControlServer(callbacks) };
+}
+const report = { sessionId: 's1', metadata: { hostPid: 2, flavor: 'pi' } };
+
+it('/session-ticket needs no bearer; the ticket alone authenticates it', async () => {
+  const { app, callbacks } = setup();
+  try {
+    const ok = await app.inject({ method: 'POST', url: '/session-ticket', payload: { ticket: 'good-ticket' } });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(ok.json()).toEqual(exchange);
+
+    const bad = await app.inject({ method: 'POST', url: '/session-ticket', payload: { ticket: 'used-or-unknown' } });
+    expect(bad.statusCode).toBe(401);
+    expect(bad.json()).toEqual({ error: 'Invalid ticket' });
+    expect(callbacks.exchangeSessionTicket).toHaveBeenCalledTimes(2);
+  } finally { await app.close(); }
+});
+
+it('answers every ticket failure the same, and 401 when the daemon has no ticket support', async () => {
+  const { app, callbacks } = setup();
+  try {
+    callbacks.exchangeSessionTicket.mockResolvedValueOnce(null);
+    const a = await app.inject({ method: 'POST', url: '/session-ticket', payload: { ticket: 'expired' } });
+    const b = await app.inject({ method: 'POST', url: '/session-ticket', payload: { ticket: 'unknown' } });
+    expect([a.statusCode, a.body]).toEqual([b.statusCode, b.body]);
+  } finally { await app.close(); }
+  const bare = createDaemonControlServer({ getChildren: () => [], stopSession: vi.fn(), spawnSession: vi.fn() as any, requestShutdown: vi.fn(), onHappySessionWebhook: vi.fn() });
+  try {
+    expect((await bare.app.inject({ method: 'POST', url: '/session-ticket', payload: { ticket: 'x' } })).statusCode).toBe(401);
+  } finally { await bare.app.close(); }
+});
+
+it('GET and other methods on /session-ticket stay behind the bearer', async () => {
+  const { app } = setup();
+  try {
+    expect((await app.inject({ method: 'GET', url: '/session-ticket' })).statusCode).toBe(401);
+  } finally { await app.close(); }
+});
+
+it('a report token admits /session-started only, and the report is matched by token', async () => {
+  const { app, callbacks } = setup();
+  const headers = { 'x-happy-report-token': exchange.reportToken };
+  try {
+    const ok = await app.inject({ method: 'POST', url: '/session-started', headers, payload: report });
+    expect(ok.statusCode).toBe(200);
+    expect(callbacks.onReportedSession).toHaveBeenCalledWith(exchange.reportToken, 's1', report.metadata, undefined);
+    expect(callbacks.onHappySessionWebhook).not.toHaveBeenCalled();
+
+    for (const url of ['/status', '/list', '/stop', '/spawn-session', '/stop-session']) {
+      const r = await app.inject({ method: 'POST', url, headers, payload: { directory: '.', sessionId: 'x' } });
+      expect(r.statusCode).toBe(401);
+    }
+    expect(callbacks.spawnSession).not.toHaveBeenCalled();
+    expect(callbacks.stopSession).not.toHaveBeenCalled();
+    expect(callbacks.requestShutdown).not.toHaveBeenCalled();
+  } finally { await app.close(); }
+});
+
+it('rejects an unknown report token, and a known one the daemon cannot match to a spawn', async () => {
+  const { app, callbacks } = setup();
+  try {
+    const unknown = await app.inject({ method: 'POST', url: '/session-started', headers: { 'x-happy-report-token': 'nope' }, payload: report });
+    expect(unknown.statusCode).toBe(401);
+    callbacks.onReportedSession.mockReturnValueOnce(false);
+    const unmatched = await app.inject({ method: 'POST', url: '/session-started', headers: { 'x-happy-report-token': exchange.reportToken }, payload: report });
+    expect(unmatched.statusCode).toBe(401);
+    expect(callbacks.onHappySessionWebhook).not.toHaveBeenCalled();
+  } finally { await app.close(); }
+});
+
+it('a bearer caller keeps pid matching even when it also sends a report token', async () => {
+  const { app, controlToken, callbacks } = setup();
+  try {
+    const r = await app.inject({
+      method: 'POST', url: '/session-started',
+      headers: { authorization: `Bearer ${controlToken}`, 'x-happy-report-token': exchange.reportToken }, payload: report,
+    });
+    expect(r.statusCode).toBe(200);
+    expect(callbacks.onHappySessionWebhook).toHaveBeenCalledWith('s1', report.metadata, undefined);
+    expect(callbacks.onReportedSession).not.toHaveBeenCalled();
+  } finally { await app.close(); }
+});

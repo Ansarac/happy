@@ -16,6 +16,10 @@ export const SESSION_SCOPED_ENV_KEYS = [
     'HAPPY_FORK_CODEX_THREAD_ID',
     'HAPPY_SIDE_CHAT',
     'CODEX_THREAD_ID',
+    // A pi spawn's single-use credential ticket and the control port it is
+    // redeemed on (see sessionTickets.ts); a launch that needs them passes them.
+    'HAPPY_SESSION_TICKET',
+    'HAPPY_DAEMON_PORT',
 ] as const;
 
 /**

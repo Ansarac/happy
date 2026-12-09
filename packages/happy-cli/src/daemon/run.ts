@@ -14,11 +14,12 @@ import { startCaffeinate, stopCaffeinate } from '@/utils/caffeinate';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
-import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, markSessionStopped, readSettings } from '@/persistence';
+import { writeDaemonState, DaemonLocallyPersistedState, readDaemonState, acquireDaemonLock, releaseDaemonLock, readPersistedSessions, persistSession, markSessionStopped, readSettings, readCredentials } from '@/persistence';
 import type { PersistedSession } from '@/persistence';
 
 import { cleanupDaemonState, isDaemonRunningCurrentlyInstalledHappyVersion, stopDaemon } from './controlClient';
 import { startDaemonControlServer } from './controlServer';
+import { createSessionTicketRegistry, credentialsToAccessKeyJson } from './sessionTickets';
 import { statSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { projectPath } from '@/projectPath';
@@ -264,6 +265,46 @@ export async function startDaemon(): Promise<void> {
       spawn.adopt(pid);
     };
 
+    // Tickets of pi spawns (see sessionTickets.ts). A spawn's pid is the one the
+    // daemon tracks (tmux pane pid), which is not the pid pi reports from inside
+    // a pid namespace; `adoptPid` is set only for a console spawn, which has no
+    // pid until its first report.
+    interface PiSpawnRecord { pid?: number; adoptPid?: (pid: number) => void }
+    const piSpawnTickets = createSessionTicketRegistry<PiSpawnRecord>();
+    const livePiSpawns = new Set<PiSpawnRecord>();
+    const issuePiTicketEnv = (spawn: PiSpawnRecord): Record<string, string> => {
+      livePiSpawns.add(spawn);
+      return {
+        HAPPY_SESSION_TICKET: piSpawnTickets.issue(spawn).ticket,
+        HAPPY_DAEMON_PORT: String(controlPort),
+      };
+    };
+    const releasePiSpawn = (spawn: PiSpawnRecord) => {
+      livePiSpawns.delete(spawn);
+      piSpawnTickets.release(spawn);
+    };
+
+    // A report authenticated by a report token is matched to its spawn by the
+    // token, never by the reported hostPid.
+    const onReportedSession = (reportToken: string, sessionId: string, sessionMetadata: Metadata, encryption?: SessionEncryptionData): boolean => {
+      const spawn = piSpawnTickets.spawnForReportToken(reportToken);
+      if (!spawn) {
+        return false;
+      }
+      if (spawn.pid === undefined) {
+        const reportedPid = sessionMetadata.hostPid;
+        if (!spawn.adoptPid || !reportedPid || pidToTrackedSession.has(reportedPid)) {
+          return false;
+        }
+        spawn.adoptPid(reportedPid);
+      }
+      trackHappySessionWebhook(pidToTrackedSession, pidToAwaiter, sessionId, { ...sessionMetadata, hostPid: spawn.pid }, encryption, {
+        registeringPids,
+        sessionIdToFinishedSession,
+      });
+      return true;
+    };
+
     // Handle webhook from happy session reporting itself
     const onHappySessionWebhook = (sessionId: string, sessionMetadata: Metadata, encryption?: SessionEncryptionData) => {
       adoptConsolePiSpawn(sessionMetadata);
@@ -394,9 +435,13 @@ export async function startDaemon(): Promise<void> {
       }
 
       const piArgs = buildPiDefaultArgs(options);
+      const spawnRecord: PiSpawnRecord = {};
+      const ticketEnv = issuePiTicketEnv(spawnRecord);
+      // The ticket keys are scoped to this launch: pass them to the sanitizer so
+      // its `unset` keeps them for this window and clears them everywhere else.
       const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(
         `exec pi --happy${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`,
-        extraEnv,
+        { ...extraEnv, ...ticketEnv },
       );
       const tmuxEnv: Record<string, string> = {};
       const childEnv: NodeJS.ProcessEnv = {
@@ -404,6 +449,7 @@ export async function startDaemon(): Promise<void> {
         HAPPY_HOME_DIR: configuration.happyHomeDir,
         HAPPY_SERVER_URL: configuration.serverUrl,
         HAPPY_STARTED_BY: 'daemon',
+        ...ticketEnv,
       };
       for (const [key, value] of Object.entries(childEnv)) {
         if (value !== undefined) {
@@ -418,10 +464,15 @@ export async function startDaemon(): Promise<void> {
       }, tmuxEnv);
 
       if (!tmuxResult.success) {
+        releasePiSpawn(spawnRecord);
         logger.debug(`[DAEMON RUN] Failed to spawn pi in tmux: ${tmuxResult.error}`);
         return { type: 'error', errorMessage: `Failed to start pi in tmux: ${tmuxResult.error ?? 'unknown error'}` };
       }
       logger.debug(`[DAEMON RUN] Spawned pi in tmux: ${tmuxResult.sessionId}, PID: ${tmuxResult.pid}`);
+      spawnRecord.pid = tmuxResult.pid;
+      if (!tmuxResult.pid) {
+        releasePiSpawn(spawnRecord);
+      }
       return trackTmuxSpawn(tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi');
     };
 
@@ -438,11 +489,13 @@ export async function startDaemon(): Promise<void> {
         ...(extensionPath ? ['-e', extensionPath] : []),
         ...buildPiDefaultArgs(options, (value) => value),
       ];
+      const spawnRecord: PiSpawnRecord = {};
       const env: NodeJS.ProcessEnv = {
         ...buildSessionChildEnvironment(ambientEnvironment, extraEnv),
         HAPPY_HOME_DIR: configuration.happyHomeDir,
         HAPPY_SERVER_URL: configuration.serverUrl,
         HAPPY_STARTED_BY: 'daemon',
+        ...issuePiTicketEnv(spawnRecord),
       };
 
       return new Promise((resolve) => {
@@ -470,6 +523,12 @@ export async function startDaemon(): Promise<void> {
           const index = pendingConsolePiSpawns.indexOf(pending);
           if (index !== -1) pendingConsolePiSpawns.splice(index, 1);
         };
+        // A report that names its spawn by report token adopts the pid itself.
+        spawnRecord.adoptPid = (pid: number) => {
+          forget();
+          spawnRecord.pid = pid;
+          pending.adopt(pid);
+        };
         const timeout = setTimeout(() => {
           forget();
           logger.debug(`[DAEMON RUN] Session webhook timeout for pi in a console window (${options.directory})`);
@@ -485,6 +544,7 @@ export async function startDaemon(): Promise<void> {
           if (!started.success) {
             clearTimeout(timeout);
             forget();
+            releasePiSpawn(spawnRecord);
             logger.debug(`[DAEMON RUN] Failed to open pi in a console window: ${started.error}`);
             resolve({ type: 'error', errorMessage: `Failed to start pi in a console window: ${started.error}` });
           }
@@ -1153,6 +1213,9 @@ export async function startDaemon(): Promise<void> {
     // Handle child process exit — preserve session data for resume
     const onChildExited = (pid: number) => {
       pidToSpawnFailure.get(pid)?.(`Session process ${pid} exited before connecting.`);
+      for (const spawn of livePiSpawns) {
+        if (spawn.pid === pid) releasePiSpawn(spawn);
+      }
       stoppingPids.delete(pid);
       registeringPids.delete(pid);
       const session = pidToTrackedSession.get(pid);
@@ -1176,6 +1239,25 @@ export async function startDaemon(): Promise<void> {
       spawnSession,
       requestShutdown: () => requestShutdown('happy-cli'),
       onHappySessionWebhook,
+      isReportToken: (token) => piSpawnTickets.spawnForReportToken(token) !== null,
+      onReportedSession,
+      exchangeSessionTicket: async (ticket) => {
+        const redeemed = piSpawnTickets.redeem(ticket);
+        if (!redeemed) {
+          return null;
+        }
+        const accessKey = await readCredentials();
+        if (!accessKey) {
+          logger.debug('[DAEMON RUN] Session ticket redeemed but no credentials are stored');
+          return null;
+        }
+        return {
+          credentials: credentialsToAccessKeyJson(accessKey),
+          serverUrl: configuration.serverUrl,
+          reportToken: redeemed.reportToken,
+          machineId,
+        };
+      },
       getConnectionStatus: () => ({
         machineId,
         cliVersion: configuration.currentCliVersion,
