@@ -14,11 +14,9 @@ const {
     mockInitialize,
     mockWrapWithSandbox,
     mockReset,
-    mockIsSandboxingEnabled,
     mockGetLinuxGlobPatternWarnings,
     mockBuildSandboxRuntimeConfig,
 } = vi.hoisted(() => ({
-    mockIsSandboxingEnabled: vi.fn(),
     mockGetLinuxGlobPatternWarnings: vi.fn(),
     mockInitialize: vi.fn(),
     mockWrapWithSandbox: vi.fn(),
@@ -31,7 +29,6 @@ vi.mock('@anthropic-ai/sandbox-runtime', () => ({
         initialize: mockInitialize,
         wrapWithSandbox: mockWrapWithSandbox,
         reset: mockReset,
-        isSandboxingEnabled: mockIsSandboxingEnabled,
         getLinuxGlobPatternWarnings: mockGetLinuxGlobPatternWarnings,
     },
 }));
@@ -113,6 +110,17 @@ describe('sandbox manager', () => {
         expect(mockReset).toHaveBeenCalledTimes(1);
     });
 
+    it('tracks liveness across initialize, cleanup and failed initialize', async () => {
+        const initialized = await initializeSandboxWithConfig({ enabled: true } as SandboxConfig, '/x');
+        expect(isSandboxInitialized()).toBe(true);
+        await initialized.cleanup();
+        expect(isSandboxInitialized()).toBe(false);
+
+        mockInitialize.mockRejectedValueOnce(new Error('boom'));
+        await expect(initializeSandboxWithConfig({ enabled: true } as SandboxConfig, '/x')).rejects.toThrow('boom');
+        expect(isSandboxInitialized()).toBe(false);
+    });
+
     it('propagates initialize failures', async () => {
         mockInitialize.mockRejectedValueOnce(new Error('socat missing'));
 
@@ -121,10 +129,9 @@ describe('sandbox manager', () => {
     });
 
     it('exposes singleton state and glob warnings from the runtime', () => {
-        mockIsSandboxingEnabled.mockReturnValue(true);
         mockGetLinuxGlobPatternWarnings.mockReturnValue(['/a/*']);
 
-        expect(isSandboxInitialized()).toBe(true);
+        expect(isSandboxInitialized()).toBe(false);
         expect(getLinuxGlobPatternWarnings()).toEqual(['/a/*']);
     });
 

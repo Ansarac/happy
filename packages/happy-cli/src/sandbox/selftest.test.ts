@@ -1,0 +1,93 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatSelftestTable, runSandboxSelftest, type SelftestResult } from './selftest';
+
+const { mockStart } = vi.hoisted(() => ({ mockStart: vi.fn() }));
+
+vi.mock('./session', async () => {
+    const actual = await vi.importActual<typeof import('./session')>('./session');
+    return { ...actual, startSessionSandbox: mockStart };
+});
+
+import { SandboxUnavailableError } from './session';
+
+describe('runSandboxSelftest', () => {
+    const realHome = process.env.HOME;
+    let fakeHome: string;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        // The unconfined probe really writes to $HOME; point it at a scratch dir.
+        fakeHome = mkdtempSync(join(tmpdir(), 'happy-selftest-home-'));
+        process.env.HOME = fakeHome;
+    });
+
+    afterEach(() => {
+        process.env.HOME = realHome;
+        rmSync(fakeHome, { recursive: true, force: true });
+    });
+
+    it('reports unavailable (not ok) when the sandbox cannot start', async () => {
+        mockStart.mockRejectedValue(new SandboxUnavailableError('socat not installed: sudo apt install socat', 'exec'));
+
+        const result = await runSandboxSelftest();
+
+        expect(result.ok).toBe(false);
+        expect(result.available).toBe(false);
+        expect(result.reason).toContain('socat not installed');
+        expect(result.probes).toEqual([]);
+        expect(formatSelftestTable(result)).toContain('SANDBOX UNAVAILABLE');
+    });
+
+    it('forces enabled and merges the given config over strict defaults', async () => {
+        mockStart.mockRejectedValue(new SandboxUnavailableError('x'));
+
+        await runSandboxSelftest({ config: { networkMode: 'blocked', enabled: false } });
+
+        const config = mockStart.mock.calls[0]?.[0];
+        expect(config).toMatchObject({ enabled: true, networkMode: 'blocked', sessionIsolation: 'strict' });
+        expect(mockStart.mock.calls[0]?.[2]).toBe('exec');
+    });
+
+    it('fails the probes when the "sandbox" does not actually confine anything', async () => {
+        // An identity wrapper: the command runs unconfined with the raw environment.
+        mockStart.mockResolvedValue({
+            enforced: { enforced: true, platform: 'linux', networkMode: 'allowed', denyRead: [], allowWrite: [], unixSocketsBlocked: true },
+            wrap: async (command: string) => command,
+            env: (base: Record<string, string>) => ({ ...base }),
+            cleanup: vi.fn(async () => {}),
+        });
+
+        const result = await runSandboxSelftest({ timeoutMs: 10_000 });
+
+        expect(result.available).toBe(true);
+        expect(result.ok).toBe(false);
+        const failed = result.probes.filter((probe) => probe.status === 'fail').map((probe) => probe.id);
+        expect(failed).toContain('unix-connect-blocked:host-socket');
+        expect(failed).toContain('write-denied:home');
+        expect(failed).toContain('env-clean');
+        expect(failed).toContain('env-runtime-deny');
+        // writing the workspace is allowed everywhere, so that one passes
+        expect(result.probes.find((probe) => probe.id === 'write-allowed:workspace')?.status).toBe('pass');
+    }, 60_000);
+
+    it('formats a table with a summary line', () => {
+        const result: SelftestResult = {
+            ok: false,
+            available: true,
+            probes: [
+                { id: 'a', description: 'cannot read ~/.ssh', status: 'pass', detail: 'DENIED' },
+                { id: 'b', description: 'no env', status: 'fail', detail: 'present: GITHUB_TOKEN' },
+                { id: 'c', description: 'skipped one', status: 'skip', detail: 'not present' },
+            ],
+        };
+
+        const table = formatSelftestTable(result);
+
+        expect(table).toContain('PASS');
+        expect(table).toContain('FAIL');
+        expect(table).toContain('FAILED: 1 passed, 1 failed, 1 skipped');
+    });
+});

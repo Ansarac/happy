@@ -16,7 +16,7 @@ function hasCommand(command: string): boolean {
 }
 
 describe('sandbox network integration', () => {
-    it.skipIf(!RUN_NETWORK_INTEGRATION)('allows outbound curl in allowed network mode', async () => {
+    it.skipIf(!RUN_NETWORK_INTEGRATION || !hasCommand('bwrap') || !hasCommand('socat'))('allows outbound curl in allowed network mode', async () => {
         if (process.platform === 'win32') {
             return;
         }
