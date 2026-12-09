@@ -47,6 +47,8 @@ import {
     type CodexEnhancedMode,
 } from './codexPrompt';
 import { discoverCodexSkillCommands } from './codexSkills';
+import { SandboxUnavailableError } from '@/sandbox/session';
+import { sessionSandboxMetadata } from '@/utils/sandboxMetadata';
 import { CodexRemoteModeState } from './remoteModeState';
 import {
     codexGoalActionCapabilities,
@@ -140,7 +142,8 @@ export async function runCodex(opts: {
 
     const settings = await readSettings();
     let machineId = settings?.machineId;
-    const sandboxConfig = opts.noSandbox ? undefined : settings?.sandboxConfig;
+    // `--no-sandbox` is a terminal choice; a daemon-spawned session (app request) can never switch the sandbox off.
+    const sandboxConfig = opts.noSandbox && opts.startedBy !== 'daemon' ? undefined : settings?.sandboxConfig;
     if (!machineId) {
         console.error(`[START] No machine ID found in settings, which is unexpected since authAndSetupMachineIfNeeded should have created it. Please report this issue on https://github.com/slopus/happy-cli/issues`);
         process.exit(1);
@@ -165,7 +168,6 @@ export async function runCodex(opts: {
         flavor: 'codex',
         machineId,
         startedBy: opts.startedBy,
-        sandbox: sandboxConfig,
         dangerouslySkipPermissions: initialPermissionMode === 'yolo' || initialPermissionMode === 'bypassPermissions',
         ...(forkedFromSessionId ? { parentSessionId: forkedFromSessionId } : {}),
         ...(forkedFromMessageId ? { forkedFromMessageId } : {}),
@@ -825,8 +827,28 @@ export async function runCodex(opts: {
 
     try {
         logger.debug('[codex]: client.connect begin');
-        await client.connect();
+        try {
+            await client.connect();
+        } catch (error) {
+            if (error instanceof SandboxUnavailableError) {
+                // Sandbox enabled but not enforceable: codex was not started. End the session with the reason.
+                logger.debug('[codex]: sandbox unavailable, refusing to start', error);
+                console.error(`\n${error.message}\n`);
+                session.sendSessionEvent({ type: 'message', message: error.message });
+                process.exitCode = 1;
+                return;
+            }
+            throw error;
+        }
         logger.debug('[codex]: client.connect done');
+        const enforcedSandbox = client.enforcedSandbox;
+        if (enforcedSandbox) {
+            // `metadata.sandbox` describes what is enforced, so it is only set now that the sandbox runs.
+            session.updateMetadata((currentMetadata) => ({
+                ...currentMetadata,
+                sandbox: sessionSandboxMetadata(enforcedSandbox, sandboxConfig, process.cwd()),
+            }));
+        }
 
         if (opts.resumeThreadId) {
             await resumeExistingThread({

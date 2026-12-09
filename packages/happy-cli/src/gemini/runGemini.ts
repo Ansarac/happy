@@ -6,6 +6,7 @@
  * communication with the Happy server and mobile app.
  */
 
+import { checkSessionSandbox } from '@/sandbox/session';
 import { render } from 'ink';
 import React from 'react';
 import { randomUUID } from 'node:crypto';
@@ -79,7 +80,8 @@ export async function runGemini(opts: {
 
   const settings = await readSettings();
   const machineId = settings?.machineId;
-  const sandboxConfig = settings?.sandboxConfig;
+  // Fail closed: gemini cannot be wrapped in the sandbox, so with the sandbox enabled it is refused.
+  await checkSessionSandbox(settings?.sandboxConfig, 'gemini');
   if (!machineId) {
     console.error(`[START] No machine ID found in settings, which is unexpected since authAndSetupMachineIfNeeded should have created it. Please report this issue on https://github.com/slopus/happy-cli/issues`);
     process.exit(1);
@@ -129,7 +131,6 @@ export async function runGemini(opts: {
     flavor: 'gemini',
     machineId,
     startedBy: opts.startedBy,
-    sandbox: sandboxConfig,
   });
   const response = await api.getOrCreateSession({ tag: sessionTag, metadata, state });
 

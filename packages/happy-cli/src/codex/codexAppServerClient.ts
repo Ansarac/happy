@@ -48,7 +48,7 @@ import type {
     McpServerElicitationRequestResponse,
 } from './codexAppServerTypes';
 import type { SandboxConfig } from '@/persistence';
-import { initializeSandbox, wrapForMcpTransport } from '@/sandbox/manager';
+import { SandboxUnavailableError, startSessionSandbox, type EnforcedSandbox, type SessionSandbox } from '@/sandbox/session';
 import packageJson from '../../package.json';
 
 type PendingRequest = {
@@ -218,8 +218,11 @@ export class CodexAppServerClient {
     private processEpoch = 0;
     private connected = false;
     private sandboxConfig?: SandboxConfig;
-    private sandboxCleanup: (() => Promise<void>) | null = null;
+    private sessionSandbox: SessionSandbox | null = null;
+    /** True once the sandbox is enforced for the running app-server process. */
     public sandboxEnabled = false;
+    /** What is enforced for the running app-server process; null when there is no sandbox. */
+    public enforcedSandbox: EnforcedSandbox | null = null;
 
     // Session state
     private _threadId: string | null = null;
@@ -609,18 +612,26 @@ export class CodexAppServerClient {
         let args = ['app-server', '--listen', 'stdio://'];
         this.sandboxEnabled = false;
 
-        if (this.sandboxConfig?.enabled && process.platform !== 'win32') {
+        this.enforcedSandbox = null;
+
+        // Fail closed: with the sandbox enabled codex only runs inside it.
+        // startSessionSandbox throws SandboxUnavailableError (also on win32) and
+        // nothing is spawned.
+        const sandbox = await startSessionSandbox(this.sandboxConfig, process.cwd(), 'codex');
+        if (sandbox) {
             try {
-                this.sandboxCleanup = await initializeSandbox(this.sandboxConfig, process.cwd());
-                const wrapped = await wrapForMcpTransport('codex', ['app-server', '--listen', 'stdio://']);
-                command = wrapped.command;
-                args = wrapped.args;
-                this.sandboxEnabled = true;
-                logger.info(`[CodexAppServer] Sandbox enabled`);
+                // `sh -c <wrapped>` is the transport shape the app-server child is spawned with.
+                const wrapped = await sandbox.wrap('codex app-server --listen stdio://');
+                command = 'sh';
+                args = ['-c', wrapped];
             } catch (error) {
-                logger.warn('[CodexAppServer] Failed to initialize sandbox; continuing without.', error);
-                this.sandboxCleanup = null;
+                await sandbox.cleanup().catch(() => {});
+                throw new SandboxUnavailableError(error instanceof Error ? error.message : String(error), 'codex');
             }
+            this.sessionSandbox = sandbox;
+            this.enforcedSandbox = sandbox.enforced;
+            this.sandboxEnabled = true;
+            logger.info(`[CodexAppServer] Sandbox enforced`);
         }
 
         // Build env — same filtering as the old MCP client
@@ -751,9 +762,10 @@ export class CodexAppServerClient {
         // Resolve pending turn completion (treat as abort)
         this.resolvePendingTurn(true);
 
-        if (this.sandboxCleanup) {
-            try { await this.sandboxCleanup(); } catch { /* ignore */ }
-            this.sandboxCleanup = null;
+        if (this.sessionSandbox) {
+            try { await this.sessionSandbox.cleanup(); } catch { /* ignore */ }
+            this.sessionSandbox = null;
+            this.enforcedSandbox = null;
         }
         this.sandboxEnabled = false;
 

@@ -3,14 +3,14 @@ import type { SandboxConfig } from '@/persistence';
 
 const {
     mockExecSync,
-    mockInitializeSandbox,
-    mockWrapForMcpTransport,
+    mockStartSessionSandbox,
+    mockWrap,
     mockSandboxCleanup,
     mockSpawn,
 } = vi.hoisted(() => ({
     mockExecSync: vi.fn(),
-    mockInitializeSandbox: vi.fn(),
-    mockWrapForMcpTransport: vi.fn(),
+    mockStartSessionSandbox: vi.fn(),
+    mockWrap: vi.fn(),
     mockSandboxCleanup: vi.fn(),
     mockSpawn: vi.fn(),
 }));
@@ -24,9 +24,9 @@ vi.mock('cross-spawn', () => ({
     spawn: mockSpawn,
 }));
 
-vi.mock('@/sandbox/manager', () => ({
-    initializeSandbox: mockInitializeSandbox,
-    wrapForMcpTransport: mockWrapForMcpTransport,
+vi.mock('@/sandbox/session', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sandbox/session')>()),
+    startSessionSandbox: mockStartSessionSandbox,
 }));
 
 vi.mock('@/ui/logger', () => ({
@@ -112,6 +112,15 @@ const sandboxConfig: SandboxConfig = {
     allowLocalBinding: true,
 };
 
+const enforcedSandbox = {
+    enforced: true as const,
+    platform: 'linux' as const,
+    networkMode: 'allowed' as const,
+    denyRead: ['~/.ssh'],
+    allowWrite: [],
+    unixSocketsBlocked: true,
+};
+
 describe('CodexAppServerClient sandbox integration', () => {
     const originalRustLog = process.env.RUST_LOG;
 
@@ -119,8 +128,13 @@ describe('CodexAppServerClient sandbox integration', () => {
         vi.clearAllMocks();
         process.env.RUST_LOG = originalRustLog;
         mockExecSync.mockReturnValue('codex-cli 0.153.0');
-        mockInitializeSandbox.mockResolvedValue(mockSandboxCleanup);
-        mockWrapForMcpTransport.mockResolvedValue({ command: 'sh', args: ['-c', 'wrapped codex app-server'] });
+        mockWrap.mockResolvedValue('wrapped codex app-server');
+        mockSandboxCleanup.mockResolvedValue(undefined);
+        mockStartSessionSandbox.mockImplementation(async (config: SandboxConfig | undefined) => (
+            config?.enabled
+                ? { enforced: enforcedSandbox, wrap: mockWrap, cleanup: mockSandboxCleanup }
+                : null
+        ));
         mockSpawn.mockImplementation(() => createMockProcess());
     });
 
@@ -161,8 +175,8 @@ describe('CodexAppServerClient sandbox integration', () => {
 
         await client.connect();
 
-        expect(mockInitializeSandbox).toHaveBeenCalledWith(sandboxConfig, process.cwd());
-        expect(mockWrapForMcpTransport).toHaveBeenCalledWith('codex', ['app-server', '--listen', 'stdio://']);
+        expect(mockStartSessionSandbox).toHaveBeenCalledWith(sandboxConfig, process.cwd(), 'codex');
+        expect(mockWrap).toHaveBeenCalledWith('codex app-server --listen stdio://');
         expect(mockSpawn).toHaveBeenCalledWith(
             'sh',
             ['-c', 'wrapped codex app-server'],
@@ -174,18 +188,44 @@ describe('CodexAppServerClient sandbox integration', () => {
             }),
         );
         expect(client.sandboxEnabled).toBe(true);
+        expect(client.enforcedSandbox).toEqual(enforcedSandbox);
 
         await client.disconnect();
     });
 
-    it('falls back to non-sandbox transport when sandbox initialization fails', async () => {
-        mockInitializeSandbox.mockRejectedValue(new Error('sandbox init failed'));
+    it('refuses to start codex when the sandbox cannot be enforced', async () => {
+        const { SandboxUnavailableError } = await import('@/sandbox/session');
+        mockStartSessionSandbox.mockRejectedValue(new SandboxUnavailableError('socat not installed', 'codex'));
         const { CodexAppServerClient } = await import('./codexAppServerClient');
         const client = new CodexAppServerClient(sandboxConfig);
 
+        await expect(client.connect()).rejects.toBeInstanceOf(SandboxUnavailableError);
+
+        // Never falls back to an unsandboxed app-server.
+        expect(mockSpawn).not.toHaveBeenCalled();
+        expect(client.sandboxEnabled).toBe(false);
+        expect(client.enforcedSandbox).toBeNull();
+    });
+
+    it('refuses and cleans up when wrapping the command fails', async () => {
+        const { SandboxUnavailableError } = await import('@/sandbox/session');
+        mockWrap.mockRejectedValue(new Error('wrap failed'));
+        const { CodexAppServerClient } = await import('./codexAppServerClient');
+        const client = new CodexAppServerClient(sandboxConfig);
+
+        await expect(client.connect()).rejects.toBeInstanceOf(SandboxUnavailableError);
+
+        expect(mockSpawn).not.toHaveBeenCalled();
+        expect(mockSandboxCleanup).toHaveBeenCalledTimes(1);
+        expect(client.sandboxEnabled).toBe(false);
+    });
+
+    it('spawns codex directly when the sandbox is disabled', async () => {
+        const { CodexAppServerClient } = await import('./codexAppServerClient');
+        const client = new CodexAppServerClient({ ...sandboxConfig, enabled: false });
+
         await client.connect();
 
-        expect(mockWrapForMcpTransport).not.toHaveBeenCalled();
         expect(mockSpawn).toHaveBeenCalledWith(
             'codex',
             ['app-server', '--listen', 'stdio://'],

@@ -431,6 +431,21 @@ describe('runAcp', () => {
     ]));
   });
 
+  it('refuses to start when the sandbox is enabled, since ACP agents cannot be sandboxed', async () => {
+    mocks.mockReadSettings.mockResolvedValueOnce({ machineId: 'machine-1', sandboxConfig: { enabled: true } } as any);
+
+    await expect(runAcp({
+      credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      agentName: 'opencode',
+      command: 'opencode',
+      args: ['acp'],
+    })).rejects.toThrow(/Sandbox is enabled but cannot be enforced for acp/);
+
+    expect(mocks.mockGetOrCreateMachine).not.toHaveBeenCalled();
+    expect(mocks.mockSetupOfflineReconnection).not.toHaveBeenCalled();
+    expect(mocks.backendState.constructorArgs).toBeNull();
+  });
+
   it('exits when backend reports terminal startup status', async () => {
     mocks.backendState.startSessionMessages = [
       { type: 'status', status: 'error', detail: 'spawn opencode ENOENT' },

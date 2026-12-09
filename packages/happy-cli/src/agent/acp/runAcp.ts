@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { checkSessionSandbox } from '@/sandbox/session';
 import { join } from 'node:path';
 import { ApiClient } from '@/api/api';
 import type { ApiSessionClient } from '@/api/apiSession';
@@ -463,6 +464,8 @@ export async function runAcp(opts: {
   if (!settings?.machineId) {
     throw new Error('No machine ID found in settings');
   }
+  // Fail closed: ACP agents cannot be wrapped in the sandbox, so with the sandbox enabled they are refused.
+  await checkSessionSandbox(settings.sandboxConfig, 'acp');
 
   await api.getOrCreateMachine({
     machineId: settings.machineId,
@@ -473,7 +476,6 @@ export async function runAcp(opts: {
     flavor: resolveSessionFlavor(opts.agentName),
     machineId: settings.machineId,
     startedBy: opts.startedBy,
-    sandbox: settings.sandboxConfig,
   });
   const response = await api.getOrCreateSession({ tag: sessionTag, metadata, state });
   if (response) {

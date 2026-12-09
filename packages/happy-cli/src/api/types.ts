@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { Update, UpdateMachineBody } from '@slopus/happy-wire';
 import { UsageSchema } from '@/claude/types'
-import type { SandboxConfig } from '@/persistence'
+import type { SessionSandboxMetadata } from '@/utils/sandboxMetadata'
 
 export {
   SessionMessageContentSchema,
@@ -335,7 +335,8 @@ export type Metadata = {
   archivedBy?: string,
   archiveReason?: string,
   flavor?: string
-  sandbox?: SandboxConfig | null
+  /** What is ENFORCED for this session (null until a sandbox is actually started), never the raw config. */
+  sandbox?: SessionSandboxMetadata | null
   dangerouslySkipPermissions?: boolean | null
   /** Lineage for sessions created via the fork / duplicate flow. */
   parentSessionId?: string

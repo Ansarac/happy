@@ -10,6 +10,7 @@
  * same session pipeline used by the other backends.
  */
 
+import { checkSessionSandbox } from '@/sandbox/session';
 import { randomUUID } from 'node:crypto';
 import React from 'react';
 import { render, type Instance as InkInstance } from 'ink';
@@ -70,6 +71,8 @@ export async function runAgy(opts: RunAgyOptions): Promise<void> {
   if (!settings?.machineId) {
     throw new Error('No machine ID found in settings');
   }
+  // Fail closed: agy cannot be wrapped in the sandbox, so with the sandbox enabled it is refused.
+  await checkSessionSandbox(settings.sandboxConfig, 'agy');
 
   await api.getOrCreateMachine({
     machineId: settings.machineId,
