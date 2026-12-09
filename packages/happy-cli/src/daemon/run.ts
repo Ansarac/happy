@@ -37,6 +37,7 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
+import { sandboxSpawnPreflight } from './sandboxPreflight';
 import { isPiHappyInstalled, PI_HAPPY_INSTALL_COMMAND } from './piInstalled';
 import { isSamePiDirectory, piRunsInConsole, PI_CONSOLE_TITLE, startPiConsole } from './piConsole';
 import { hasPersistedProcessConflict, isPidAlive, machineBootTimeMs } from './sessionLiveness';
@@ -494,6 +495,14 @@ export async function startDaemon(): Promise<void> {
     // Spawn a new session (sessionId reserved for future --resume functionality)
     const spawnSession = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[DAEMON RUN] Spawning session', options);
+
+      // Fail closed before anything is started: refuse when the sandbox is
+      // enabled and cannot be enforced for this agent, or the request tries to disable it.
+      const sandboxRefusal = await sandboxSpawnPreflight(options, (await readSettings()).sandboxConfig);
+      if (sandboxRefusal) {
+        logger.warn(`[DAEMON RUN] Refusing to spawn session: ${sandboxRefusal.errorMessage}`);
+        return sandboxRefusal;
+      }
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       let directoryCreated = false;
@@ -1023,6 +1032,21 @@ export async function startDaemon(): Promise<void> {
         const resumePermissionMode = options?.permissionMode;
         if (shouldForwardDaemonPermissionMode(metadata.flavor ?? 'claude', resumePermissionMode)) {
           launch.args.push('--permission-mode', resumePermissionMode);
+        }
+
+        // Same fail-closed gate as spawnSession: resume starts an agent too (Claude in remote mode).
+        const resumeRefusal = await sandboxSpawnPreflight(
+          {
+            directory: launch.cwd,
+            agent: launch.args[0] === 'codex' ? 'codex' : 'claude',
+            modelMode: options?.model,
+            permissionMode: resumePermissionMode,
+          },
+          (await readSettings()).sandboxConfig,
+        );
+        if (resumeRefusal) {
+          logger.warn(`[DAEMON RUN] Refusing to resume session ${happySessionId}: ${resumeRefusal.errorMessage}`);
+          return resumeRefusal;
         }
 
         await fs.access(launch.cwd);
