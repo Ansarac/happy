@@ -47,6 +47,11 @@ vi.mock('./piConsole', async (importOriginal) => ({
   piRunsInConsole: mocks.piRunsInConsole,
   startPiConsole: mocks.startPiConsole,
 }));
+// The host's bwrap/socat are not under test here: the preflight is covered in sandboxPreflight.test.ts.
+vi.mock('@/sandbox/session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/sandbox/session')>()),
+  checkSessionSandbox: vi.fn(async () => undefined),
+}));
 vi.mock('./happyTerminalBoot', () => ({ startHappyTerminalDaemon: vi.fn() }));
 vi.mock('@/persistence', () => ({
   readPersistedSessions: () => ({}),
@@ -74,6 +79,8 @@ vi.mock('@/api/api', () => ({ ApiClient: { create: async () => ({
   }),
 }) } }));
 
+import { join } from 'path';
+import { projectPath } from '@/projectPath';
 import { startDaemon } from './run';
 
 const EXTENSION = '/opt/pi-happy/extensions/index.ts';
@@ -338,6 +345,110 @@ describe('daemon pi spawn', () => {
       expect(await pending).toMatchObject({ type: 'error' });
       const ticket = mocks.spawnInTmux.mock.calls[0][2].HAPPY_SESSION_TICKET;
       expect(await mocks.control.exchangeSessionTicket(ticket)).toBeNull();
+    });
+  });
+
+  describe('with the sandbox enabled', () => {
+    const SANDBOX = { enabled: true, sessionIsolation: 'strict', networkMode: 'allowed' };
+    const sandboxed = () => mocks.readSettings.mockResolvedValue({
+      schemaVersion: 2, onboardingCompleted: true, piExtensionPath: EXTENSION, sandboxConfig: SANDBOX,
+    });
+    const launch = async (extra: Record<string, unknown> = {}) => {
+      const pending = spawnPi(extra);
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      const [commands, , env] = mocks.spawnInTmux.mock.calls[0];
+      return { pending, command: commands[0] as string, env: env as Record<string, string> };
+    };
+
+    it('starts pi through `sandbox exec` from dist/index.mjs, never bin/happy.mjs', async () => {
+      sandboxed();
+      const { command, pending } = await launch({ directory: "/my project's", modelMode: 'gpt-5' });
+      expect(command).toMatch(/^unset [^;]*; exec /);
+      expect(command).toContain(
+        ` --no-warnings --no-deprecation '${join(projectPath(), 'dist', 'index.mjs')}' sandbox exec --agent pi --cwd '/my project'\\''s' -- pi --happy -e '${EXTENSION}' --model 'gpt-5'`,
+      );
+      expect(command).toContain(`exec '${process.execPath}' --no-warnings`);
+      expect(command).not.toContain('happy.mjs');
+      mocks.webhook('pi-session-1', piMetadata);
+      await pending;
+    });
+
+    it('keeps the ticket and HAPPY_* env for pi, and the ticket out of the command line and unset list', async () => {
+      sandboxed();
+      const { command, env, pending } = await launch({ environmentVariables: { FOO: 'bar' } });
+      expect(env).toMatchObject({
+        HAPPY_SESSION_TICKET: expect.stringMatching(/^[0-9a-f]{64}$/),
+        HAPPY_DAEMON_PORT: '0',
+        HAPPY_STARTED_BY: 'daemon',
+        HAPPY_HOME_DIR: '/test-home',
+        HAPPY_SERVER_URL: 'http://test.invalid',
+        FOO: 'bar',
+      });
+      expect(command).not.toMatch(/unset [^;]*HAPPY_(SESSION_TICKET|DAEMON_PORT)/);
+      expect(command).not.toContain(env.HAPPY_SESSION_TICKET);
+      mocks.webhook('pi-session-1', piMetadata);
+      await pending;
+    });
+
+    it('tracks the `sandbox exec` pane pid and adopts the report token whatever pid pi reports', async () => {
+      sandboxed();
+      mocks.readCredentials.mockResolvedValue({ token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array([1]) } });
+      const { env, pending } = await launch();
+      expect(mocks.children().map((child: any) => child.pid)).toEqual([777]);
+      const { reportToken } = await mocks.control.exchangeSessionTicket(env.HAPPY_SESSION_TICKET);
+      // pi sees pid 2 inside bwrap's pid namespace.
+      expect(mocks.control.onReportedSession(reportToken, 'pi-session-1', { ...piMetadata, hostPid: 2 })).toBe(true);
+      expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
+      expect(mocks.children()).toHaveLength(1);
+      expect(mocks.children()[0]).toMatchObject({ pid: 777, spawnedAgent: 'pi', happySessionId: 'pi-session-1' });
+    });
+
+    it('stops the session by signalling the tracked `sandbox exec` pid (it forwards the signal to the tree)', async () => {
+      sandboxed();
+      const { pending } = await launch();
+      mocks.webhook('pi-session-1', piMetadata);
+      await pending;
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      expect(mocks.control.stopSession('pi-session-1')).toBe(true);
+      // Not the process group: the tmux pane is not ours, and `sandbox exec` does the forwarding.
+      expect(kill).toHaveBeenCalledWith(777, 'SIGTERM');
+      expect(kill).not.toHaveBeenCalledWith(-777, expect.anything());
+    });
+
+    it('says in the timeout error that the sandbox may have failed to start', async () => {
+      sandboxed();
+      vi.useFakeTimers();
+      const pending = spawnPi();
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('sandbox') });
+    });
+
+    it('keeps the plain `pi` command when the sandbox is disabled', async () => {
+      mocks.readSettings.mockResolvedValue({
+        schemaVersion: 2, onboardingCompleted: true, piExtensionPath: EXTENSION, sandboxConfig: { ...SANDBOX, enabled: false },
+      });
+      const { command, pending } = await launch();
+      expect(command).toMatch(/exec pi --happy -e /);
+      expect(command).not.toContain('sandbox');
+      mocks.webhook('pi-session-1', piMetadata);
+      await pending;
+    });
+
+    it('does not mention the sandbox in the timeout error when it is disabled', async () => {
+      vi.useFakeTimers();
+      const pending = spawnPi();
+      await vi.advanceTimersByTimeAsync(15_001);
+      expect((await pending as any).errorMessage).not.toContain('sandbox');
+    });
+
+    it('refuses to open pi in a console window, starting nothing', async () => {
+      sandboxed();
+      mocks.piRunsInConsole.mockReturnValue(true);
+      mocks.isTmuxAvailable.mockResolvedValue(false);
+      const result = await mocks.handlers.spawnSession({ directory: String.raw`C:\work\project`, agent: 'pi' });
+      expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('Sandbox is enabled') });
+      expect(mocks.startPiConsole).not.toHaveBeenCalled();
+      expect(mocks.spawnInTmux).not.toHaveBeenCalled();
     });
   });
 

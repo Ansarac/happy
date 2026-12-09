@@ -324,6 +324,7 @@ export async function startDaemon(): Promise<void> {
       directory: string,
       directoryCreated: boolean,
       spawnedAgent?: TrackedSession['spawnedAgent'],
+      failureHint = '',
     ): Promise<SpawnSessionResult> => {
       // Validate we got a PID from tmux
       if (!tmuxResult.pid) {
@@ -357,7 +358,7 @@ export async function startDaemon(): Promise<void> {
           resolve({
             type: 'error',
             errorMessage: `Session webhook timeout for PID ${pid} (tmux)` + (spawnedAgent === 'pi'
-              ? `. If pi started but never reported to Happy, pi-happy is probably not installed: run \`${PI_HAPPY_INSTALL_COMMAND}\``
+              ? `. If pi started but never reported to Happy, pi-happy is probably not installed: run \`${PI_HAPPY_INSTALL_COMMAND}\`${failureHint}`
               : '')
           });
         }, 15_000); // Same timeout as regular sessions
@@ -439,10 +440,17 @@ export async function startDaemon(): Promise<void> {
       const ticketEnv = issuePiTicketEnv(spawnRecord);
       // The ticket keys are scoped to this launch: pass them to the sanitizer so
       // its `unset` keeps them for this window and clears them everywhere else.
-      const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(
-        `exec pi --happy${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`,
-        { ...extraEnv, ...ticketEnv },
-      );
+      const piCommand = `pi --happy${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`;
+      // With the sandbox on, pi runs under `happy sandbox exec`: that node process
+      // is the pane's process (exec replaces the shell), so its pid is the tracked
+      // pid, and it forwards SIGTERM/SIGHUP to the wrapped tree. It is started
+      // from dist/index.mjs, not bin/happy.mjs, which would orphan the tree on signals.
+      // The sandbox config is read from HAPPY_HOME_DIR, which is passed below.
+      const sandboxed = (await readSettings()).sandboxConfig?.enabled === true;
+      const launch = sandboxed
+        ? `exec ${shellescape(process.execPath)} --no-warnings --no-deprecation ${shellescape(join(projectPath(), 'dist', 'index.mjs'))} sandbox exec --agent pi --cwd ${shellescape(options.directory)} -- ${piCommand}`
+        : `exec ${piCommand}`;
+      const command = wrapTmuxCommandWithSessionEnvironmentSanitizer(launch, { ...extraEnv, ...ticketEnv });
       const tmuxEnv: Record<string, string> = {};
       const childEnv: NodeJS.ProcessEnv = {
         ...buildSessionChildEnvironment(ambientEnvironment, extraEnv),
@@ -473,7 +481,10 @@ export async function startDaemon(): Promise<void> {
       if (!tmuxResult.pid) {
         releasePiSpawn(spawnRecord);
       }
-      return trackTmuxSpawn(tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi');
+      return trackTmuxSpawn(
+        tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi',
+        sandboxed ? '. The sandbox is enabled: if `happy sandbox exec` could not start it (exit 3) the tmux window closed at once; run `happy sandbox selftest`' : '',
+      );
     };
 
     // Windows: open pi in a console window and wait for the webhook that
@@ -489,6 +500,11 @@ export async function startDaemon(): Promise<void> {
         ...(extensionPath ? ['-e', extensionPath] : []),
         ...buildPiDefaultArgs(options, (value) => value),
       ];
+      // Console windows cannot be wrapped (preflight refuses win32 when the sandbox is
+      // enabled); never start an unsandboxed pi if that check were ever bypassed.
+      if ((await readSettings()).sandboxConfig?.enabled === true) {
+        return { type: 'error', errorMessage: 'Sandbox is enabled but cannot be enforced for pi in a console window: refusing to start it unsandboxed.' };
+      }
       const spawnRecord: PiSpawnRecord = {};
       const env: NodeJS.ProcessEnv = {
         ...buildSessionChildEnvironment(ambientEnvironment, extraEnv),
