@@ -168,6 +168,10 @@ export async function checkSessionSandbox(
     if (!SANDBOX_WRAPPABLE_AGENTS.has(agent)) {
         fail(`the ${agent} launch path cannot be sandboxed yet`);
     }
+    // blocked and custom both run with --unshare-net: 127.0.0.1 (the daemon) and the model provider are unreachable.
+    if (agent === 'pi' && config.networkMode !== 'allowed') {
+        fail(`pi needs networkMode 'allowed' (it reaches the Happy daemon on 127.0.0.1 and its model provider); networkMode is '${config.networkMode}'`);
+    }
     if (deps.platform !== 'linux' && deps.platform !== 'darwin') {
         fail(`platform ${deps.platform} is not supported`);
     }
