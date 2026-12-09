@@ -296,6 +296,8 @@ describe('daemon pi spawn', () => {
         serverUrl: 'http://test.invalid',
         machineId: 'machine-1',
         reportToken: expect.stringMatching(/^[0-9a-f]{64}$/),
+        // The pid the daemon tracks (the tmux pane), not the one pi sees inside bwrap.
+        hostPid: 777,
       });
       expect(redeemed.reportToken).not.toBe(env.HAPPY_SESSION_TICKET);
       expect(await mocks.control.exchangeSessionTicket(env.HAPPY_SESSION_TICKET)).toBeNull();

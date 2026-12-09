@@ -1272,6 +1272,8 @@ export async function startDaemon(): Promise<void> {
           serverUrl: configuration.serverUrl,
           reportToken: redeemed.reportToken,
           machineId,
+          // A sandboxed pi sees only its in-namespace pid; the one the daemon tracks and stops is this.
+          ...(redeemed.spawn.pid ? { hostPid: redeemed.spawn.pid } : {}),
         };
       },
       getConnectionStatus: () => ({

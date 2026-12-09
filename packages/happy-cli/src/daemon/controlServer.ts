@@ -18,6 +18,8 @@ export interface SessionTicketExchange {
   serverUrl: string;
   reportToken: string;
   machineId?: string;
+  /** The pid the daemon tracks for this spawn, when it already knows it. */
+  hostPid?: number;
 }
 
 export const REPORT_TOKEN_HEADER = 'x-happy-report-token';
@@ -142,6 +144,7 @@ export function createDaemonControlServer({
             serverUrl: z.string(),
             reportToken: z.string(),
             machineId: z.string().optional(),
+            hostPid: z.number().int().positive().optional(),
           }),
           401: z.object({ error: z.string() }),
         }
