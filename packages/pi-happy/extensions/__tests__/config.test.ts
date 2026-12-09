@@ -63,7 +63,8 @@ describe('loadConfig', () => {
       happyHomeDir: expectedHomeDir,
       privateKeyFile: join(expectedHomeDir, 'access.key'),
       settingsFile: join(expectedHomeDir, 'settings.json'),
-      daemonStateFile: join(expectedHomeDir, 'daemon.state.json'),
+      daemonStateFile: join(expectedHomeDir, 'daemon.control.json'),
+      legacyDaemonStateFile: join(expectedHomeDir, 'daemon.state.json'),
     });
   });
 
@@ -78,7 +79,8 @@ describe('loadConfig', () => {
     expect(config.happyHomeDir).toBe(expectedHomeDir);
     expect(config.privateKeyFile).toBe(join(expectedHomeDir, 'access.key'));
     expect(config.settingsFile).toBe(join(expectedHomeDir, 'settings.json'));
-    expect(config.daemonStateFile).toBe(join(expectedHomeDir, 'daemon.state.json'));
+    expect(config.daemonStateFile).toBe(join(expectedHomeDir, 'daemon.control.json'));
+    expect(config.legacyDaemonStateFile).toBe(join(expectedHomeDir, 'daemon.state.json'));
   });
 
   it('uses HAPPY_HOME_DIR verbatim when it does not start with ~', () => {

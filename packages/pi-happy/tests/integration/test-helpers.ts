@@ -80,6 +80,8 @@ export async function createHappyHomeFixture(options: {
   machineId?: string;
   daemonPort?: number;
   controlToken?: string;
+  /** Which file holds the daemon state: today's daemon.control.json (default) or the legacy daemon.state.json. */
+  daemonStateFile?: 'control' | 'legacy';
   withCredentials?: boolean;
 }): Promise<HappyHomeFixture> {
   const rootDir = await mkdtemp(join(tmpdir(), 'pi-happy-integration-'));
@@ -100,7 +102,7 @@ export async function createHappyHomeFixture(options: {
     machineId: options.machineId ?? 'machine-integration-test',
   }), 'utf8');
 
-  await writeFile(join(happyHomeDir, 'daemon.state.json'), JSON.stringify({
+  await writeFile(join(happyHomeDir, options.daemonStateFile === 'legacy' ? 'daemon.state.json' : 'daemon.control.json'), JSON.stringify({
     httpPort: options.daemonPort,
     ...(options.controlToken ? { controlToken: options.controlToken } : {}),
   }), 'utf8');

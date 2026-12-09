@@ -71,6 +71,17 @@ describe('exchangeSessionTicket', () => {
     expect(state.ticket).toBeUndefined();
   });
 
+  it('takes hostPid from the daemon when it is a positive integer, else leaves it out', async () => {
+    const connect = async (hostPid: unknown) => {
+      mocks.post.mockResolvedValue({ data: { ...answer, hostPid } });
+      return exchangeSessionTicket(claimSessionTicket({ HAPPY_SESSION_TICKET: TICKET, HAPPY_DAEMON_PORT: '4321' })!);
+    };
+    expect((await connect(777)).hostPid).toBe(777);
+    for (const bad of [undefined, null, 0, -3, 1.5, '777']) {
+      expect((await connect(bad)).hostPid).toBeUndefined();
+    }
+  });
+
   it('runs once: a second call shares the outcome and never posts the ticket again', async () => {
     mocks.post.mockResolvedValue({ data: answer });
     const state = claimSessionTicket({ HAPPY_SESSION_TICKET: TICKET, HAPPY_DAEMON_PORT: '4321' })!;

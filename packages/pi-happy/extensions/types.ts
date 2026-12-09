@@ -10,12 +10,15 @@ export interface PiHappyConfig {
   happyHomeDir: string;
   privateKeyFile: string;
   settingsFile: string;
+  /** The daemon's state file: daemon.control.json (port and controlToken). */
   daemonStateFile: string;
+  /** Older daemons' tokenless daemon.state.json, read when daemonStateFile is absent or unusable. */
+  legacyDaemonStateFile?: string;
   /**
    * Set in ticket mode (see session-ticket.ts): where and how to report to the
-   * daemon without reading daemon.state.json.
+   * daemon without reading the daemon state files.
    */
-  ticket?: { daemonPort: number; reportToken: string };
+  ticket?: { daemonPort: number; reportToken: string; hostPid?: number };
 }
 
 export interface PiHappyThemeLike {

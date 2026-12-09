@@ -37,6 +37,23 @@ describe('buildSessionMetadata startedBy', () => {
   });
 });
 
+describe('buildSessionMetadata hostPid', () => {
+  const buildWith = (ticket?: { daemonPort: number; reportToken: string; hostPid?: number }) =>
+    buildSessionMetadata({ cwd: '/p' }, { ...config, ...(ticket ? { ticket } : {}) }, { machineId: 'm' }, '1.0.0', { tools: [], slashCommands: [] }, true);
+
+  it('is pi\'s own pid in file mode', () => {
+    expect(buildWith().hostPid).toBe(process.pid);
+  });
+
+  it('is the pid the daemon handed over in ticket mode', () => {
+    expect(buildWith({ daemonPort: 1, reportToken: 't', hostPid: 4242 }).hostPid).toBe(4242);
+  });
+
+  it('falls back to pi\'s own pid when the daemon gave none (console spawn, older daemon)', () => {
+    expect(buildWith({ daemonPort: 1, reportToken: 't' }).hostPid).toBe(process.pid);
+  });
+});
+
 describe('buildSessionMetadata gitRepoPath', () => {
   const withRepo = (gitRepoPath?: string) =>
     buildSessionMetadata({ cwd: '/w' }, config, { machineId: 'm' }, '1.0.0', { tools: [], slashCommands: [] }, false, gitRepoPath);

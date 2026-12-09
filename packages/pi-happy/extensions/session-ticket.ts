@@ -24,6 +24,8 @@ export type SessionTicketConnection = {
   machineId?: string;
   reportToken: string;
   daemonPort: number;
+  /** The pid the daemon tracks for this spawn; pi's own pid is namespaced inside a sandbox. */
+  hostPid?: number;
 };
 
 export type SessionTicketState = {
@@ -116,5 +118,6 @@ async function doExchange(state: SessionTicketState): Promise<SessionTicketConne
     machineId: typeof body.machineId === 'string' && body.machineId ? body.machineId : undefined,
     reportToken: body.reportToken,
     daemonPort,
+    hostPid: typeof body.hostPid === 'number' && Number.isInteger(body.hostPid) && body.hostPid > 0 ? body.hostPid : undefined,
   };
 }

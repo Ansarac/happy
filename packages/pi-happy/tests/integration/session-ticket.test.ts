@@ -1,3 +1,6 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { encodeBase64, getRandomBytes } from 'happy-agent/encryption';
 
@@ -63,6 +66,7 @@ describe.sequential('pi-happy integration: session ticket and daemon report auth
       serverUrl: server.serverUrl,
       machineId: 'machine-from-ticket',
       reportToken: REPORT_TOKEN,
+      hostPid: 4242,
     };
     process.env.HAPPY_SESSION_TICKET = TICKET;
     process.env.HAPPY_DAEMON_PORT = String(daemonServer.httpPort);
@@ -80,7 +84,8 @@ describe.sequential('pi-happy integration: session ticket and daemon report auth
     await waitFor(() => daemonServer.notifications.length === 1, 10_000, 20, 'Expected daemon notification');
 
     expect(daemonServer.ticketRequests).toEqual([{ ticket: TICKET }]);
-    expect(session.metadata).toMatchObject({ machineId: 'machine-from-ticket', flavor: 'pi' });
+    // The daemon's tracked pid, not pi's own (which a pid namespace makes meaningless).
+    expect(session.metadata).toMatchObject({ machineId: 'machine-from-ticket', flavor: 'pi', hostPid: 4242 });
     const report = daemonServer.notifications[0];
     expect(report.sessionId).toBe(session.id);
     expect(report.headers?.['x-happy-report-token']).toBe(REPORT_TOKEN);
@@ -114,7 +119,7 @@ describe.sequential('pi-happy integration: session ticket and daemon report auth
     expect(daemonServer.notifications).toHaveLength(0);
   });
 
-  it('file mode: reports to the daemon with the control token from daemon.state.json as a bearer', async () => {
+  it('file mode: reports to the daemon with the control token from daemon.control.json as a bearer', async () => {
     const fixture = await createHappyHomeFixture({
       secret, token, machineId: 'machine-file', daemonPort: daemonServer.httpPort, controlToken: 'control-token-123',
     });
@@ -130,6 +135,35 @@ describe.sequential('pi-happy integration: session ticket and daemon report auth
     expect(report.headers?.authorization).toBe('Bearer control-token-123');
     expect(report.headers?.['x-happy-report-token']).toBeUndefined();
     expect(daemonServer.ticketRequests).toHaveLength(0);
+  });
+
+  it('file mode: still finds a legacy daemon.state.json when there is no daemon.control.json', async () => {
+    const fixture = await createHappyHomeFixture({
+      secret, token, daemonPort: daemonServer.httpPort, daemonStateFile: 'legacy',
+    });
+    cleanupFixture = fixture.cleanup;
+    restoreEnv = setHappyTestEnv(fixture.happyHomeDir, server.serverUrl);
+
+    const harness = createPiHarness({ cwd: fixture.projectDir });
+    piHappyExtension(harness.pi);
+    await harness.dispatch('session_start', { reason: 'startup' });
+    await waitFor(() => daemonServer.notifications.length === 1, 10_000, 20, 'Expected daemon notification');
+    expect(daemonServer.notifications[0].headers?.authorization).toBeUndefined();
+  });
+
+  it('file mode: daemon.control.json wins over a stale daemon.state.json', async () => {
+    const fixture = await createHappyHomeFixture({
+      secret, token, daemonPort: daemonServer.httpPort, controlToken: 'fresh-token',
+    });
+    cleanupFixture = fixture.cleanup;
+    await writeFile(join(fixture.happyHomeDir, 'daemon.state.json'), JSON.stringify({ httpPort: 1 }), 'utf8');
+    restoreEnv = setHappyTestEnv(fixture.happyHomeDir, server.serverUrl);
+
+    const harness = createPiHarness({ cwd: fixture.projectDir });
+    piHappyExtension(harness.pi);
+    await harness.dispatch('session_start', { reason: 'startup' });
+    await waitFor(() => daemonServer.notifications.length === 1, 10_000, 20, 'Expected daemon notification');
+    expect(daemonServer.notifications[0].headers?.authorization).toBe('Bearer fresh-token');
   });
 
   it('file mode: sends no Authorization header when the daemon state has no control token', async () => {

@@ -8,7 +8,8 @@
 
 ### Fixed
 
-- **A terminal `pi --happy` reports to a current daemon again.** `/session-started` now carries `Authorization: Bearer <controlToken>` from `daemon.state.json`; without it a daemon that authenticates its control routes answered 401 and the session was never tracked.
+- **A terminal `pi --happy` reports to a current daemon again.** `/session-started` now carries `Authorization: Bearer <controlToken>` from `daemon.control.json` (the file current daemons write; `daemon.state.json` is read as a fallback); without it a daemon that authenticates its control routes answered 401 and the session was never tracked.
+- **A sandboxed pi publishes the pid the daemon tracks as `hostPid`.** Inside a pid namespace `process.pid` is meaningless on the app; in ticket mode the daemon returns the spawn's pid in the `/session-ticket` answer and pi-happy publishes that (its own pid when the daemon gives none).
 
 ## [0.4.1]
 

@@ -24,6 +24,7 @@ import { archiveAndCloseClient, killPiSession } from './session-shutdown';
 import {
   buildInitialAgentState,
   buildSessionMetadata,
+  daemonReportTarget,
   notifyDaemonSessionStarted,
   readGitRepoPath,
   startKeepAliveLoop,
@@ -318,7 +319,7 @@ async function maybeNotifyDaemon(runtime: BridgeRuntime, config: PiHappyConfig):
   }
 
   try {
-    const notified = await notifyDaemonSessionStarted(config.ticket ?? config.daemonStateFile, sessionId, client.getMetadata());
+    const notified = await notifyDaemonSessionStarted(daemonReportTarget(config), sessionId, client.getMetadata());
     if (notified) {
       runtime.notifiedSessionIds.add(sessionId);
     }
