@@ -21,6 +21,9 @@ export const MANDATORY_DENY_HOME_RELATIVE: readonly string[] = [
     '.kube',
     '.git-credentials',
     '.config/git/credentials',
+    // ocs: LAN identity and workspace keys. A sandboxed session cannot use ocs
+    // anyway (its inbox is a Unix socket, blocked by seccomp).
+    '.ocs',
 ];
 
 /** Container runtime sockets that are always read-denied. */
