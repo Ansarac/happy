@@ -10,8 +10,18 @@
  * config, checks), the agent launch paths and the pi spawn path. Keep the
  * exported names and shapes stable; implementations may change.
  */
+import { readFileSync } from 'node:fs';
+import { SandboxManager, getWslVersion } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
-import { initializeSandbox, wrapCommand } from './manager';
+import { entryPath } from './config';
+import { denyEnvNames, sanitizeSandboxEnv } from './mandatoryDeny';
+import {
+    getLinuxGlobPatternWarnings,
+    initializeSandboxWithConfig,
+    isSandboxInitialized,
+    wrapCommand,
+    type InitializedSandbox,
+} from './manager';
 
 /** Launch paths that may ask for a sandbox. */
 export type SandboxAgent =
@@ -52,41 +62,180 @@ export interface EnforcedSandbox {
     denyRead: string[];
     allowWrite: string[];
     unixSocketsBlocked: boolean;
+    /** Environment variable names removed from the sandboxed process. */
+    denyEnv?: string[];
 }
 
 export interface SessionSandbox {
     enforced: EnforcedSandbox;
     /** Wrap a shell command string; the result must be run with a shell. */
     wrap(command: string): Promise<string>;
+    /** Environment for the wrapped command: `base` (default process.env) without secrets. Always spawn wrapped commands with this. */
+    env(base?: Readonly<Record<string, string | undefined>>): Record<string, string>;
     cleanup(): Promise<void>;
+}
+
+/** Host facts the preflight depends on; injectable for tests. */
+export interface SandboxCheckDeps {
+    platform: NodeJS.Platform;
+    /** WSL major version ('1', '2', ...) or undefined when not WSL. */
+    wslVersion: () => string | undefined;
+    /** Result of SandboxManager.checkDependencies(). */
+    checkDependencies: () => { errors: string[]; warnings: string[] };
+    /** File contents or undefined when unreadable/missing. */
+    readFile: (path: string) => string | undefined;
+}
+
+function defaultCheckDeps(): SandboxCheckDeps {
+    return {
+        platform: process.platform,
+        wslVersion: getWslVersion,
+        checkDependencies: () => SandboxManager.checkDependencies(),
+        readFile: (path) => {
+            try {
+                return readFileSync(path, 'utf8');
+            } catch {
+                return undefined;
+            }
+        },
+    };
+}
+
+const INSTALL_HINTS: ReadonlyArray<[RegExp, string]> = [
+    [/socat/i, 'sudo apt install socat'],
+    [/bubblewrap|bwrap/i, 'sudo apt install bubblewrap'],
+    [/ripgrep/i, 'sudo apt install ripgrep'],
+];
+
+function describeDependencyError(error: string): string {
+    if (!/not (installed|found)|not executable/i.test(error)) {
+        return error;
+    }
+    const hint = INSTALL_HINTS.find(([pattern]) => pattern.test(error));
+    return hint ? `${error}: ${hint[1]}` : error;
+}
+
+const GLOB_CHARS = /[*?[\]]/;
+
+/** Write paths cannot be globs on Linux; the runtime would skip them and the entry would silently not apply. */
+function writeGlobEntries(config: SandboxConfig): string[] {
+    const entries = [
+        ...config.customWritePaths,
+        ...config.extraWritePaths,
+        ...config.denyWritePaths,
+        ...(config.workspaceRoot ? [config.workspaceRoot] : []),
+    ];
+    return entries.filter((entry) => GLOB_CHARS.test(entry.replace(/\/\*\*$/, '')));
 }
 
 /**
  * Throws SandboxUnavailableError when `config.enabled` and the sandbox cannot
- * be enforced for `agent` on this machine. Returns null when the sandbox is
- * disabled (or config is undefined). Never returns a non-enforcing sandbox.
+ * be enforced for `agent` on this machine. Returns when the sandbox is
+ * disabled (or config is undefined). Never accepts a non-enforcing sandbox.
  *
  * Cheap enough for the daemon to call as a preflight before spawning.
  */
 export async function checkSessionSandbox(
     config: SandboxConfig | undefined,
     agent: SandboxAgent,
+    deps: SandboxCheckDeps = defaultCheckDeps(),
 ): Promise<void> {
     if (!config?.enabled) {
         return;
     }
+    const fail = (reason: string): never => {
+        throw new SandboxUnavailableError(reason, agent);
+    };
+
     if (!SANDBOX_WRAPPABLE_AGENTS.has(agent)) {
-        throw new SandboxUnavailableError(`the ${agent} launch path cannot be sandboxed yet`, agent);
+        fail(`the ${agent} launch path cannot be sandboxed yet`);
     }
-    if (process.platform !== 'linux' && process.platform !== 'darwin') {
-        throw new SandboxUnavailableError(`platform ${process.platform} is not supported`, agent);
+    if (deps.platform !== 'linux' && deps.platform !== 'darwin') {
+        fail(`platform ${deps.platform} is not supported`);
     }
+
+    if (deps.platform === 'linux') {
+        if (deps.wslVersion() === '1') {
+            fail('WSL1 is not supported (no user namespaces): upgrade the distribution to WSL2 with `wsl --set-version <distro> 2`');
+        }
+    }
+
+    const dependencies = deps.checkDependencies();
+    if (dependencies.errors.length > 0) {
+        fail(dependencies.errors.map(describeDependencyError).join('; '));
+    }
+
+    if (deps.platform === 'linux') {
+        const seccomp = dependencies.warnings.find((warning) => /seccomp/i.test(warning));
+        if (seccomp) {
+            fail(`${seccomp}; AF_UNIX sockets (docker.sock, ssh-agent) would not be blocked. Install a Happy build that bundles the apply-seccomp helper for this architecture`);
+        }
+        const oldBwrap = dependencies.warnings.find((warning) => /older than/i.test(warning));
+        if (oldBwrap) {
+            fail(`bubblewrap is too old (need >= 0.5): ${oldBwrap}. Upgrade with: sudo apt install bubblewrap`);
+        }
+
+        const ptraceScope = deps.readFile('/proc/sys/kernel/yama/ptrace_scope')?.trim();
+        if (ptraceScope === undefined || ptraceScope === '' || ptraceScope === '0') {
+            fail(`kernel.yama.ptrace_scope is ${ptraceScope || 'missing'}: sandboxed code could ptrace unsandboxed processes of the same user. Fix: sudo sysctl -w kernel.yama.ptrace_scope=1`);
+        }
+
+        const globs = writeGlobEntries(config);
+        if (globs.length > 0) {
+            fail(`write path entries with glob characters are not supported on Linux and would not be enforced: ${globs.join(', ')}`);
+        }
+    }
+}
+
+interface ActiveSession {
+    key: string;
+    sessionPath: string;
+    refs: number;
+    ready: Promise<InitializedSandbox>;
+}
+
+/** SandboxManager is a process-wide singleton: at most one sandbox config is live per process. */
+let activeSession: ActiveSession | undefined;
+
+function sessionKey(config: SandboxConfig, sessionPath: string): string {
+    return JSON.stringify([sessionPath, config]);
+}
+
+function buildSessionSandbox(
+    config: SandboxConfig,
+    initialized: InitializedSandbox,
+    release: () => Promise<void>,
+): SessionSandbox {
+    const filesystem = initialized.runtimeConfig.filesystem;
+    let released = false;
+    return {
+        enforced: {
+            enforced: true,
+            platform: process.platform === 'darwin' ? 'macos' : 'linux',
+            networkMode: config.networkMode,
+            denyRead: (filesystem?.denyRead ?? []).map(entryPath),
+            allowWrite: (filesystem?.allowWrite ?? []).map(entryPath),
+            unixSocketsBlocked: process.platform === 'linux',
+            denyEnv: denyEnvNames(config.denyEnv),
+        },
+        wrap: wrapCommand,
+        env: (base = process.env) => sanitizeSandboxEnv(base, config.denyEnv),
+        cleanup: async () => {
+            if (released) {
+                return;
+            }
+            released = true;
+            await release();
+        },
+    };
 }
 
 /**
  * Start the sandbox for one session rooted at `sessionPath`.
  * Returns null when the sandbox is disabled; throws SandboxUnavailableError
- * when enabled but not enforceable.
+ * when enabled but not enforceable. Refuses when this process already holds a
+ * sandbox for a different session or config (the runtime is a singleton);
+ * the same session and config is shared and reference counted.
  */
 export async function startSessionSandbox(
     config: SandboxConfig | undefined,
@@ -97,22 +246,87 @@ export async function startSessionSandbox(
         return null;
     }
     await checkSessionSandbox(config, agent);
-    let cleanup: () => Promise<void>;
-    try {
-        cleanup = await initializeSandbox(config, sessionPath);
-    } catch (error) {
-        throw new SandboxUnavailableError(error instanceof Error ? error.message : String(error), agent);
+
+    const key = sessionKey(config, sessionPath);
+    if (activeSession) {
+        if (activeSession.key !== key) {
+            throw new SandboxUnavailableError(
+                `a sandbox for ${activeSession.sessionPath} is already running in this process; one process can sandbox only one session (start another process for ${sessionPath})`,
+                agent,
+            );
+        }
+        const shared = activeSession;
+        shared.refs += 1;
+        let initialized: InitializedSandbox;
+        try {
+            initialized = await shared.ready;
+        } catch (error) {
+            throw toUnavailable(error, agent);
+        }
+        return buildSessionSandbox(config, initialized, () => releaseSession(shared));
     }
-    return {
-        enforced: {
-            enforced: true,
-            platform: process.platform === 'darwin' ? 'macos' : 'linux',
-            networkMode: config.networkMode,
-            denyRead: config.denyReadPaths,
-            allowWrite: [],
-            unixSocketsBlocked: process.platform === 'linux',
-        },
-        wrap: wrapCommand,
-        cleanup,
+    if (isSandboxInitialized()) {
+        throw new SandboxUnavailableError(
+            'the sandbox runtime was already initialized in this process outside a session; refusing to reuse its configuration',
+            agent,
+        );
+    }
+
+    const session: ActiveSession = {
+        key,
+        sessionPath,
+        refs: 1,
+        ready: undefined as unknown as Promise<InitializedSandbox>,
     };
+    session.ready = initializeAndVerify(config, sessionPath);
+    activeSession = session;
+
+    let initialized: InitializedSandbox;
+    try {
+        initialized = await session.ready;
+    } catch (error) {
+        if (activeSession === session) {
+            activeSession = undefined;
+        }
+        throw toUnavailable(error, agent);
+    }
+    return buildSessionSandbox(config, initialized, () => releaseSession(session));
+}
+
+async function initializeAndVerify(config: SandboxConfig, sessionPath: string): Promise<InitializedSandbox> {
+    const initialized = await initializeSandboxWithConfig(config, sessionPath);
+    if (process.platform === 'linux') {
+        const warnings = getLinuxGlobPatternWarnings();
+        if (warnings.length > 0) {
+            await initialized.cleanup();
+            throw new SandboxUnavailableError(
+                `sandbox path entries would not be enforced (glob patterns are unsupported there): ${warnings.join(', ')}`,
+            );
+        }
+    }
+    return initialized;
+}
+
+async function releaseSession(session: ActiveSession): Promise<void> {
+    session.refs -= 1;
+    if (session.refs > 0) {
+        return;
+    }
+    if (activeSession === session) {
+        activeSession = undefined;
+    }
+    const initialized = await session.ready.catch(() => undefined);
+    await initialized?.cleanup();
+}
+
+function toUnavailable(error: unknown, agent: SandboxAgent): SandboxUnavailableError {
+    if (error instanceof SandboxUnavailableError) {
+        return new SandboxUnavailableError(error.reason, agent);
+    }
+    return new SandboxUnavailableError(error instanceof Error ? error.message : String(error), agent);
+}
+
+/** Test seam: forget the process-wide session without touching the runtime. */
+export function resetSessionSandboxStateForTests(): void {
+    activeSession = undefined;
 }
