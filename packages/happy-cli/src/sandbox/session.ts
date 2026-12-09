@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { SandboxManager, getWslVersion } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
 import { entryPath } from './config';
-import { denyEnvNames, sanitizeSandboxEnv } from './mandatoryDeny';
+import { effectiveAllowEnv, filterSandboxEnv } from './envAllowlist';
 import {
     getLinuxGlobPatternWarnings,
     initializeSandboxWithConfig,
@@ -73,16 +73,23 @@ export interface EnforcedSandbox {
     denyRead: string[];
     allowWrite: string[];
     unixSocketsBlocked: boolean;
-    /** Environment variable names removed from the sandboxed process. */
-    denyEnv?: string[];
+    /** Effective environment allowlist (names, `PREFIX*` patterns): the only variables passed in. Never values. */
+    allowEnv?: string[];
 }
 
 export interface SessionSandbox {
     enforced: EnforcedSandbox;
     /** Wrap a shell command string; the result must be run with a shell. */
     wrap(command: string): Promise<string>;
-    /** Environment for the wrapped command: `base` (default process.env) without secrets. Always spawn wrapped commands with this. */
-    env(base?: Readonly<Record<string, string | undefined>>): Record<string, string>;
+    /**
+     * Environment for the wrapped command: only allowlisted variables of `base` (default process.env),
+     * plus `explicit` (variables the caller chose to pass, e.g. --claude-env; `denyEnv` still wins).
+     * Always spawn wrapped commands with this: the wrapped command inherits exactly this environment.
+     */
+    env(
+        base?: Readonly<Record<string, string | undefined>>,
+        explicit?: Readonly<Record<string, string | undefined>>,
+    ): Record<string, string>;
     cleanup(): Promise<void>;
 }
 
@@ -227,10 +234,10 @@ function buildSessionSandbox(
             denyRead: (filesystem?.denyRead ?? []).map(entryPath),
             allowWrite: (filesystem?.allowWrite ?? []).map(entryPath),
             unixSocketsBlocked: process.platform === 'linux',
-            denyEnv: denyEnvNames(config.denyEnv),
+            allowEnv: effectiveAllowEnv(config),
         },
         wrap: wrapCommand,
-        env: (base = process.env) => sanitizeSandboxEnv(base, config.denyEnv),
+        env: (base = process.env, explicit = {}) => filterSandboxEnv(base, config, explicit),
         cleanup: async () => {
             if (released) {
                 return;

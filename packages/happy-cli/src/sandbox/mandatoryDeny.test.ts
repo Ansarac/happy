@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-    DEFAULT_DENY_ENV,
-    denyEnvNames,
     isWsl,
     krb5CacheFile,
     mandatoryDenyPaths,
-    sanitizeSandboxEnv,
     type MandatoryDenyDeps,
 } from './mandatoryDeny';
 
@@ -93,32 +90,5 @@ describe('krb5CacheFile', () => {
     it('handles undefined and empty values', () => {
         expect(krb5CacheFile(undefined)).toBeUndefined();
         expect(krb5CacheFile('')).toBeUndefined();
-    });
-});
-
-describe('sanitizeSandboxEnv', () => {
-    it('removes every default secret name and keeps the rest', () => {
-        const env: Record<string, string> = { PATH: '/usr/bin', HOME: '/home/alice' };
-        for (const name of DEFAULT_DENY_ENV) {
-            env[name] = 'secret';
-        }
-
-        expect(sanitizeSandboxEnv(env)).toEqual({ PATH: '/usr/bin', HOME: '/home/alice' });
-    });
-
-    it('keeps the pi-happy handshake variables', () => {
-        const env = { HAPPY_SESSION_TICKET: 't', HAPPY_DAEMON_PORT: '1234', GITHUB_TOKEN: 'x' };
-        expect(sanitizeSandboxEnv(env)).toEqual({ HAPPY_SESSION_TICKET: 't', HAPPY_DAEMON_PORT: '1234' });
-    });
-
-    it('removes user-configured extra names and drops undefined values', () => {
-        expect(sanitizeSandboxEnv({ A: '1', MY_SECRET: 's', B: undefined }, ['MY_SECRET'])).toEqual({ A: '1' });
-    });
-
-    it('denyEnvNames merges and dedupes extras', () => {
-        const names = denyEnvNames(['GITHUB_TOKEN', 'X', '']);
-        expect(names.filter((name) => name === 'GITHUB_TOKEN')).toHaveLength(1);
-        expect(names).toContain('X');
-        expect(names).not.toContain('');
     });
 });

@@ -53,6 +53,7 @@ describe('SandboxConfigSchema', () => {
             allowedDomains: [],
             deniedDomains: [],
             allowLocalBinding: true,
+            allowEnv: [],
         });
     });
 
@@ -77,6 +78,12 @@ describe('SandboxConfigSchema', () => {
         expect(parsed.networkMode).toBe('custom');
         expect(parsed.allowedDomains).toEqual(['api.openai.com', '*.github.com']);
         expect(parsed.allowLocalBinding).toBe(false);
+    });
+
+    it('defaults allowEnv to [] so settings written before it existed still parse', () => {
+        expect(SandboxConfigSchema.parse({ enabled: true, denyEnv: ['X'] }).allowEnv).toEqual([]);
+        expect(SandboxConfigSchema.parse({ allowEnv: ['MY_TOOL', 'MY_*'] }).allowEnv).toEqual(['MY_TOOL', 'MY_*']);
+        expect(() => SandboxConfigSchema.parse({ allowEnv: [1] })).toThrow();
     });
 
     it('keeps denyEnv optional so settings written before it existed still parse', () => {

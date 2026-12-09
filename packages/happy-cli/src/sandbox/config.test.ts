@@ -51,6 +51,7 @@ function createConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
         allowedDomains: [],
         deniedDomains: [],
         allowLocalBinding: true,
+        allowEnv: [],
         ...overrides,
     };
 }
@@ -222,18 +223,12 @@ describe('buildSandboxRuntimeConfig', () => {
         }
     });
 
-    it('denies secret env vars by default and adds user denyEnv', () => {
+    it('has the runtime unset only the user denyEnv names; the allowlist does the rest', () => {
         const defaults = buildSandboxRuntimeConfig(createConfig(), sessionPath, mandatoryDeps);
-        const names = (defaults.credentials?.envVars ?? []).map((entry) => entry.name);
-        expect(names).toContain('GITHUB_TOKEN');
-        expect(names).toContain('SSH_AUTH_SOCK');
-        expect(names).not.toContain('HAPPY_SESSION_TICKET');
-        expect(names).not.toContain('HAPPY_DAEMON_PORT');
-        expect((defaults.credentials?.envVars ?? []).every((entry) => entry.mode === 'deny')).toBe(true);
+        expect(defaults.credentials?.envVars ?? []).toEqual([]);
 
-        const extra = buildSandboxRuntimeConfig(createConfig({ denyEnv: ['MY_SECRET'] }), sessionPath, mandatoryDeps);
-        expect((extra.credentials?.envVars ?? []).map((entry) => entry.name)).toContain('MY_SECRET');
-        expect((extra.credentials?.envVars ?? []).map((entry) => entry.name)).toContain('GITHUB_TOKEN');
+        const extra = buildSandboxRuntimeConfig(createConfig({ denyEnv: ['MY_SECRET', 'PREFIX_*'] }), sessionPath, mandatoryDeps);
+        expect(extra.credentials?.envVars).toEqual([{ name: 'MY_SECRET', mode: 'deny' }]);
     });
 
     it('allows writing pi state and PI_CODING_AGENT_DIR', () => {

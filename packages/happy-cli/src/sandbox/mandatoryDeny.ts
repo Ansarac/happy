@@ -1,6 +1,6 @@
 /**
  * Mandatory sandbox policy that settings cannot remove: credential stores
- * that are read-denied and environment variables that are stripped.
+ * that are read-denied. (Environment variables: see envAllowlist.ts.)
  *
  * Pure functions with injected env/fs so they can be unit tested.
  * ~/.pi, ~/.claude and ~/.codex are deliberately NOT here: agents need them.
@@ -42,23 +42,6 @@ export const WSL_WINDOWS_USER_RELATIVE: readonly string[] = [
 
 const WSL_USERS_ROOT = '/mnt/c/Users';
 const WSL_SKIPPED_USERS = new Set(['public', 'default', 'all users', 'default user']);
-
-/** Env vars never passed into the sandbox. HAPPY_SESSION_TICKET/HAPPY_DAEMON_PORT are deliberately kept: pi-happy consumes them. */
-export const DEFAULT_DENY_ENV: readonly string[] = [
-    'GH_TOKEN',
-    'GITHUB_TOKEN',
-    'GH_ENTERPRISE_TOKEN',
-    'GITHUB_ENTERPRISE_TOKEN',
-    'NPM_TOKEN',
-    'NODE_AUTH_TOKEN',
-    'SSH_AUTH_SOCK',
-    'KRB5CCNAME',
-    'DOCKER_HOST',
-    'DOCKER_CONFIG',
-    'AWS_ACCESS_KEY_ID',
-    'AWS_SECRET_ACCESS_KEY',
-    'AWS_SESSION_TOKEN',
-];
 
 export interface MandatoryDenyDeps {
     env: Readonly<Record<string, string | undefined>>;
@@ -147,24 +130,4 @@ export function mandatoryDenyPaths(deps: MandatoryDenyDeps = defaultMandatoryDen
     }
 
     return [...new Set(paths)];
-}
-
-/** Names of env vars removed from the sandboxed environment: defaults plus the user's extras. */
-export function denyEnvNames(extra: readonly string[] = []): string[] {
-    return [...new Set([...DEFAULT_DENY_ENV, ...extra.filter((name) => name.length > 0)])];
-}
-
-/** Copy of `env` without the denied variables (and without undefined values). */
-export function sanitizeSandboxEnv(
-    env: Readonly<Record<string, string | undefined>>,
-    extraDeny: readonly string[] = [],
-): Record<string, string> {
-    const denied = new Set(denyEnvNames(extraDeny));
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(env)) {
-        if (value !== undefined && !denied.has(key)) {
-            result[key] = value;
-        }
-    }
-    return result;
 }

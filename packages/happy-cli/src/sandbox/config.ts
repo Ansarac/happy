@@ -2,7 +2,8 @@ import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import type { FilesystemPathEntry, SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
-import { denyEnvNames, mandatoryDenyPaths, type MandatoryDenyDeps } from './mandatoryDeny';
+import { runtimeDenyEnvNames } from './envAllowlist';
+import { mandatoryDenyPaths, type MandatoryDenyDeps } from './mandatoryDeny';
 
 function expandPath(pathValue: string, sessionPath: string): string {
     const expandedHome = pathValue.replace(/^~(?=\/|$)/, homedir());
@@ -133,9 +134,10 @@ export function buildSandboxRuntimeConfig(
             allowWrite,
             denyWrite: resolvePaths(sandboxConfig.denyWritePaths, sessionPath),
         },
-        // Secrets are withheld from the sandboxed command's environment.
+        // The child env is built from the allowlist before wrapping (SessionSandbox.env); this also has the
+        // runtime unset the user's denyEnv names should a caller ever pass an unfiltered environment.
         credentials: {
-            envVars: denyEnvNames(sandboxConfig.denyEnv).map((name) => ({ name, mode: 'deny' as const })),
+            envVars: runtimeDenyEnvNames(sandboxConfig).map((name) => ({ name, mode: 'deny' as const })),
         },
     };
 }

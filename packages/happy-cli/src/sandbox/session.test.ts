@@ -48,6 +48,7 @@ function config(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
         allowedDomains: [],
         deniedDomains: [],
         allowLocalBinding: true,
+        allowEnv: [],
         ...overrides,
     };
 }
@@ -186,14 +187,19 @@ describe('startSessionSandbox', () => {
         expect(mockInitializeWithConfig).not.toHaveBeenCalled();
     });
 
-    it.skipIf(!hostOk)('reports the effective deny/allow lists and sanitizes env', async () => {
-        const sandbox = await startSessionSandbox(config({ denyEnv: ['MY_SECRET'] }), '/work', 'pi');
+    it.skipIf(!hostOk)('reports the effective deny/allow lists and builds the env from the allowlist', async () => {
+        const sandbox = await startSessionSandbox(config({ denyEnv: ['MY_SECRET'], allowEnv: ['MY_TOOL_*', 'MY_SECRET'] }), '/work', 'pi');
 
         expect(sandbox?.enforced.denyRead).toEqual(['/home/u/.ssh', '/x/*.pem']);
         expect(sandbox?.enforced.allowWrite).toEqual(['/work', '/tmp']);
-        expect(sandbox?.enforced.denyEnv).toContain('MY_SECRET');
-        expect(sandbox?.env({ A: '1', GITHUB_TOKEN: 'x', MY_SECRET: 'y', HAPPY_SESSION_TICKET: 't' }))
-            .toEqual({ A: '1', HAPPY_SESSION_TICKET: 't' });
+        expect(sandbox?.enforced.allowEnv).toEqual(expect.arrayContaining(['PATH', 'COPILOT_TOKEN', 'HAPPY_SESSION_TICKET', 'LC_*', 'MY_TOOL_*']));
+        expect(sandbox?.enforced.allowEnv).not.toContain('GITHUB_TOKEN');
+        expect(sandbox?.env({
+            PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1',
+            GITHUB_TOKEN: 'x', DATABRICKS_TOKEN: 'd', PI_VOICE_TOKEN: 'v', MY_SECRET: 'y',
+        })).toEqual({ PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1' });
+        // explicit variables bypass the allowlist but not denyEnv
+        expect(sandbox?.env({ PATH: '/bin' }, { CHOSEN: '1', MY_SECRET: 'z' })).toEqual({ PATH: '/bin', CHOSEN: '1' });
         await sandbox?.cleanup();
         expect(mockCleanup).toHaveBeenCalledTimes(1);
     });
@@ -220,7 +226,7 @@ describe('startSessionSandbox', () => {
 
     it.skipIf(!hostOk)('refuses the same path with a different config', async () => {
         await startSessionSandbox(config(), '/work/a', 'pi');
-        await reasonOf(startSessionSandbox(config({ networkMode: 'blocked' }), '/work/a', 'pi'));
+        await reasonOf(startSessionSandbox(config({ networkMode: 'blocked' }), '/work/a', 'exec'));
     });
 
     it.skipIf(!hostOk)('shares an identical session and cleans up on the last release', async () => {
