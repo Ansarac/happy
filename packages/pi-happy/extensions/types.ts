@@ -11,6 +11,11 @@ export interface PiHappyConfig {
   privateKeyFile: string;
   settingsFile: string;
   daemonStateFile: string;
+  /**
+   * Set in ticket mode (see session-ticket.ts): where and how to report to the
+   * daemon without reading daemon.state.json.
+   */
+  ticket?: { daemonPort: number; reportToken: string };
 }
 
 export interface PiHappyThemeLike {

@@ -47,6 +47,8 @@ export type HappyHomeFixture = {
 export type MockDaemonNotification = {
   sessionId: string;
   metadata: Record<string, unknown>;
+  /** Request headers (lower-case names) the report arrived with. */
+  headers?: Record<string, string | string[] | undefined>;
 };
 
 function sleep(ms: number): Promise<void> {
@@ -77,6 +79,7 @@ export async function createHappyHomeFixture(options: {
   token: string;
   machineId?: string;
   daemonPort?: number;
+  controlToken?: string;
   withCredentials?: boolean;
 }): Promise<HappyHomeFixture> {
   const rootDir = await mkdtemp(join(tmpdir(), 'pi-happy-integration-'));
@@ -99,6 +102,7 @@ export async function createHappyHomeFixture(options: {
 
   await writeFile(join(happyHomeDir, 'daemon.state.json'), JSON.stringify({
     httpPort: options.daemonPort,
+    ...(options.controlToken ? { controlToken: options.controlToken } : {}),
   }), 'utf8');
 
   return {
@@ -224,6 +228,10 @@ export class MockDaemonServer {
   private server: import('node:http').Server | null = null;
   private port: number | null = null;
   readonly notifications: MockDaemonNotification[] = [];
+  /** Bodies of POST /session-ticket, in order. */
+  readonly ticketRequests: unknown[] = [];
+  /** What POST /session-ticket answers with; null answers 401. */
+  ticketResponse: Record<string, unknown> | null = null;
 
   get httpPort(): number {
     if (this.port === null) {
@@ -248,11 +256,25 @@ export class MockDaemonServer {
 
         const raw = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '{}';
         const parsed = JSON.parse(raw) as MockDaemonNotification;
-        this.notifications.push(parsed);
+        this.notifications.push({ ...parsed, headers: { ...req.headers } });
 
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+
+      if (req.method === 'POST' && req.url === '/session-ticket') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        }
+        this.ticketRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        const answer = this.ticketResponse;
+        this.ticketResponse = null; // single use
+        res.statusCode = answer ? 200 : 401;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(answer ?? { error: 'Invalid ticket' }));
         return;
       }
 

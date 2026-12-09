@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Ticket mode for a sandboxed pi.** A pi started by the daemon with `HAPPY_SESSION_TICKET` and `HAPPY_DAEMON_PORT` trades the single-use ticket for its credentials, server URL, machine id and a report token (`POST /session-ticket` on the daemon's loopback port) and reads no file under the happy home directory. It reports sessions with `x-happy-report-token`; a failed exchange is shown as an error and never falls back to the files. `HAPPY_PI_LOG_DIR` moves the debug log out of the happy home directory.
+
+### Fixed
+
+- **A terminal `pi --happy` reports to a current daemon again.** `/session-started` now carries `Authorization: Bearer <controlToken>` from `daemon.state.json`; without it a daemon that authenticates its control routes answered 401 and the session was never tracked.
+
 ## [0.4.1]
 
 ### Fixed

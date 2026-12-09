@@ -9,6 +9,7 @@ export const STATUS_CONNECTING = '📱 Happy: Connecting...';
 export const STATUS_RECONNECTING = '📱 Happy: Reconnecting...';
 export const STATUS_OFFLINE = '📱 Happy: Offline (reconnecting)';
 export const STATUS_DISCONNECTED = '📱 Happy: Disconnected';
+export const STATUS_TICKET_FAILED = '📱 Happy: Could not get credentials from the Happy daemon';
 export const STATUS_NOT_LOGGED_IN = "📱 Happy: Not logged in (run 'happy login')";
 
 /** Counter changes re-render the widget at most this often. */

@@ -4,9 +4,8 @@ import type { UserMessage } from '@slopus/happy-wire';
 
 import type { InboundAttachmentOutcome } from '../attachments';
 import type { PiHappyCredentials } from '../credentials';
-import { loadCredentials } from '../credentials';
-import { loadConfig } from '../config';
-import { loadSettings } from '../settings';
+import { loadConnectionInputs } from '../connection';
+import { SessionTicketError, type SessionTicketState } from '../session-ticket';
 import type { PiHappySettings } from '../settings';
 import { HappySessionClient } from '../happy-session-client';
 import type { HappySessionClientLike } from '../offline-stub';
@@ -15,7 +14,7 @@ import { collectMetadataPatch } from '../metadata-sync';
 import { registerInboundMessageBridge, type InboundSerializer } from '../inbound-messages';
 import { killPiSession } from '../session-shutdown';
 import type { ConnectionUIManager } from '../ui';
-import { STATUS_NOT_LOGGED_IN, STATUS_DISCONNECTED } from '../ui';
+import { STATUS_NOT_LOGGED_IN, STATUS_DISCONNECTED, STATUS_TICKET_FAILED } from '../ui';
 import type { PiHappyConfig, PiHappyExtensionContext, PiHappyLiveRefs } from '../types';
 import { ConnectionState } from '../types';
 import { describeError, logger } from '../../vendor/logger';
@@ -39,6 +38,8 @@ export interface ConnectDependencies {
   startedByDaemon?: () => boolean;
   getClient: () => HappySessionClientLike | null;
   setClient: (client: HappySessionClientLike | null) => void;
+  /** The session ticket the daemon gave this pi; null in file mode (see session-ticket.ts). */
+  getSessionTicket?: () => SessionTicketState | null;
   getConfig: () => PiHappyConfig | null;
   setConfig: (config: PiHappyConfig) => void;
   getSettings: () => PiHappySettings | null;
@@ -95,14 +96,22 @@ export async function handleConnectCommand(
     await deps.shutdownActiveSession();
   }
 
-  const config = loadConfig();
+  let inputs;
+  try {
+    inputs = await loadConnectionInputs(deps.getSessionTicket?.() ?? null);
+  } catch (error) {
+    // Ticket mode only: loud, and no fallback to the files the sandbox hides.
+    deps.setAuthenticated(false);
+    const reason = error instanceof SessionTicketError ? error.message : 'unexpected error';
+    logger.error('could not get credentials from the Happy daemon', reason);
+    deps.uiManager.setStatusDirect(STATUS_TICKET_FAILED);
+    if (ctx.hasUI) {
+      ctx.ui.notify?.(`${STATUS_TICKET_FAILED}: ${reason}. Start a new session from the app.`, 'error');
+    }
+    return;
+  }
+  const { config, credentials, settings } = inputs;
   deps.setConfig(config);
-
-  const [credentials, settings] = await Promise.all([
-    loadCredentials(config.happyHomeDir),
-    loadSettings(config.settingsFile),
-  ]);
-
   deps.setSettings(settings);
 
   if (!credentials) {
@@ -142,7 +151,7 @@ export async function handleConnectCommand(
           deps.uiManager.updateSessionId(recovered.sessionId);
           deps.uiManager.notifyReconnected();
           try {
-            await notifyDaemonSessionStarted(config.daemonStateFile, recovered.sessionId, recovered.getMetadata());
+            await notifyDaemonSessionStarted(config.ticket ?? config.daemonStateFile, recovered.sessionId, recovered.getMetadata());
           } catch (error) {
             logger.warn('failed to notify daemon after reconnect', describeError(error));
           }
@@ -169,7 +178,7 @@ export async function handleConnectCommand(
     });
 
     try {
-      await notifyDaemonSessionStarted(config.daemonStateFile, client.sessionId, client.getMetadata());
+      await notifyDaemonSessionStarted(config.ticket ?? config.daemonStateFile, client.sessionId, client.getMetadata());
     } catch (error) {
       logger.warn('failed to notify daemon on connect', describeError(error));
     }

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import type { PiHappyConfig } from './types';
+import type { SessionTicketConnection } from './session-ticket';
 
 export const DEFAULT_HAPPY_SERVER_URL = 'https://api.cluster-fluster.com';
 
@@ -23,6 +24,23 @@ function readSettingsStringSync(settingsFile: string, key: 'serverUrl'): string 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Configuration of a ticket-mode pi: everything comes from the daemon's
+ * answer, and nothing under the happy home directory is read. The file paths
+ * are only the names the metadata and /happy-status mention.
+ */
+export function loadTicketConfig(connection: SessionTicketConnection): PiHappyConfig {
+  const happyHomeDir = resolveHappyHomeDir();
+  return {
+    serverUrl: connection.serverUrl,
+    happyHomeDir,
+    privateKeyFile: join(happyHomeDir, 'access.key'),
+    settingsFile: join(happyHomeDir, 'settings.json'),
+    daemonStateFile: join(happyHomeDir, 'daemon.state.json'),
+    ticket: { daemonPort: connection.daemonPort, reportToken: connection.reportToken },
+  };
 }
 
 /**
