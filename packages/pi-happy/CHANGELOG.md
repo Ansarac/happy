@@ -6,6 +6,8 @@
 
 - **Ticket mode for a sandboxed pi.** A pi started by the daemon with `HAPPY_SESSION_TICKET` and `HAPPY_DAEMON_PORT` trades the single-use ticket for its credentials, server URL, machine id and a report token (`POST /session-ticket` on the daemon's loopback port) and reads no file under the happy home directory. It reports sessions with `x-happy-report-token`; a failed exchange is shown as an error and never falls back to the files. `HAPPY_PI_LOG_DIR` moves the debug log out of the happy home directory.
 
+- **A sandboxed pi knows it is sandboxed.** When `HAPPY_SANDBOX_INFO` (set by the Happy sandbox) is present and valid, pi-happy appends a short note to the system prompt on every run (what is writable, unreadable and blocked, and not to work around it), with or without `--happy`, and publishes `metadata.sandbox` (`enabled`, `sessionIsolation`, `networkMode`, `workspaceRoot`, ...) so the app shows the sandbox as enabled.
+
 ### Fixed
 
 - **A terminal `pi --happy` reports to a current daemon again.** `/session-started` now carries `Authorization: Bearer <controlToken>` from `daemon.control.json` (the file current daemons write; `daemon.state.json` is read as a fallback); without it a daemon that authenticates its control routes answered 401 and the session was never tracked.

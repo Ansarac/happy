@@ -111,6 +111,17 @@ export interface PiHappyAgentStartEvent {
   type?: 'agent_start';
 }
 
+/** pi `before_agent_start`: a handler may return `{ systemPrompt }` to replace the prompt for this run. */
+export interface PiHappyBeforeAgentStartEvent {
+  type?: 'before_agent_start';
+  /** The system prompt as chained so far (earlier handlers' changes included). */
+  systemPrompt?: string;
+}
+
+export interface PiHappyBeforeAgentStartResult {
+  systemPrompt?: string;
+}
+
 export interface PiHappyAgentEndEvent {
   type?: 'agent_end';
   /** Messages the run produced (pi `AgentEndEvent.messages`). */
@@ -177,6 +188,7 @@ export interface PiHappyEventMap {
   session_start: PiHappySessionStartEvent;
   session_shutdown: PiHappySessionShutdownEvent;
   input: PiHappyInputEvent;
+  before_agent_start: PiHappyBeforeAgentStartEvent;
   agent_start: PiHappyAgentStartEvent;
   agent_end: PiHappyAgentEndEvent;
   message_update: PiHappyMessageUpdateEvent;
@@ -212,7 +224,7 @@ export interface PiHappyLiveRefs {
 export interface PiExtensionApiLike {
   on<K extends keyof PiHappyEventMap>(
     eventName: K,
-    handler: (event: PiHappyEventMap[K], ctx: PiHappyExtensionContext) => void | Promise<void>,
+    handler: (event: PiHappyEventMap[K], ctx: PiHappyExtensionContext) => void | PiHappyBeforeAgentStartResult | Promise<void | PiHappyBeforeAgentStartResult>,
   ): void;
   sendUserMessage(content: PiHappyUserContent, options?: { deliverAs?: 'steer' | 'followUp' }): void;
   getAllTools(): PiHappyToolInfo[];

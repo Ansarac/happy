@@ -11,6 +11,7 @@ import type { HappySessionAgentState, HappySessionMetadata } from './happy-sessi
 import type { PiHappyConfig, PiHappyExtensionContext } from './types';
 import type { PiHappyMetadataPatch } from './metadata-sync';
 import { REPORT_TOKEN_HEADER } from './session-ticket';
+import { sandboxMetadataFromInfo, type SandboxInfo } from './sandbox-note';
 
 export const KEEPALIVE_INTERVAL_MS = 2_000;
 
@@ -71,6 +72,8 @@ export function buildSessionMetadata(
   daemon: boolean,
   /** readGitRepoPath(ctx.cwd); omitted, never null, when undefined. */
   gitRepoPath?: string,
+  /** readSandboxInfo(): set when the Happy sandbox wraps this pi, so the app shows the sandbox as enabled. */
+  sandbox?: SandboxInfo,
 ): HappySessionMetadata {
   return {
     path: ctx.cwd,
@@ -89,7 +92,7 @@ export function buildSessionMetadata(
     lifecycleState: 'running',
     lifecycleStateSince: Date.now(),
     flavor: 'pi',
-    sandbox: null,
+    sandbox: sandbox ? sandboxMetadataFromInfo(sandbox) : null,
     dangerouslySkipPermissions: null,
     ...(gitRepoPath ? { gitRepoPath } : {}),
     ...metadataPatch,
