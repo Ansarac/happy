@@ -1,7 +1,8 @@
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
-import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
+import type { FilesystemPathEntry, SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
+import { denyEnvNames, mandatoryDenyPaths, type MandatoryDenyDeps } from './mandatoryDeny';
 
 function expandPath(pathValue: string, sessionPath: string): string {
     const expandedHome = pathValue.replace(/^~(?=\/|$)/, homedir());
@@ -20,22 +21,59 @@ function getSharedAgentStatePaths(sessionPath: string): string[] {
     const codexHome = process.env.CODEX_HOME || '~/.codex';
     const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || '~/.claude';
 
+    const piAgentDir = process.env.PI_CODING_AGENT_DIR;
+
     return [
         expandPath(codexHome, sessionPath),
         expandPath(claudeConfigDir, sessionPath),
+        // pi keeps sessions and auth under ~/.pi (or PI_CODING_AGENT_DIR) and runs wholly inside the sandbox.
+        expandPath('~/.pi', sessionPath),
+        ...(piAgentDir ? [expandPath(piAgentDir, sessionPath)] : []),
     ];
 }
+
+/** Always writable, whatever the isolation mode: scratch space for the agent and its tools. */
+const ALWAYS_WRITABLE_PATHS = ['/tmp'];
 
 function uniquePaths(paths: string[]): string[] {
     return [...new Set(paths)];
 }
 
+/**
+ * Entries given as literal paths so the runtime never reads them as globs and
+ * still denies them when they do not exist yet.
+ */
+function literalEntries(paths: string[]): FilesystemPathEntry[] {
+    return paths.map((path) => ({ path, literal: true as const }));
+}
+
+/**
+ * The read-deny list actually applied: user entries (patterns allowed) plus the
+ * mandatory credential stores, which settings cannot remove.
+ */
+export function effectiveDenyRead(
+    sandboxConfig: SandboxConfig,
+    sessionPath: string,
+    mandatoryDeps?: MandatoryDenyDeps,
+): FilesystemPathEntry[] {
+    const mandatory = mandatoryDenyPaths(mandatoryDeps);
+    const mandatorySet = new Set(mandatory);
+    const user = uniquePaths(resolvePaths(sandboxConfig.denyReadPaths, sessionPath))
+        .filter((path) => !mandatorySet.has(path));
+    return [...user, ...literalEntries(mandatory)];
+}
+
+export function entryPath(entry: FilesystemPathEntry): string {
+    return typeof entry === 'string' ? entry : entry.path;
+}
+
 export function buildSandboxRuntimeConfig(
     sandboxConfig: SandboxConfig,
     sessionPath: string,
+    mandatoryDeps?: MandatoryDenyDeps,
 ): SandboxRuntimeConfig {
     const extraWritePaths = resolvePaths(sandboxConfig.extraWritePaths, sessionPath);
-    const sharedAgentStatePaths = getSharedAgentStatePaths(sessionPath);
+    const sharedAgentStatePaths = [...ALWAYS_WRITABLE_PATHS, ...getSharedAgentStatePaths(sessionPath)];
 
     const allowWrite = (() => {
         switch (sandboxConfig.sessionIsolation) {
@@ -91,9 +129,13 @@ export function buildSandboxRuntimeConfig(
         enableWeakerNetworkIsolation,
         network,
         filesystem: {
-            denyRead: resolvePaths(sandboxConfig.denyReadPaths, sessionPath),
+            denyRead: effectiveDenyRead(sandboxConfig, sessionPath, mandatoryDeps),
             allowWrite,
             denyWrite: resolvePaths(sandboxConfig.denyWritePaths, sessionPath),
+        },
+        // Secrets are withheld from the sandboxed command's environment.
+        credentials: {
+            envVars: denyEnvNames(sandboxConfig.denyEnv).map((name) => ({ name, mode: 'deny' as const })),
         },
     };
 }

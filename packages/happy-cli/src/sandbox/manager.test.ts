@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
 import {
+    getLinuxGlobPatternWarnings,
     initializeSandbox,
+    initializeSandboxWithConfig,
+    isSandboxInitialized,
     wrapCommand,
     wrapForMcpTransport,
 } from './manager';
@@ -11,8 +14,12 @@ const {
     mockInitialize,
     mockWrapWithSandbox,
     mockReset,
+    mockIsSandboxingEnabled,
+    mockGetLinuxGlobPatternWarnings,
     mockBuildSandboxRuntimeConfig,
 } = vi.hoisted(() => ({
+    mockIsSandboxingEnabled: vi.fn(),
+    mockGetLinuxGlobPatternWarnings: vi.fn(),
     mockInitialize: vi.fn(),
     mockWrapWithSandbox: vi.fn(),
     mockReset: vi.fn(),
@@ -24,6 +31,8 @@ vi.mock('@anthropic-ai/sandbox-runtime', () => ({
         initialize: mockInitialize,
         wrapWithSandbox: mockWrapWithSandbox,
         reset: mockReset,
+        isSandboxingEnabled: mockIsSandboxingEnabled,
+        getLinuxGlobPatternWarnings: mockGetLinuxGlobPatternWarnings,
     },
 }));
 
@@ -92,6 +101,30 @@ describe('sandbox manager', () => {
         await initializeSandbox(sandboxConfig, '/workspace/session');
 
         expect(mockInitialize).toHaveBeenCalledWith(runtimeConfig);
+    });
+
+    it('initializeSandboxWithConfig returns the runtime config that was applied', async () => {
+        const sandboxConfig = { enabled: true } as SandboxConfig;
+
+        const initialized = await initializeSandboxWithConfig(sandboxConfig, '/workspace/session');
+
+        expect(initialized.runtimeConfig).toBe(runtimeConfig);
+        await initialized.cleanup();
+        expect(mockReset).toHaveBeenCalledTimes(1);
+    });
+
+    it('propagates initialize failures', async () => {
+        mockInitialize.mockRejectedValueOnce(new Error('socat missing'));
+
+        await expect(initializeSandbox({ enabled: true } as SandboxConfig, '/x')).rejects.toThrow('socat missing');
+    });
+
+    it('exposes singleton state and glob warnings from the runtime', () => {
+        mockIsSandboxingEnabled.mockReturnValue(true);
+        mockGetLinuxGlobPatternWarnings.mockReturnValue(['/a/*']);
+
+        expect(isSandboxInitialized()).toBe(true);
+        expect(getLinuxGlobPatternWarnings()).toEqual(['/a/*']);
     });
 
     it('wrapCommand delegates to SandboxManager.wrapWithSandbox', async () => {
