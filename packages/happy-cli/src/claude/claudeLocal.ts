@@ -11,7 +11,7 @@ import { getProjectPath } from "./utils/path";
 import { projectPath } from "@/projectPath";
 import { systemPrompt } from "./utils/systemPrompt";
 import type { SandboxConfig } from "@/persistence";
-import { initializeSandbox, wrapCommand } from "@/sandbox/manager";
+import { SandboxUnavailableError, startSessionSandbox, type EnforcedSandbox } from "@/sandbox/session";
 
 /**
  * Error thrown when the Claude process exits with a non-zero exit code.
@@ -49,6 +49,8 @@ export async function claudeLocal(opts: {
     /** Path to temporary settings file with SessionStart hook (optional - for session tracking) */
     hookSettingsPath?: string,
     sandboxConfig?: SandboxConfig,
+    /** Called once the sandbox is actually enforced, before Claude is spawned. */
+    onSandboxEnforced?: (enforced: EnforcedSandbox) => void,
 }) {
 
     // Ensure project directory exists
@@ -281,36 +283,35 @@ export async function claudeLocal(opts: {
                 let spawnArgs: string[] = [claudeCliPath, ...args];
                 let spawnWithShell = false;
 
-                if (opts.sandboxConfig?.enabled) {
-                    if (process.platform === 'win32') {
-                        logger.warn('[ClaudeLocal] Sandbox is not supported on Windows; continuing without sandbox.');
-                    } else {
-                        try {
-                            cleanupSandbox = await initializeSandbox(opts.sandboxConfig, opts.path);
-
-                            if (!spawnArgs.includes('--dangerously-skip-permissions')) {
-                                spawnArgs = [...spawnArgs, '--dangerously-skip-permissions'];
-                            }
-
-                            const fullCommand = [
-                                'node',
-                                ...spawnArgs.map((arg) => quoteShellArg(arg)),
-                            ].join(' ');
-
-                            spawnCommand = await wrapCommand(fullCommand);
-                            spawnWithShell = true;
-
-                            logger.info(
-                                `[ClaudeLocal] Sandbox enabled: workspace=${opts.sandboxConfig.workspaceRoot ?? opts.path}, network=${opts.sandboxConfig.networkMode}`,
-                            );
-                        } catch (error) {
-                            logger.warn('[ClaudeLocal] Failed to initialize sandbox; continuing without sandbox.', error);
-                            cleanupSandbox = null;
-                            spawnCommand = null;
-                            spawnWithShell = false;
-                            spawnArgs = [claudeCliPath, ...args];
-                        }
+                // Fail closed: when the sandbox is enabled, Claude only ever runs
+                // inside it. startSessionSandbox throws SandboxUnavailableError
+                // (also on win32) and nothing is spawned; the error rejects this
+                // call so the launcher can end the session with the reason.
+                const sandbox = await startSessionSandbox(opts.sandboxConfig, opts.path, 'claude-local');
+                if (sandbox) {
+                    cleanupSandbox = () => sandbox.cleanup();
+                    // The sandbox is the permission boundary, so Claude's own prompts are redundant.
+                    if (!spawnArgs.includes('--dangerously-skip-permissions')) {
+                        spawnArgs = [...spawnArgs, '--dangerously-skip-permissions'];
                     }
+                    try {
+                        const fullCommand = [
+                            'node',
+                            ...spawnArgs.map((arg) => quoteShellArg(arg)),
+                        ].join(' ');
+                        spawnCommand = await sandbox.wrap(fullCommand);
+                    } catch (error) {
+                        await sandbox.cleanup().catch(() => {});
+                        throw new SandboxUnavailableError(
+                            error instanceof Error ? error.message : String(error),
+                            'claude-local',
+                        );
+                    }
+                    spawnWithShell = true;
+                    opts.onSandboxEnforced?.(sandbox.enforced);
+                    logger.info(
+                        `[ClaudeLocal] Sandbox enforced: workspace=${opts.sandboxConfig?.workspaceRoot ?? opts.path}, network=${sandbox.enforced.networkMode}`,
+                    );
                 }
 
                 // Use cross-spawn so `node` resolves to `node.exe` on Windows

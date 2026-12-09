@@ -5,13 +5,13 @@ import { claudeLocal } from './claudeLocal';
 const {
     mockSpawn,
     mockClaudeFindLastSession,
-    mockInitializeSandbox,
+    mockStartSessionSandbox,
     mockWrapCommand,
     mockSandboxCleanup,
 } = vi.hoisted(() => ({
     mockSpawn: vi.fn(),
     mockClaudeFindLastSession: vi.fn(),
-    mockInitializeSandbox: vi.fn(),
+    mockStartSessionSandbox: vi.fn(),
     mockWrapCommand: vi.fn(),
     mockSandboxCleanup: vi.fn(),
 }));
@@ -49,10 +49,33 @@ vi.mock('./utils/claudeCheckSession', () => ({
     claudeCheckSession: vi.fn(() => true) // Always return true (session exists)
 }));
 
-vi.mock('@/sandbox/manager', () => ({
-    initializeSandbox: mockInitializeSandbox,
-    wrapCommand: mockWrapCommand,
+vi.mock('@/sandbox/session', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sandbox/session')>()),
+    startSessionSandbox: mockStartSessionSandbox,
 }));
+
+const enforcedSandbox = {
+    enforced: true as const,
+    platform: 'linux' as const,
+    networkMode: 'allowed' as const,
+    denyRead: ['~/.ssh'],
+    allowWrite: [],
+    unixSocketsBlocked: true,
+};
+
+const sandboxConfig = {
+    enabled: true,
+    workspaceRoot: '~/projects',
+    sessionIsolation: 'workspace' as const,
+    customWritePaths: [],
+    denyReadPaths: ['~/.ssh'],
+    extraWritePaths: ['/tmp'],
+    denyWritePaths: ['.env'],
+    networkMode: 'allowed' as const,
+    allowedDomains: [],
+    deniedDomains: [],
+    allowLocalBinding: true,
+};
 
 describe('claudeLocal --continue handling', () => {
     let onSessionFound: any;
@@ -82,8 +105,13 @@ describe('claudeLocal --continue handling', () => {
 
         // Reset mocks
         vi.clearAllMocks();
-        mockInitializeSandbox.mockResolvedValue(mockSandboxCleanup);
         mockWrapCommand.mockResolvedValue('wrapped claude command');
+        mockSandboxCleanup.mockResolvedValue(undefined);
+        mockStartSessionSandbox.mockImplementation(async (config?: { enabled?: boolean }) => (
+            config?.enabled
+                ? { enforced: enforcedSandbox, wrap: mockWrapCommand, cleanup: mockSandboxCleanup }
+                : null
+        ));
     });
 
     it('should convert --continue to --resume with last session ID', async () => {
@@ -248,33 +276,21 @@ describe('claudeLocal --continue handling', () => {
         expect(spawnArgs).toContain('-r');
     });
 
-    it('should initialize sandbox, wrap command, and cleanup on exit', async () => {
+    it('should start the sandbox, wrap command, and cleanup on exit', async () => {
+        const onSandboxEnforced = vi.fn();
         await claudeLocal({
             abort: new AbortController().signal,
             sessionId: null,
             path: '/tmp/workspace',
             onSessionFound,
             claudeArgs: [],
-            sandboxConfig: {
-                enabled: true,
-                workspaceRoot: '~/projects',
-                sessionIsolation: 'workspace',
-                customWritePaths: [],
-                denyReadPaths: ['~/.ssh'],
-                extraWritePaths: ['/tmp'],
-                denyWritePaths: ['.env'],
-                networkMode: 'allowed',
-                allowedDomains: [],
-                deniedDomains: [],
-                allowLocalBinding: true,
-            },
+            sandboxConfig,
+            onSandboxEnforced,
         });
 
-        expect(mockInitializeSandbox).toHaveBeenCalledWith(
-            expect.objectContaining({ enabled: true }),
-            '/tmp/workspace',
-        );
+        expect(mockStartSessionSandbox).toHaveBeenCalledWith(sandboxConfig, '/tmp/workspace', 'claude-local');
         expect(mockWrapCommand).toHaveBeenCalledWith(expect.stringContaining('--dangerously-skip-permissions'));
+        expect(onSandboxEnforced).toHaveBeenCalledWith(enforcedSandbox);
         expect(mockSpawn).toHaveBeenCalledWith(
             'wrapped claude command',
             [],
@@ -283,37 +299,56 @@ describe('claudeLocal --continue handling', () => {
         expect(mockSandboxCleanup).toHaveBeenCalledTimes(1);
     });
 
-    it('should continue without sandbox when initialization fails', async () => {
-        mockInitializeSandbox.mockRejectedValue(new Error('sandbox failed'));
+    it('refuses to run Claude when the sandbox cannot be enforced', async () => {
+        const { SandboxUnavailableError } = await import('@/sandbox/session');
+        mockStartSessionSandbox.mockRejectedValue(new SandboxUnavailableError('socat not installed', 'claude-local'));
+        const onSandboxEnforced = vi.fn();
 
+        await expect(claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp',
+            onSessionFound,
+            claudeArgs: [],
+            sandboxConfig,
+            onSandboxEnforced,
+        })).rejects.toBeInstanceOf(SandboxUnavailableError);
+
+        // Never falls back to an unsandboxed Claude.
+        expect(mockSpawn).not.toHaveBeenCalled();
+        expect(mockWrapCommand).not.toHaveBeenCalled();
+        expect(onSandboxEnforced).not.toHaveBeenCalled();
+    });
+
+    it('refuses and cleans up when wrapping the command fails', async () => {
+        const { SandboxUnavailableError } = await import('@/sandbox/session');
+        mockWrapCommand.mockRejectedValue(new Error('wrap failed'));
+
+        await expect(claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp',
+            onSessionFound,
+            claudeArgs: [],
+            sandboxConfig,
+        })).rejects.toBeInstanceOf(SandboxUnavailableError);
+
+        expect(mockSpawn).not.toHaveBeenCalled();
+        expect(mockSandboxCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not add --dangerously-skip-permissions without an enforced sandbox', async () => {
         await claudeLocal({
             abort: new AbortController().signal,
             sessionId: null,
             path: '/tmp',
             onSessionFound,
             claudeArgs: [],
-            sandboxConfig: {
-                enabled: true,
-                sessionIsolation: 'workspace',
-                customWritePaths: [],
-                denyReadPaths: ['~/.ssh'],
-                extraWritePaths: ['/tmp'],
-                denyWritePaths: ['.env'],
-                networkMode: 'allowed',
-                allowedDomains: [],
-                deniedDomains: [],
-                allowLocalBinding: true,
-            },
+            sandboxConfig: { ...sandboxConfig, enabled: false },
         });
 
-        expect(mockWrapCommand).not.toHaveBeenCalled();
-        expect(mockSpawn).toHaveBeenCalledWith(
-            'node',
-            expect.any(Array),
-            expect.objectContaining({ shell: false }),
-        );
-        const spawnedArgs = mockSpawn.mock.calls[0][1];
-        expect(spawnedArgs).not.toContain('--dangerously-skip-permissions');
+        expect(mockSpawn).toHaveBeenCalledWith('node', expect.any(Array), expect.objectContaining({ shell: false }));
+        expect(mockSpawn.mock.calls[0][1]).not.toContain('--dangerously-skip-permissions');
     });
     it('passes happy --model on to the interactive Claude', async () => {
         mockClaudeFindLastSession.mockReturnValue(null);

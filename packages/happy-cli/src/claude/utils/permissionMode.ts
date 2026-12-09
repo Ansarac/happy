@@ -117,20 +117,6 @@ export function resolveInitialClaudePermissionMode(
     return extractPermissionModeFromClaudeArgs(claudeArgs) ?? optionMode;
 }
 
-/**
- * Enforce sandbox permission policy for Claude.
- * When sandbox is enabled, we always force bypass permissions.
- */
-export function applySandboxPermissionPolicy(
-    mode: PermissionMode | undefined,
-    sandboxEnabled: boolean,
-): PermissionMode | undefined {
-    if (!sandboxEnabled) {
-        return mode;
-    }
-    return 'bypassPermissions';
-}
-
 export function isClaudeBypassEquivalent(mode: PermissionMode | undefined): boolean {
     return mode === 'bypassPermissions' || mode === 'yolo';
 }
@@ -143,20 +129,23 @@ export function isClaudeBypassEquivalent(mode: PermissionMode | undefined): bool
  * both `yolo` and `bypassPermissions` to bypass at the SDK boundary, do not let
  * that ambient default downgrade either mode, but still allow explicit modes
  * such as plan to take effect.
+ *
+ * The sandbox never changes the mode here: remote mode is refused while the
+ * sandbox is enabled (it cannot be sandboxed), so a remote session never runs
+ * under a sandbox that would make bypass safe. Local mode adds
+ * `--dangerously-skip-permissions` itself, only once the sandbox is enforced.
  */
 export function resolveRemoteClaudePermissionMode(
     currentMode: PermissionMode | undefined,
     incomingMode: PermissionMode | undefined,
-    sandboxEnabled: boolean,
 ): PermissionMode | undefined {
     if (!incomingMode) {
         return currentMode;
     }
 
-    const nextMode = applySandboxPermissionPolicy(incomingMode, sandboxEnabled);
-    if (isClaudeBypassEquivalent(currentMode) && nextMode === 'default') {
+    if (isClaudeBypassEquivalent(currentMode) && incomingMode === 'default') {
         return currentMode;
     }
 
-    return nextMode;
+    return incomingMode;
 }

@@ -7,6 +7,8 @@ import { claudeRemoteLauncher } from "./claudeRemoteLauncher"
 import { ApiClient } from "@/lib"
 import type { JsRuntime } from "./runClaude"
 import type { SandboxConfig } from "@/persistence"
+import type { SandboxUnavailableError } from "@/sandbox/session"
+import { claudeRemoteSandboxError } from "./utils/claudeRemoteSandbox"
 
 // Re-export permission mode type from api/types
 // Single unified type with 7 modes - Codex modes mapped at SDK boundary
@@ -75,15 +77,33 @@ export async function loop(opts: LoopOptions): Promise<number> {
 
     opts.onSessionReady?.(session)
 
+    // Remote mode is never sandboxed: with the sandbox enabled it is refused,
+    // whether it is the starting mode or a switch from local.
+    const remoteRefusal = claudeRemoteSandboxError(opts.sandboxConfig);
+
+    const refuseRemote = (refusal: SandboxUnavailableError): number => {
+        logger.debug(`[loop] Refusing remote mode: ${refusal.reason}`);
+        console.error(`\n${refusal.message}\n`);
+        session.client.sendSessionEvent({ type: 'message', message: refusal.message });
+        return 1;
+    };
+
     let mode: 'local' | 'remote' = opts.startingMode ?? 'local';
     while (true) {
         logger.debug(`[loop] Iteration with mode: ${mode}`);
+
+        if (mode === 'remote' && remoteRefusal) {
+            return refuseRemote(remoteRefusal);
+        }
 
         switch (mode) {
             case 'local': {
                 const result = await claudeLocalLauncher(session);
                 switch (result.type ) {
                     case 'switch':
+                        if (remoteRefusal) {
+                            return refuseRemote(remoteRefusal);
+                        }
                         mode = 'remote';
                         opts.onModeChange?.(mode);
                         break;

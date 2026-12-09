@@ -911,4 +911,51 @@ describe('runClaude remote JSONL scanner', () => {
         expect(harness.loopOptions.messageQueue.queue).toEqual([]);
         await harness.finish();
     });
+
+    it('refuses to start in remote mode when the sandbox is enabled, before any session exists', async () => {
+        mockReadSettings.mockResolvedValue({
+            machineId: 'machine-1',
+            sandboxConfig: { enabled: true },
+        });
+        const api = { getOrCreateMachine: vi.fn(), getOrCreateSession: vi.fn() };
+        mockApiClientCreate.mockResolvedValue(api);
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+            throw new Error('process.exit');
+        }) as never);
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        await expect(runClaude({
+            token: 'token',
+            encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        } as any, { startingMode: 'remote', shouldStartDaemon: false })).rejects.toThrow('process.exit');
+
+        expect(exitSpy).toHaveBeenCalledWith(1);
+        expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('Claude remote mode cannot be sandboxed yet'));
+        expect(api.getOrCreateSession).not.toHaveBeenCalled();
+        expect(mockLoop).not.toHaveBeenCalled();
+        exitSpy.mockRestore();
+        consoleError.mockRestore();
+    });
+
+    it('ignores --no-sandbox for a daemon-spawned session', async () => {
+        mockReadSettings.mockResolvedValue({
+            machineId: 'machine-1',
+            sandboxConfig: { enabled: true },
+        });
+        const api = { getOrCreateMachine: vi.fn(), getOrCreateSession: vi.fn() };
+        mockApiClientCreate.mockResolvedValue(api);
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+            throw new Error('process.exit');
+        }) as never);
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        await expect(runClaude({
+            token: 'token',
+            encryption: { type: 'legacy', secret: new Uint8Array(32) },
+        } as any, { startingMode: 'remote', startedBy: 'daemon', noSandbox: true, shouldStartDaemon: false })).rejects.toThrow('process.exit');
+
+        expect(api.getOrCreateSession).not.toHaveBeenCalled();
+        exitSpy.mockRestore();
+        consoleError.mockRestore();
+    });
 });

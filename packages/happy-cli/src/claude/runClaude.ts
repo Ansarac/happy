@@ -33,7 +33,9 @@ import {
     type ClaudeGoalStatusTranscriptEvent,
 } from '@/claude/claudeGoalStatus';
 import { Session } from './session';
-import { applySandboxPermissionPolicy, normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './utils/permissionMode';
+import { claudeRemoteSandboxError } from './utils/claudeRemoteSandbox';
+import { SandboxUnavailableError } from '@/sandbox/session';
+import { normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './utils/permissionMode';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import type { Session as ApiSession } from '@/api/types';
 import { resolveSessionFile } from './utils/path';
@@ -102,12 +104,17 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Get machine ID from settings (should already be set up)
     const settings = await readSettings();
     let machineId = settings?.machineId
-    const sandboxConfig = options.noSandbox ? undefined : settings?.sandboxConfig;
+    // `--no-sandbox` is a terminal choice; a daemon-spawned session (app request) can never switch the sandbox off.
+    const sandboxConfig = options.noSandbox && options.startedBy !== 'daemon' ? undefined : settings?.sandboxConfig;
     const sandboxEnabled = Boolean(sandboxConfig?.enabled);
-    const initialPermissionMode = applySandboxPermissionPolicy(
-        resolveInitialClaudePermissionMode(options.permissionMode, options.claudeArgs),
-        sandboxEnabled,
-    );
+    // Remote mode cannot be sandboxed: refuse it before any session exists
+    // instead of running unsandboxed (or forcing bypass without a sandbox).
+    const remoteRefusal = options.startingMode === 'remote' ? claudeRemoteSandboxError(sandboxConfig) : null;
+    if (remoteRefusal) {
+        console.error(`\n${remoteRefusal.message}\n`);
+        process.exit(1);
+    }
+    const initialPermissionMode = resolveInitialClaudePermissionMode(options.permissionMode, options.claudeArgs);
     const dangerouslySkipPermissions =
         initialPermissionMode === 'bypassPermissions' ||
         initialPermissionMode === 'yolo' ||
@@ -154,6 +161,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         lifecycleStateSince: Date.now(),
         flavor: 'claude',
         ...(configuredModel ? { currentModelCode: configuredModel } : {}),
+        // Set once the sandbox is actually enforced (claudeLocalLauncher), never from the config.
         sandbox: null,
         dangerouslySkipPermissions,
         ...(forkedFromSessionId ? { parentSessionId: forkedFromSessionId } : {}),
@@ -259,6 +267,12 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 allowedTools: [],
                 sandboxConfig,
             });
+        } catch (error) {
+            if (error instanceof SandboxUnavailableError) {
+                console.error(`\n${error.message}\n`);
+                process.exit(1);
+            }
+            throw error;
         } finally {
             reconnection.cancel();
         }
@@ -684,7 +698,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             messagePermissionMode = resolveRemoteClaudePermissionMode(
                 currentPermissionMode,
                 normalizeRemotePermissionMode(message.meta.permissionMode),
-                sandboxEnabled,
             );
             currentPermissionMode = messagePermissionMode;
             const ignoredDefaultDowngrade =
