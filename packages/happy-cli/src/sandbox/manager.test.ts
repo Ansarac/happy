@@ -117,6 +117,7 @@ describe('sandbox manager', () => {
         mockInitialize.mockRejectedValueOnce(new Error('socat missing'));
 
         await expect(initializeSandbox({ enabled: true } as SandboxConfig, '/x')).rejects.toThrow('socat missing');
+        expect(mockReset).toHaveBeenCalledTimes(1);
     });
 
     it('exposes singleton state and glob warnings from the runtime', () => {

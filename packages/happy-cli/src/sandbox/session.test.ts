@@ -1,0 +1,251 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import type { SandboxConfig } from '@/persistence';
+
+const {
+    mockInitializeWithConfig,
+    mockIsInitialized,
+    mockGlobWarnings,
+    mockCleanup,
+    mockWrapCommand,
+} = vi.hoisted(() => ({
+    mockInitializeWithConfig: vi.fn(),
+    mockIsInitialized: vi.fn(),
+    mockGlobWarnings: vi.fn(),
+    mockCleanup: vi.fn(),
+    mockWrapCommand: vi.fn(),
+}));
+
+vi.mock('@anthropic-ai/sandbox-runtime', () => ({
+    SandboxManager: { checkDependencies: vi.fn(() => ({ errors: [], warnings: [] })) },
+    getWslVersion: vi.fn(() => undefined),
+}));
+
+vi.mock('./manager', () => ({
+    initializeSandboxWithConfig: mockInitializeWithConfig,
+    isSandboxInitialized: mockIsInitialized,
+    getLinuxGlobPatternWarnings: mockGlobWarnings,
+    wrapCommand: mockWrapCommand,
+}));
+
+import {
+    SandboxUnavailableError,
+    checkSessionSandbox,
+    resetSessionSandboxStateForTests,
+    startSessionSandbox,
+    type SandboxCheckDeps,
+} from './session';
+
+function config(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
+    return {
+        enabled: true,
+        sessionIsolation: 'strict',
+        customWritePaths: [],
+        denyReadPaths: [],
+        extraWritePaths: ['/tmp'],
+        denyWritePaths: ['.env'],
+        networkMode: 'allowed',
+        allowedDomains: [],
+        deniedDomains: [],
+        allowLocalBinding: true,
+        ...overrides,
+    };
+}
+
+function deps(overrides: Partial<SandboxCheckDeps> = {}): SandboxCheckDeps {
+    return {
+        platform: 'linux',
+        wslVersion: () => undefined,
+        checkDependencies: () => ({ errors: [], warnings: [] }),
+        readFile: (path) => (path === '/proc/sys/kernel/yama/ptrace_scope' ? '1\n' : undefined),
+        ...overrides,
+    };
+}
+
+async function reasonOf(promise: Promise<unknown>): Promise<string> {
+    try {
+        await promise;
+    } catch (error) {
+        expect(error).toBeInstanceOf(SandboxUnavailableError);
+        return (error as SandboxUnavailableError).reason;
+    }
+    throw new Error('expected SandboxUnavailableError');
+}
+
+describe('checkSessionSandbox', () => {
+    it('is a no-op when disabled or unconfigured, even if the host is broken', async () => {
+        const broken = deps({ platform: 'win32' });
+        await expect(checkSessionSandbox(undefined, 'pi', broken)).resolves.toBeUndefined();
+        await expect(checkSessionSandbox(config({ enabled: false }), 'gemini', broken)).resolves.toBeUndefined();
+    });
+
+    it('passes on a healthy linux host', async () => {
+        await expect(checkSessionSandbox(config(), 'pi', deps())).resolves.toBeUndefined();
+    });
+
+    it('refuses agents that cannot be wrapped', async () => {
+        expect(await reasonOf(checkSessionSandbox(config(), 'gemini', deps()))).toContain('gemini');
+    });
+
+    it('refuses unsupported platforms', async () => {
+        expect(await reasonOf(checkSessionSandbox(config(), 'pi', deps({ platform: 'win32' })))).toContain('win32');
+    });
+
+    it('refuses WSL1', async () => {
+        expect(await reasonOf(checkSessionSandbox(config(), 'pi', deps({ wslVersion: () => '1' })))).toContain('WSL1');
+    });
+
+    it('turns missing dependencies into actionable reasons', async () => {
+        const reason = await reasonOf(checkSessionSandbox(config(), 'pi', deps({
+            checkDependencies: () => ({ errors: ['socat not installed', 'ripgrep (rg) not found'], warnings: [] }),
+        })));
+        expect(reason).toContain('socat not installed: sudo apt install socat');
+        expect(reason).toContain('sudo apt install ripgrep');
+    });
+
+    it('refuses when seccomp is unavailable (unix sockets would not be blocked)', async () => {
+        const reason = await reasonOf(checkSessionSandbox(config(), 'pi', deps({
+            checkDependencies: () => ({ errors: [], warnings: ['seccomp not available - unix socket access not restricted'] }),
+        })));
+        expect(reason).toContain('seccomp');
+        expect(reason).toContain('AF_UNIX');
+    });
+
+    it('refuses bubblewrap older than 0.5', async () => {
+        const reason = await reasonOf(checkSessionSandbox(config(), 'pi', deps({
+            checkDependencies: () => ({ errors: [], warnings: ['bubblewrap 0.4.1 at /usr/bin/bwrap is older than 0.5.0: ...'] }),
+        })));
+        expect(reason).toContain('bubblewrap is too old');
+    });
+
+    it('ignores unrelated dependency warnings', async () => {
+        await expect(checkSessionSandbox(config(), 'pi', deps({
+            checkDependencies: () => ({ errors: [], warnings: ['something harmless'] }),
+        }))).resolves.toBeUndefined();
+    });
+
+    it.each([['0'], [undefined]])('refuses when ptrace_scope is %s', async (value) => {
+        const reason = await reasonOf(checkSessionSandbox(config(), 'pi', deps({
+            readFile: () => value,
+        })));
+        expect(reason).toContain('ptrace_scope');
+        expect(reason).toContain('sysctl');
+    });
+
+    it.each([['1'], ['2'], ['3']])('accepts ptrace_scope %s', async (value) => {
+        await expect(checkSessionSandbox(config(), 'pi', deps({ readFile: () => value }))).resolves.toBeUndefined();
+    });
+
+    it('does not require ptrace_scope on macOS', async () => {
+        await expect(checkSessionSandbox(config(), 'pi', deps({ platform: 'darwin', readFile: () => undefined }))).resolves.toBeUndefined();
+    });
+
+    it('refuses glob characters in write paths on linux', async () => {
+        const reason = await reasonOf(checkSessionSandbox(config({ extraWritePaths: ['/tmp', '/data/*/out'] }), 'pi', deps()));
+        expect(reason).toContain('/data/*/out');
+    });
+
+    it('allows a trailing /** write entry', async () => {
+        await expect(checkSessionSandbox(config({ extraWritePaths: ['/data/**'] }), 'pi', deps())).resolves.toBeUndefined();
+    });
+});
+
+describe('startSessionSandbox', () => {
+    const runtimeConfig = {
+        filesystem: {
+            denyRead: [{ path: '/home/u/.ssh', literal: true }, '/x/*.pem'],
+            allowWrite: ['/work', '/tmp'],
+            denyWrite: [],
+        },
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        resetSessionSandboxStateForTests();
+        mockIsInitialized.mockReturnValue(false);
+        mockGlobWarnings.mockReturnValue([]);
+        mockCleanup.mockResolvedValue(undefined);
+        mockInitializeWithConfig.mockResolvedValue({ runtimeConfig, cleanup: mockCleanup });
+    });
+
+    afterEach(() => {
+        resetSessionSandboxStateForTests();
+    });
+
+    // Real host checks run here (SandboxManager is mocked, so dependencies pass); skip hosts where the preflight itself refuses.
+    const hostOk = process.platform === 'darwin' || (process.platform === 'linux' && (() => {
+        try {
+            return !['0', ''].includes(readFileSync('/proc/sys/kernel/yama/ptrace_scope', 'utf8').trim());
+        } catch {
+            return false;
+        }
+    })());
+
+    it('returns null when disabled', async () => {
+        expect(await startSessionSandbox(config({ enabled: false }), '/work', 'pi')).toBeNull();
+        expect(mockInitializeWithConfig).not.toHaveBeenCalled();
+    });
+
+    it.skipIf(!hostOk)('reports the effective deny/allow lists and sanitizes env', async () => {
+        const sandbox = await startSessionSandbox(config({ denyEnv: ['MY_SECRET'] }), '/work', 'pi');
+
+        expect(sandbox?.enforced.denyRead).toEqual(['/home/u/.ssh', '/x/*.pem']);
+        expect(sandbox?.enforced.allowWrite).toEqual(['/work', '/tmp']);
+        expect(sandbox?.enforced.denyEnv).toContain('MY_SECRET');
+        expect(sandbox?.env({ A: '1', GITHUB_TOKEN: 'x', MY_SECRET: 'y', HAPPY_SESSION_TICKET: 't' }))
+            .toEqual({ A: '1', HAPPY_SESSION_TICKET: 't' });
+        await sandbox?.cleanup();
+        expect(mockCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it.skipIf(!hostOk)('maps initialize failures to SandboxUnavailableError', async () => {
+        mockInitializeWithConfig.mockRejectedValueOnce(new Error('boom'));
+
+        expect(await reasonOf(startSessionSandbox(config(), '/work', 'pi'))).toBe('boom');
+        // the failure must not leave a stale session behind
+        mockInitializeWithConfig.mockResolvedValueOnce({ runtimeConfig, cleanup: mockCleanup });
+        await expect(startSessionSandbox(config(), '/other', 'pi')).resolves.not.toBeNull();
+    });
+
+    it.skipIf(!hostOk)('refuses a different session in the same process', async () => {
+        const first = await startSessionSandbox(config(), '/work/a', 'pi');
+
+        const reason = await reasonOf(startSessionSandbox(config(), '/work/b', 'pi'));
+        expect(reason).toContain('/work/a');
+        expect(mockInitializeWithConfig).toHaveBeenCalledTimes(1);
+
+        await first?.cleanup();
+        await expect(startSessionSandbox(config(), '/work/b', 'pi')).resolves.not.toBeNull();
+    });
+
+    it.skipIf(!hostOk)('refuses the same path with a different config', async () => {
+        await startSessionSandbox(config(), '/work/a', 'pi');
+        await reasonOf(startSessionSandbox(config({ networkMode: 'blocked' }), '/work/a', 'pi'));
+    });
+
+    it.skipIf(!hostOk)('shares an identical session and cleans up on the last release', async () => {
+        const first = await startSessionSandbox(config(), '/work/a', 'pi');
+        const second = await startSessionSandbox(config(), '/work/a', 'exec');
+        expect(mockInitializeWithConfig).toHaveBeenCalledTimes(1);
+
+        await first?.cleanup();
+        await first?.cleanup(); // idempotent
+        expect(mockCleanup).not.toHaveBeenCalled();
+        await second?.cleanup();
+        expect(mockCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it.skipIf(!hostOk)('refuses when the runtime was initialized outside a session', async () => {
+        mockIsInitialized.mockReturnValue(true);
+
+        expect(await reasonOf(startSessionSandbox(config(), '/work', 'pi'))).toContain('already initialized');
+        expect(mockInitializeWithConfig).not.toHaveBeenCalled();
+    });
+
+    it.skipIf(!hostOk || process.platform !== 'linux')('refuses and cleans up when the runtime reports unenforceable globs', async () => {
+        mockGlobWarnings.mockReturnValue(['/a/*']);
+
+        expect(await reasonOf(startSessionSandbox(config(), '/work', 'pi'))).toContain('/a/*');
+        expect(mockCleanup).toHaveBeenCalledTimes(1);
+    });
+});

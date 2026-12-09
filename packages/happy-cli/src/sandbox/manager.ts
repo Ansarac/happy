@@ -18,7 +18,17 @@ export async function initializeSandboxWithConfig(
     sessionPath: string,
 ): Promise<InitializedSandbox> {
     const runtimeConfig = buildSandboxRuntimeConfig(sandboxConfig, sessionPath);
-    await SandboxManager.initialize(runtimeConfig);
+    try {
+        await SandboxManager.initialize(runtimeConfig);
+    } catch (error) {
+        // A failed initialize can leave the singleton holding the config; clear it so nothing reuses it.
+        try {
+            await SandboxManager.reset();
+        } catch {
+            // best effort
+        }
+        throw error;
+    }
 
     return {
         runtimeConfig,
