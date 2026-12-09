@@ -372,7 +372,7 @@ describe('handleSandboxExec', () => {
             return child;
         });
 
-        await expect(handleSandboxExec(['--agent', 'pi', '--cwd', '/work', '--', 'pi', '--happy', '--model', 'pool/m1'])).rejects.toMatchObject({ code: 0 });
+        await expect(handleSandboxExec(['--agent', 'pi', '--cwd', '/work', '--', 'pi', '--model', 'pool/m1'])).rejects.toMatchObject({ code: 0 });
 
         expect(mockStartSessionSandbox).toHaveBeenCalledWith(config, '/work', 'pi', { piModel: 'pool/m1' });
     });
