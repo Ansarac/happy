@@ -11,6 +11,7 @@
  * exported names and shapes stable; implementations may change.
  */
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { SandboxManager, getWslVersion } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
 import { entryPath } from './config';
@@ -22,6 +23,7 @@ import {
     wrapCommand,
     type InitializedSandbox,
 } from './manager';
+import { MOUNT_POINT_STATE_DIR_NAME, startMountLitterTracker, type MountLitterTracker } from './mountLitter';
 
 /** Launch paths that may ask for a sandbox. */
 export type SandboxAgent =
@@ -85,6 +87,8 @@ export interface SessionSandbox {
      * Environment for the wrapped command: only allowlisted variables of `base` (default process.env),
      * plus `explicit` (variables the caller chose to pass, e.g. --claude-env; `denyEnv` still wins).
      * Always spawn wrapped commands with this: the wrapped command inherits exactly this environment.
+     * On Linux it also points git inside the sandbox at an excludes file that hides the runtime's
+     * mount points (core.excludesFile via GIT_CONFIG_*, appended to any GIT_CONFIG_* already there).
      */
     env(
         base?: Readonly<Record<string, string | undefined>>,
@@ -214,6 +218,8 @@ interface ActiveSession {
     sessionPath: string;
     refs: number;
     ready: Promise<InitializedSandbox>;
+    /** Mount points the runtime places in the workspace: hidden from git, swept after a kill. */
+    litter: MountLitterTracker;
 }
 
 /** SandboxManager is a process-wide singleton: at most one sandbox config is live per process. */
@@ -227,6 +233,7 @@ function buildSessionSandbox(
     config: SandboxConfig,
     initialized: InitializedSandbox,
     release: () => Promise<void>,
+    litter: MountLitterTracker,
 ): SessionSandbox {
     const filesystem = initialized.runtimeConfig.filesystem;
     let released = false;
@@ -240,8 +247,12 @@ function buildSessionSandbox(
             unixSocketsBlocked: process.platform === 'linux',
             allowEnv: effectiveAllowEnv(config),
         },
-        wrap: wrapCommand,
-        env: (base = process.env, explicit = {}) => filterSandboxEnv(base, config, explicit),
+        wrap: async (command) => {
+            const wrapped = await wrapCommand(command);
+            litter.noteWrapped(wrapped);
+            return wrapped;
+        },
+        env: (base = process.env, explicit = {}) => litter.withGitEnv(filterSandboxEnv(base, config, explicit)),
         cleanup: async () => {
             if (released) {
                 return;
@@ -268,6 +279,9 @@ export async function startSessionSandbox(
         return null;
     }
     await checkSessionSandbox(config, agent);
+    // Before the synchronous check-and-claim of `activeSession` below. Imported here, not at the top:
+    // the configuration singleton creates the Happy home when it loads.
+    const { configuration } = await import('@/configuration');
 
     const key = sessionKey(config, sessionPath);
     if (activeSession) {
@@ -285,7 +299,7 @@ export async function startSessionSandbox(
         } catch (error) {
             throw toUnavailable(error, agent);
         }
-        return buildSessionSandbox(config, initialized, () => releaseSession(shared));
+        return buildSessionSandbox(config, initialized, () => releaseSession(shared), shared.litter);
     }
     if (isSandboxInitialized()) {
         throw new SandboxUnavailableError(
@@ -299,6 +313,8 @@ export async function startSessionSandbox(
         sessionPath,
         refs: 1,
         ready: undefined as unknown as Promise<InitializedSandbox>,
+        // Also sweeps what an earlier, killed sandbox left in the workspace.
+        litter: startMountLitterTracker(sessionPath, { stateDir: join(configuration.happyHomeDir, MOUNT_POINT_STATE_DIR_NAME) }),
     };
     session.ready = initializeAndVerify(config, sessionPath);
     activeSession = session;
@@ -310,9 +326,10 @@ export async function startSessionSandbox(
         if (activeSession === session) {
             activeSession = undefined;
         }
+        session.litter.finish();
         throw toUnavailable(error, agent);
     }
-    return buildSessionSandbox(config, initialized, () => releaseSession(session));
+    return buildSessionSandbox(config, initialized, () => releaseSession(session), session.litter);
 }
 
 async function initializeAndVerify(config: SandboxConfig, sessionPath: string): Promise<InitializedSandbox> {
@@ -338,7 +355,12 @@ async function releaseSession(session: ActiveSession): Promise<void> {
         activeSession = undefined;
     }
     const initialized = await session.ready.catch(() => undefined);
-    await initialized?.cleanup();
+    try {
+        await initialized?.cleanup();
+    } finally {
+        // After the runtime removed its mount points: drop what it missed and the records.
+        session.litter.finish();
+    }
 }
 
 function toUnavailable(error: unknown, agent: SandboxAgent): SandboxUnavailableError {

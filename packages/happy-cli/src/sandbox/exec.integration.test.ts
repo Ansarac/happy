@@ -5,7 +5,7 @@
  * Skipped unless bwrap, socat and rg are installed and the host passes the preflight.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -152,4 +152,83 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
         // The sandbox runtime (bwrap, socat) and the child are gone with it.
         expect(spawnSync('pgrep', ['-f', marker]).status).toBe(1);
     }, 60_000);
+
+    describe('mount points in a git workspace', () => {
+        const names = ['.bashrc', '.bash_profile', '.zshrc', '.profile', '.gitconfig', '.gitmodules', '.mcp.json', '.ripgreprc', '.vscode', '.idea', '.env'];
+        let repo: string;
+
+        beforeAll(() => {
+            repo = join(root, 'repo');
+            mkdirSync(repo);
+            const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo, encoding: 'utf8' });
+            git('init', '-q');
+            writeFileSync(join(repo, 'a'), 'a');
+            git('add', 'a');
+            git('commit', '-qm', 'init');
+        });
+
+        const present = () => names.filter((name) => existsSync(join(repo, name)));
+
+        it('git inside sees no mount points (only real changes), the host sees them while it runs, and they are gone after', () => {
+            const result = spawnSync(
+                process.execPath,
+                ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c',
+                    'echo ---; git status --porcelain; echo ---; touch new.txt; git status --porcelain; echo ---; git add -A; git status --porcelain; echo ---; ls -A'],
+                { env, encoding: 'utf8', timeout: 60_000 },
+            );
+            expect(result.status).toBe(0);
+            // the dev-mode banner precedes the first marker
+            const [, before, afterTouch, afterAdd, listing] = result.stdout.split('---\n');
+            expect(before).toBe('');
+            expect(afterTouch).toBe('?? new.txt\n');
+            expect(afterAdd).toBe('A  new.txt\n');
+            // the mount points really were there, inside
+            expect(listing).toContain('.bashrc');
+            spawnSync('git', ['reset', '-q'], { cwd: repo });
+            rmSync(join(repo, 'new.txt'));
+
+            expect(present()).toEqual([]);
+            expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
+        }, 60_000);
+
+        it('removes what a killed `sandbox exec` left on the next start, and only that', async () => {
+            const marker = `sandbox-litter-test-${Math.random().toString(36).slice(2)}`;
+            const child = spawn(
+                process.execPath,
+                ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c', `echo started; sleep 20; echo ${marker}`],
+                { env, stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    child.stdout.on('data', (chunk) => String(chunk).includes('started') && resolve());
+                    child.on('close', () => reject(new Error('sandbox exec ended before the child started')));
+                });
+                expect(present()).toEqual(expect.arrayContaining(['.bashrc', '.env', '.vscode']));
+                const trackedPid = child.pid!;
+                const exited = new Promise((resolve) => child.on('exit', resolve)); // not 'close': the orphaned sleep holds the pipes
+                child.kill('SIGKILL');
+                await exited;
+
+                // nothing removed them: the owner is dead
+                expect(present()).toEqual(expect.arrayContaining(['.bashrc', '.env', '.vscode']));
+                expect(existsSync(join(happyHome, 'sandbox-mount-points', `${trackedPid}.json`))).toBe(true);
+                // a file of the user's own, not 0444 and not recorded, must survive
+                writeFileSync(join(repo, 'empty.txt'), '');
+
+                const next = spawnSync(
+                    process.execPath,
+                    ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c', 'echo ---; git status --porcelain'],
+                    { env, encoding: 'utf8', timeout: 60_000 },
+                );
+                expect(next.status).toBe(0);
+                expect(next.stdout.split('---\n')[1]).toBe('?? empty.txt\n');
+                expect(present()).toEqual([]);
+                expect(existsSync(join(repo, 'empty.txt'))).toBe(true);
+                expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
+            } finally {
+                spawnSync('pkill', ['-f', marker]);
+                rmSync(join(repo, 'empty.txt'), { force: true });
+            }
+        }, 90_000);
+    });
 });

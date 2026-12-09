@@ -255,6 +255,7 @@ describe('handleSandboxExec', () => {
             throw new ExitSignal(code);
         }) as never);
         vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(process, 'chdir').mockImplementation(() => {});
     });
 
     it('exits 2 with "sandbox not enabled" when the sandbox is off', async () => {
@@ -290,6 +291,8 @@ describe('handleSandboxExec', () => {
 
         await expect(handleSandboxExec(['--cwd', '/work', '--', 'echo', "it's"])).rejects.toMatchObject({ code: 7 });
 
+        // the runtime derives its mandatory write-denies from process.cwd(): it must be the session directory
+        expect(process.chdir).toHaveBeenCalledWith('/work');
         expect(mockStartSessionSandbox).toHaveBeenCalledWith(config, '/work', 'exec');
         expect(wrap).toHaveBeenCalledWith(`'echo' 'it'\\''s'`);
         expect(mockSpawn).toHaveBeenCalledWith('sh', ['-c', `WRAPPED 'echo' 'it'\\''s'`], expect.objectContaining({

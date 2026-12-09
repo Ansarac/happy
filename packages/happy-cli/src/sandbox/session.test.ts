@@ -8,7 +8,13 @@ const {
     mockGlobWarnings,
     mockCleanup,
     mockWrapCommand,
+    mockLitter,
 } = vi.hoisted(() => ({
+    mockLitter: {
+        noteWrapped: vi.fn(),
+        withGitEnv: vi.fn((env: Record<string, string>) => ({ ...env, GIT_CONFIG_COUNT: '1' })),
+        finish: vi.fn(),
+    },
     mockInitializeWithConfig: vi.fn(),
     mockIsInitialized: vi.fn(),
     mockGlobWarnings: vi.fn(),
@@ -19,6 +25,12 @@ const {
 vi.mock('@anthropic-ai/sandbox-runtime', () => ({
     SandboxManager: { checkDependencies: vi.fn(() => ({ errors: [], warnings: [] })) },
     getWslVersion: vi.fn(() => undefined),
+}));
+
+// The tracker touches the Happy home and /tmp; it has its own tests (mountLitter.test.ts).
+vi.mock('./mountLitter', () => ({
+    MOUNT_POINT_STATE_DIR_NAME: 'sandbox-mount-points',
+    startMountLitterTracker: vi.fn(() => mockLitter),
 }));
 
 vi.mock('./manager', () => ({
@@ -215,11 +227,24 @@ describe('startSessionSandbox', () => {
         expect(sandbox?.env({
             PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1',
             GITHUB_TOKEN: 'x', DATABRICKS_TOKEN: 'd', PI_VOICE_TOKEN: 'v', MY_SECRET: 'y',
-        })).toEqual({ PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1' });
+        })).toEqual({ PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1', GIT_CONFIG_COUNT: '1' });
         // explicit variables bypass the allowlist but not denyEnv
-        expect(sandbox?.env({ PATH: '/bin' }, { CHOSEN: '1', MY_SECRET: 'z' })).toEqual({ PATH: '/bin', CHOSEN: '1' });
+        expect(sandbox?.env({ PATH: '/bin' }, { CHOSEN: '1', MY_SECRET: 'z' })).toEqual({ PATH: '/bin', CHOSEN: '1', GIT_CONFIG_COUNT: '1' });
         await sandbox?.cleanup();
         expect(mockCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it.skipIf(!hostOk)('tells the mount point tracker about every wrapped command and finishes it after the runtime cleaned up', async () => {
+        mockWrapCommand.mockResolvedValue('bwrap ... -- cmd');
+        const order: string[] = [];
+        mockCleanup.mockImplementation(async () => { order.push('runtime-cleanup'); });
+        mockLitter.finish.mockImplementation(() => { order.push('litter-finish'); });
+        const sandbox = await startSessionSandbox(config(), '/work', 'pi');
+
+        expect(await sandbox?.wrap('cmd')).toBe('bwrap ... -- cmd');
+        expect(mockLitter.noteWrapped).toHaveBeenCalledWith('bwrap ... -- cmd');
+        await sandbox?.cleanup();
+        expect(order).toEqual(['runtime-cleanup', 'litter-finish']);
     });
 
     it.skipIf(!hostOk)('maps initialize failures to SandboxUnavailableError', async () => {

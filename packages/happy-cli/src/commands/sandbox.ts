@@ -344,6 +344,15 @@ export async function handleSandboxExec(args: string[]): Promise<void> {
         process.exit(SANDBOX_EXEC_EXIT_NOT_ENABLED);
     }
 
+    // The runtime derives the mandatory write-denies (.bashrc, .git/hooks, ...) from process.cwd(), not
+    // from the session path: run from the directory the command runs in, or they protect the wrong tree.
+    try {
+        process.chdir(parsed.cwd);
+    } catch (error) {
+        console.error(`cannot enter ${parsed.cwd}: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+    }
+
     let sandbox;
     try {
         sandbox = await startSessionSandbox(config, parsed.cwd, parsed.agent);
