@@ -350,6 +350,73 @@ describe('daemon pi spawn', () => {
     });
   });
 
+  describe('terminal-started pi (POST /issue-session-ticket)', () => {
+    const secret = { token: 'tok', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } };
+    const issue = (pid: number, directory = '/work') => mocks.control.issueTerminalSessionTicket({ directory, pid });
+
+    it('issues a ticket for a live pid and the control port, without tracking a session yet', () => {
+      const issued = issue(process.ppid);
+      expect(issued).toEqual({ ticket: expect.stringMatching(/^[0-9a-f]{64}$/), daemonPort: 0 });
+      expect(mocks.children()).toHaveLength(0);
+      expect(JSON.stringify(mocks.logger.debug.mock.calls)).not.toContain(issued.ticket);
+    });
+
+    it('refuses a dead pid, the daemon itself, and a pid that already has a tracked session', async () => {
+      expect(issue(2 ** 22 + 12345)).toBeNull();
+      expect(issue(process.pid)).toBeNull();
+      // A live pid the daemon already tracks (a daemon spawn's tmux pane) cannot be claimed.
+      mocks.spawnInTmux.mockResolvedValue({ success: true, sessionId: 'work:happy-2-pi', pid: process.ppid });
+      void spawnPi();
+      await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
+      expect(issue(process.ppid)).toBeNull();
+    });
+
+    it('redeems once, identically to a daemon spawn, with hostPid = the given pid', async () => {
+      mocks.readCredentials.mockResolvedValue(secret);
+      const { ticket } = issue(process.ppid);
+      const redeemed = await mocks.control.exchangeSessionTicket(ticket);
+      expect(redeemed).toEqual({
+        credentials: { secret: 'AQID', token: 'tok' },
+        serverUrl: 'http://test.invalid',
+        machineId: 'machine-1',
+        reportToken: expect.stringMatching(/^[0-9a-f]{64}$/),
+        hostPid: process.ppid,
+      });
+      expect(await mocks.control.exchangeSessionTicket(ticket)).toBeNull();
+    });
+
+    it('adopts the report-token report onto the given pid, whatever pid pi reports, and keeps it across /new', async () => {
+      mocks.readCredentials.mockResolvedValue(secret);
+      const { ticket } = issue(process.ppid);
+      const { reportToken } = await mocks.control.exchangeSessionTicket(ticket);
+      expect(mocks.control.isReportToken(reportToken)).toBe(true);
+      expect(mocks.control.onReportedSession(reportToken, 'term-1', { ...piMetadata, hostPid: 2, startedBy: 'terminal' })).toBe(true);
+      expect(mocks.children()).toHaveLength(1);
+      expect(mocks.children()[0]).toMatchObject({ pid: process.ppid, happySessionId: 'term-1', happySessionMetadataFromLocalWebhook: { hostPid: process.ppid } });
+      expect(mocks.control.onReportedSession(reportToken, 'term-2', { ...piMetadata, hostPid: 2, startedBy: 'terminal' })).toBe(true);
+      expect(mocks.children()[0]).toMatchObject({ pid: process.ppid, happySessionId: 'term-2' });
+      expect(mocks.control.onReportedSession('0'.repeat(64), 'term-3', piMetadata)).toBe(false);
+    });
+
+    it('releases the spawn when its pid dies', async () => {
+      mocks.readCredentials.mockResolvedValue(secret);
+      const { spawn: spawnChild } = await import('node:child_process');
+      const child = spawnChild('sleep', ['30']);
+      try {
+        const { ticket } = issue(child.pid!);
+        const { reportToken } = await mocks.control.exchangeSessionTicket(ticket);
+        expect(mocks.control.isReportToken(reportToken)).toBe(true);
+        child.kill('SIGKILL');
+        await new Promise((resolveExit) => child.once('exit', resolveExit));
+        // The next issue (like every heartbeat) forgets spawns whose pid is gone.
+        issue(process.ppid);
+        expect(mocks.control.isReportToken(reportToken)).toBe(false);
+      } finally {
+        child.kill('SIGKILL');
+      }
+    });
+  });
+
   describe('with the sandbox enabled', () => {
     const SANDBOX = { enabled: true, sessionIsolation: 'strict', networkMode: 'allowed' };
     const sandboxed = () => mocks.readSettings.mockResolvedValue({

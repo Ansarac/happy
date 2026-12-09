@@ -26,6 +26,7 @@ import { listDaemonSessions, stopDaemonSession } from './daemon/controlClient'
 import { handleAuthCommand } from './commands/auth'
 import { handleConnectCommand } from './commands/connect'
 import { handleSandboxCommand } from './commands/sandbox'
+import { handlePiCommand } from './commands/pi'
 import { handleServerCommand } from './commands/server'
 import { spawnHappyCLI } from './utils/spawnHappyCLI'
 import { claudeCliPath } from './claude/claudeLocal'
@@ -98,6 +99,14 @@ Conversation history is preserved on the server, but in-flight tool calls are in
       if (process.env.DEBUG) {
         console.error(error)
       }
+      process.exit(1)
+    }
+    return;
+  } else if (subcommand === 'pi') {
+    try {
+      await handlePiCommand(args.slice(1));
+    } catch (error) {
+      console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
       process.exit(1)
     }
     return;
@@ -745,6 +754,7 @@ ${chalk.bold('Usage:')}
   happy agy               Start agy (Antigravity CLI) mode
   happy acp               Start a generic ACP-compatible agent
   happy connect           Connect AI vendor API keys
+  happy pi [args]         Run "pi --happy" here, sandboxed when the sandbox is enabled
   happy sandbox           Configure, selftest and exec inside the OS-level sandbox
   happy notify            Send push notification
   happy daemon            Manage background service that allows
