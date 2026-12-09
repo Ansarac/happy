@@ -192,7 +192,7 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
             add(id, description, !run.timedOut && run.stdout.includes('DENIED') && !run.stdout.includes('LEAK'), describeRun(run));
         }
 
-        // 1b. the files named by secretEnvFiles: the host reads them, the sandbox must not
+        // 1b. the file named by secretEnvFile: the host reads it, the sandbox must not
         for (const path of secretEnvDenyPaths(config)) {
             const id = `secret-file-denied:${path}`;
             const description = `cannot read secret file ${path}`;
@@ -243,8 +243,8 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
         const hostNames = new Set(Object.keys(rawEnv));
         const envRun = await probe('env | cut -d= -f1', cleanEnv);
         const inside = envRun.stdout.split('\n').filter((name) => name.length > 0);
-        // Variables injected from secretEnvFiles (and the gh extras that come with a gh token) are explicit grants.
-        const injected = new Set(secretEnvAddedNames(config));
+        // Variables injected from secretEnvFile (and the gh extras that come with a gh token) are explicit grants.
+        const injected = new Set(secretEnvAddedNames(active.enforced.secretEnv ?? []));
         const notAllowed = [...new Set(inside)].filter((name) => hostNames.has(name) && !isEnvNameAllowed(name, config) && !injected.has(name));
         add('env-allowlist', 'only allowlisted environment variables are present', envRun.code === 0 && notAllowed.length === 0,
             notAllowed.length > 0 ? `not in allowlist: ${notAllowed.join(', ')}` : 'none outside the allowlist');

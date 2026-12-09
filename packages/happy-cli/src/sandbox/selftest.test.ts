@@ -91,26 +91,27 @@ describe('runSandboxSelftest', () => {
         expect(result.probes.find((probe) => probe.id === 'env-essentials')?.status).toBe('pass');
     }, 60_000);
 
-    it('treats injected secret names as allowed, and probes that each secret file is unreadable inside', async () => {
+    it('treats injected secret names as allowed, and probes that the secret file is unreadable inside', async () => {
         const tokenFile = join(fakeHome, 'gh-token');
-        writeFileSync(tokenFile, 'github_pat_dummy');
+        writeFileSync(tokenFile, 'GH_TOKEN=github_pat_dummy\nOTHER_KEY=other_dummy\n');
         chmodSync(tokenFile, 0o600);
-        const secretConfig = defaultSelftestConfig({ secretEnvFiles: { GH_TOKEN: tokenFile } });
+        const secretConfig = defaultSelftestConfig({ secretEnvFile: tokenFile });
         // an identity wrapper that injects like the real sandbox: the file stays readable, so only that probe fails
         mockStart.mockResolvedValue({
-            enforced: { enforced: true, platform: 'linux', networkMode: 'allowed', denyRead: [], allowWrite: [], unixSocketsBlocked: true, secretEnv: ['GH_TOKEN'] },
+            enforced: { enforced: true, platform: 'linux', networkMode: 'allowed', denyRead: [], allowWrite: [], unixSocketsBlocked: true, secretEnv: ['GH_TOKEN', 'OTHER_KEY'] },
             wrap: async (command: string) => command,
             env: (base: Record<string, string>) => injectSecretEnv(filterSandboxEnv(base, secretConfig), loadSecretEnv(secretConfig)),
             cleanup: vi.fn(async () => {}),
         });
 
-        const result = await runSandboxSelftest({ timeoutMs: 10_000, config: { secretEnvFiles: { GH_TOKEN: tokenFile } } });
+        const result = await runSandboxSelftest({ timeoutMs: 10_000, config: { secretEnvFile: tokenFile } });
 
         expect(result.probes.find((probe) => probe.id === 'env-allowlist')?.status).toBe('pass');
         const filed = result.probes.find((probe) => probe.id === `secret-file-denied:${tokenFile}`);
         expect(filed?.status).toBe('fail');
         expect(filed?.detail).toContain('LEAK');
         expect(JSON.stringify(result)).not.toContain('github_pat_dummy');
+        expect(JSON.stringify(result)).not.toContain('other_dummy');
     }, 60_000);
 
     it('formats a table with a summary line', () => {

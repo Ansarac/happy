@@ -88,7 +88,6 @@ const sandboxConfig = {
     deniedDomains: [],
     allowLocalBinding: true,
     allowEnv: [],
-    secretEnvFiles: {},
 };
 
 describe('claudeLocal --continue handling', () => {

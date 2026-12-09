@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxConfig } from '@/persistence';
 import { EventEmitter } from 'node:events';
 import {
@@ -57,7 +60,6 @@ describe('handleSandboxCommand', () => {
                 networkMode: 'allowed',
                 allowLocalBinding: true,
                 allowEnv: [],
-                secretEnvFiles: {},
             })
             .mockResolvedValueOnce({ confirmSave: false });
 
@@ -92,7 +94,6 @@ describe('handleSandboxCommand', () => {
                     deniedDomains: [],
                     allowLocalBinding: true,
                     allowEnv: [],
-                    secretEnvFiles: {},
                 },
             });
         });
@@ -131,7 +132,6 @@ describe('handleSandboxStatus', () => {
             deniedDomains: [],
             allowLocalBinding: true,
             allowEnv: [],
-            secretEnvFiles: {},
         };
 
         mockReadSettings.mockResolvedValue({ sandboxConfig: config });
@@ -143,6 +143,40 @@ describe('handleSandboxStatus', () => {
         expect(logSpy).toHaveBeenCalledWith('Enabled: yes');
         expect(logSpy).toHaveBeenCalledWith('Scope: workspace');
         expect(logSpy).toHaveBeenCalledWith('Network mode: allowed');
+    });
+
+    describe('secret env file', () => {
+        let dir: string;
+        const statusOutput = async (secretEnvFile: string): Promise<string> => {
+            mockReadSettings.mockResolvedValue({ sandboxConfig: { enabled: true, sessionIsolation: 'strict', networkMode: 'allowed', allowLocalBinding: true, secretEnvFile } });
+            const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+            await handleSandboxStatus();
+            return logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+        };
+        beforeEach(() => {
+            dir = mkdtempSync(join(tmpdir(), 'happy-status-'));
+        });
+        afterEach(() => {
+            rmSync(dir, { recursive: true, force: true });
+        });
+
+        it('shows the file path and the variable names, never the values', async () => {
+            const path = join(dir, 'env');
+            writeFileSync(path, 'NPM_TOKEN=npm_dummy_value\nGH_TOKEN=github_pat_dummy_value\n', { mode: 0o600 });
+            const output = await statusOutput(path);
+            expect(output).toContain(path);
+            expect(output).toContain('GH_TOKEN, NPM_TOKEN');
+            expect(output).not.toContain('dummy_value');
+        });
+
+        it('shows the error instead of the names when the file is bad, without echoing line content', async () => {
+            const path = join(dir, 'env');
+            writeFileSync(path, 'GH_TOKEN=a\nghp_pastedsecret\n', { mode: 0o600 });
+            const output = await statusOutput(path);
+            expect(output).toContain('line 2');
+            expect(output).not.toContain('pastedsecret');
+            expect(await statusOutput(join(dir, 'missing'))).toContain('does not exist');
+        });
     });
 });
 
@@ -166,7 +200,6 @@ describe('handleSandboxDisable', () => {
                 deniedDomains: [],
                 allowLocalBinding: true,
                 allowEnv: [],
-                secretEnvFiles: {},
             },
         };
 

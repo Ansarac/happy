@@ -1,11 +1,16 @@
 /**
- * Secret environment files: a dedicated secret (e.g. a GitHub fine-grained token as GH_TOKEN)
- * handed to the sandboxed child without ever being in the daemon or shell environment.
+ * Secret env file: dedicated secrets (e.g. a GitHub fine-grained token as GH_TOKEN) handed to the
+ * sandboxed child without ever being in the daemon or shell environment.
  *
- * `secretEnvFiles` maps an env var name to a file. The host-side process reads the file just
- * before spawning and puts the value into the child's environment, after the allowlist (an
- * explicit grant). The file itself is always read-denied inside the sandbox. Fail closed:
- * anything wrong with a file refuses the launch (SandboxUnavailableError); nothing is skipped.
+ * `secretEnvFile` names one dotenv-style file of `NAME=VALUE` lines. The host-side process reads it
+ * just before spawning and puts the values into the child's environment, after the allowlist (an
+ * explicit grant). The file itself is always read-denied inside the sandbox. Fail closed: anything
+ * wrong with the file refuses the launch (SandboxUnavailableError); nothing is skipped. Errors name
+ * the file and a line number, never a line's content.
+ *
+ * Format (strict, no shell semantics): UTF-8; blank lines and `#` lines ignored; `NAME=VALUE` with
+ * NAME ^[A-Z_][A-Z0-9_]*$, VALUE verbatim after the first `=` with surrounding whitespace trimmed and
+ * one pair of matching quotes stripped; no escapes, no expansion, no `export`; no duplicates, no empty values. A file without variables is fine.
  */
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,16 +18,16 @@ import type { SandboxConfig } from '@/persistence';
 import { isEnvNameDenied } from './envAllowlist';
 
 export const SECRET_ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-export const MAX_SECRET_FILE_BYTES = 16 * 1024;
+export const MAX_SECRET_FILE_BYTES = 64 * 1024;
 
 /** Variables `gh` treats as a token; when one is injected the child also gets GH_ENV_EXTRAS. */
 export const GH_TOKEN_ENV_NAMES: readonly string[] = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN'];
 /** Keep gh from prompting or writing update-check state into the read-only home. */
 export const GH_ENV_EXTRAS: Readonly<Record<string, string>> = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' };
 
-type SecretConfig = Pick<SandboxConfig, 'secretEnvFiles' | 'denyEnv'>;
+type SecretConfig = Pick<SandboxConfig, 'secretEnvFile' | 'denyEnv'>;
 
-/** Reason text for a refused launch; always names the variable and file, never a value. */
+/** Reason text for a refused launch; always names the file (and a line number or variable name), never a value. */
 export class SecretEnvError extends Error {}
 
 /** `~` expanded; settings validation guarantees the result is absolute. */
@@ -30,41 +35,69 @@ export function secretFilePath(path: string, home: string = homedir()): string {
     return path.replace(/^~(?=\/|$)/, home);
 }
 
-/** Literal read-deny paths for the configured secret files. */
-export function secretEnvDenyPaths(config: Pick<SandboxConfig, 'secretEnvFiles'>): string[] {
-    return [...new Set(Object.values(config.secretEnvFiles ?? {}).map((path) => secretFilePath(path)))];
+/** Literal read-deny paths for the configured secret file (none when unset). */
+export function secretEnvDenyPaths(config: Pick<SandboxConfig, 'secretEnvFile'>): string[] {
+    return config.secretEnvFile ? [secretFilePath(config.secretEnvFile)] : [];
 }
 
-/** Variable names that will be injected (names only, for metadata and selftest). */
-export function secretEnvNames(config: Pick<SandboxConfig, 'secretEnvFiles'>): string[] {
-    return Object.keys(config.secretEnvFiles ?? {});
-}
-
-/** Names of the variables `injectSecretEnv` may add: the secrets plus the gh extras when a gh token is among them. */
-export function secretEnvAddedNames(config: Pick<SandboxConfig, 'secretEnvFiles'>): string[] {
-    const names = secretEnvNames(config);
-    return names.some((name) => GH_TOKEN_ENV_NAMES.includes(name)) ? [...names, ...Object.keys(GH_ENV_EXTRAS)] : names;
-}
-
-/** Refuses a secretEnvFiles name that denyEnv forbids. Pure; no file access. */
-export function checkSecretEnvConfig(config: SecretConfig): void {
-    for (const name of secretEnvNames(config)) {
-        if (!SECRET_ENV_NAME.test(name)) {
-            throw new SecretEnvError(`secretEnvFiles: ${JSON.stringify(name)} is not a valid environment variable name`);
-        }
-        if (isEnvNameDenied(name, config)) {
-            throw new SecretEnvError(`secretEnvFiles: ${name} is also in denyEnv; remove it from one of the two`);
-        }
-    }
+/** Names of the variables `injectSecretEnv` adds for these secret names: the names plus the gh extras when a gh token is among them. */
+export function secretEnvAddedNames(names: readonly string[]): string[] {
+    return names.some((name) => GH_TOKEN_ENV_NAMES.includes(name)) ? [...names, ...Object.keys(GH_ENV_EXTRAS)] : [...names];
 }
 
 /**
- * Reads one secret file without following a final symlink. Checks on the open descriptor, so
- * the file cannot change between check and read: regular file, owned by this user, no group/other
- * permission bits, <= 16 KiB, non-empty after trimming.
+ * Parses the file text. `path` is only used in messages. Throws SecretEnvError with the line number
+ * of the first malformed line; the message never contains line content.
  */
-export function readSecretFile(name: string, path: string, uid: number | undefined = process.getuid?.()): string {
-    const where = `secretEnvFiles ${name}: ${path}`;
+export function parseSecretEnv(text: string, path: string): Record<string, string> {
+    const where = `secretEnvFile ${path}`;
+    const values: Record<string, string> = {};
+    const firstSeen = new Map<string, number>();
+    const lines = text.replace(/^\uFEFF/, '').split('\n');
+    lines.forEach((rawLine, index) => {
+        const number = index + 1;
+        const line = rawLine.trim();
+        if (line === '' || line.startsWith('#')) {
+            return;
+        }
+        if (/^export\s/.test(line)) {
+            throw new SecretEnvError(`${where}: line ${number} starts with "export"; write NAME=VALUE without it`);
+        }
+        const equals = line.indexOf('=');
+        if (equals < 0) {
+            throw new SecretEnvError(`${where}: line ${number} is not NAME=VALUE`);
+        }
+        const name = line.slice(0, equals);
+        if (!SECRET_ENV_NAME.test(name)) {
+            throw new SecretEnvError(`${where}: line ${number} has an invalid variable name (use A-Z, 0-9 and _, not starting with a digit)`);
+        }
+        let value = line.slice(equals + 1).trim();
+        if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) {
+            value = value.slice(1, -1);
+        }
+        if (value === '') {
+            throw new SecretEnvError(`${where}: line ${number}: ${name} has an empty value`);
+        }
+        if (value.includes('\0')) {
+            throw new SecretEnvError(`${where}: line ${number}: ${name} contains a NUL character`);
+        }
+        const earlier = firstSeen.get(name);
+        if (earlier !== undefined) {
+            throw new SecretEnvError(`${where}: line ${number}: ${name} is already defined on line ${earlier}`);
+        }
+        firstSeen.set(name, number);
+        values[name] = value;
+    });
+    return values;
+}
+
+/**
+ * Reads the secret file without following a final symlink. Checks on the open descriptor, so the file
+ * cannot change between check and read: regular file, owned by this user, no group/other permission
+ * bits, <= 64 KiB, valid UTF-8; then parses it.
+ */
+export function readSecretEnvFile(path: string, uid: number | undefined = process.getuid?.()): Record<string, string> {
+    const where = `secretEnvFile ${path}`;
     let fd: number;
     try {
         fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -105,24 +138,39 @@ export function readSecretFile(name: string, path: string, uid: number | undefin
         if (length > MAX_SECRET_FILE_BYTES) {
             throw new SecretEnvError(`${where} is larger than ${MAX_SECRET_FILE_BYTES} bytes`);
         }
-        const value = buffer.subarray(0, length).toString('utf8').trim();
-        if (value === '') {
-            throw new SecretEnvError(`${where} is empty`);
+        let text: string;
+        try {
+            text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length));
+        } catch {
+            throw new SecretEnvError(`${where} is not valid UTF-8`);
         }
-        return value;
+        return parseSecretEnv(text, path);
     } finally {
         closeSync(fd);
     }
 }
 
-/** Values of every configured secret, read now. Throws SecretEnvError naming the variable and file. */
+/**
+ * Values of every variable in the configured secret file, read now ({} when none is configured).
+ * Throws SecretEnvError naming the file and a line number or variable name.
+ */
 export function loadSecretEnv(config: SecretConfig, uid?: number): Record<string, string> {
-    checkSecretEnvConfig(config);
-    const values: Record<string, string> = {};
-    for (const [name, path] of Object.entries(config.secretEnvFiles ?? {})) {
-        values[name] = readSecretFile(name, secretFilePath(path), uid);
+    if (!config.secretEnvFile) {
+        return {};
+    }
+    const path = secretFilePath(config.secretEnvFile);
+    const values = readSecretEnvFile(path, uid);
+    for (const name of Object.keys(values)) {
+        if (isEnvNameDenied(name, config)) {
+            throw new SecretEnvError(`secretEnvFile ${path}: ${name} is also in denyEnv; remove it from one of the two`);
+        }
     }
     return values;
+}
+
+/** Sorted variable names currently defined by the file (names only, for metadata and status). Throws like loadSecretEnv. */
+export function secretEnvNames(config: SecretConfig, uid?: number): string[] {
+    return Object.keys(loadSecretEnv(config, uid)).sort();
 }
 
 /** Adds the secrets (after the allowlist, so they win) and the gh extras to a child environment. */

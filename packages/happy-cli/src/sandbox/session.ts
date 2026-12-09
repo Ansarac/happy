@@ -17,7 +17,7 @@ import type { SandboxConfig } from '@/persistence';
 import { buildSandboxInfo, sandboxEnvVars, type SandboxInfo } from './awareness';
 import { entryPath } from './config';
 import { effectiveAllowEnv, filterSandboxEnv } from './envAllowlist';
-import { SecretEnvError, injectSecretEnv, loadSecretEnv, secretEnvNames } from './secretEnv';
+import { SecretEnvError, injectSecretEnv, loadSecretEnv } from './secretEnv';
 import {
     getLinuxGlobPatternWarnings,
     initializeSandboxWithConfig,
@@ -79,7 +79,7 @@ export interface EnforcedSandbox {
     unixSocketsBlocked: boolean;
     /** Effective environment allowlist (names, `PREFIX*` patterns): the only variables passed in. Never values. */
     allowEnv?: string[];
-    /** Names of the variables injected from `secretEnvFiles` (never values, never paths). */
+    /** Names (sorted) of the variables defined by `secretEnvFile` when the session started (never values, never paths). */
     secretEnv: string[];
 }
 
@@ -223,12 +223,12 @@ export async function checkSessionSandbox(
         }
     }
 
-    // Last: validates the secret files (mode, owner, size, presence). The values are dropped here; the
+    // Last: validates the secret file (mode, owner, size, presence, format, denyEnv). The values are dropped here; the
     // daemon never keeps them, and the launching process reads them again for the child's env.
     readSecrets(config, agent);
 }
 
-/** Reads the secret files now (refusing the launch on any problem); they are re-read per spawn so a rotated token is picked up. */
+/** Reads the secret file now (refusing the launch on any problem); it is re-read per spawn so an edited or rotated value is picked up. */
 function readSecrets(config: SandboxConfig, agent?: SandboxAgent): Record<string, string> {
     try {
         return loadSecretEnv(config);
@@ -265,6 +265,9 @@ function buildSessionSandbox(
 ): SessionSandbox {
     const filesystem = initialized.runtimeConfig.filesystem;
     let released = false;
+    // The names are only known by reading the file (startSessionSandbox just validated it). A later edit changes
+    // what env() injects, not these startup names.
+    const secretNames = Object.keys(readSecrets(config)).sort();
     const enforced: EnforcedSandbox = {
         enforced: true,
         platform: process.platform === 'darwin' ? 'macos' : 'linux',
@@ -273,7 +276,7 @@ function buildSessionSandbox(
         allowWrite: (filesystem?.allowWrite ?? []).map(entryPath),
         unixSocketsBlocked: process.platform === 'linux',
         allowEnv: effectiveAllowEnv(config),
-        secretEnv: secretEnvNames(config),
+        secretEnv: secretNames,
     };
     const info = buildSandboxInfo(enforced, config, sessionPath);
     return {
