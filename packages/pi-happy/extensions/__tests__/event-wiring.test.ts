@@ -1411,6 +1411,26 @@ describe('pi-happy event wiring', () => {
       expect(client.getMetadata()).toMatchObject({ startedFromDaemon: true, startedBy: 'daemon' });
     });
 
+    it('publishes metadata.sandbox from HAPPY_SANDBOX_INFO (and null without it)', async () => {
+      const info = { v: 1, platform: 'linux', networkMode: 'allowed', writable: ['/w', '/tmp'], deniedRead: ['/h/.ssh'], unixSocketsBlocked: true, sessionIsolation: 'workspace', workspaceRoot: '/w' };
+      process.env.HAPPY_SANDBOX_INFO = JSON.stringify(info);
+      try {
+        const { client } = await start();
+        expect(mockCreateWithOfflineFallback.mock.calls[0]![3].sandbox).toMatchObject({
+          enabled: true, enforced: true, sessionIsolation: 'workspace', networkMode: 'allowed', workspaceRoot: '/w',
+          allowWrite: ['/w', '/tmp'], denyRead: ['/h/.ssh'], unixSocketsBlocked: true,
+        });
+        expect(client.getMetadata()).toHaveProperty('sandbox.enabled', true);
+      } finally {
+        delete process.env.HAPPY_SANDBOX_INFO;
+      }
+    });
+
+    it('publishes sandbox: null when HAPPY_SANDBOX_INFO is absent or invalid', async () => {
+      await start();
+      expect(mockCreateWithOfflineFallback.mock.calls[0]![3].sandbox).toBeNull();
+    });
+
     it('reads HAPPY_STARTED_BY once, removes it from the environment, and keeps daemon across /new', async () => {
       process.env.HAPPY_STARTED_BY = 'daemon';
       const { client, handlers, ctx } = await start();

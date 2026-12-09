@@ -18,6 +18,7 @@ import {
 } from './inbound-messages';
 import { applyMetadataPatch, collectMetadataPatch, syncModelMetadata } from './metadata-sync';
 import { contextWindowForMessage } from './model-info';
+import { buildSandboxNote, readSandboxInfo } from './sandbox-note';
 import type { HappySessionClientLike } from './offline-stub';
 import type { PiHappySettings } from './settings';
 import { archiveAndCloseClient, killPiSession } from './session-shutdown';
@@ -441,7 +442,7 @@ async function connectNewSession(
 
   const metadataPatch = collectMetadataPatch(pi, ctx);
   const gitRepoPath = await readGitRepoPath(ctx.cwd);
-  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, runtime.startedByDaemon === true, gitRepoPath);
+  const metadata = buildSessionMetadata(ctx, config, settings, packageJson.version, metadataPatch, runtime.startedByDaemon === true, gitRepoPath, readSandboxInfo());
   const mapper = new PiSessionMapper();
 
   // The offline stub this call returns; onSessionSwap compares against it so a
@@ -755,6 +756,26 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       runtime.pi = null;
     }
     runtime.lastCtx = null;
+  });
+
+  // ---------------------------------------------------------------------------
+  // Sandbox awareness: independent of --happy, the opt-in and the connection
+  // ---------------------------------------------------------------------------
+
+  // before_agent_start runs for every prompt of every session of this process, and the
+  // factory re-registers this on /new, /resume, /fork and reload, so the note is always
+  // there. Read from the environment at call time; absent or invalid info adds nothing.
+  pi.on('before_agent_start', event => {
+    const info = readSandboxInfo();
+    if (!info) {
+      return;
+    }
+    const note = buildSandboxNote(info, process.env.HOME);
+    const current = event.systemPrompt ?? '';
+    if (current.includes(note)) {
+      return;
+    }
+    return { systemPrompt: current ? `${current}\n\n${note}` : note };
   });
 
   // ---------------------------------------------------------------------------
