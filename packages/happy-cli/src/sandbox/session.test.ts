@@ -88,6 +88,24 @@ describe('checkSessionSandbox', () => {
         expect(await reasonOf(checkSessionSandbox(config(), 'gemini', deps()))).toContain('gemini');
     });
 
+    it.each([['blocked'], ['custom']] as const)("refuses pi when networkMode is '%s' (no route to the daemon loopback or the model provider)", async (networkMode) => {
+        const reason = await reasonOf(checkSessionSandbox(config({ networkMode }), 'pi', deps()));
+        expect(reason).toBe(`pi needs networkMode 'allowed' (it reaches the Happy daemon on 127.0.0.1 and its model provider); networkMode is '${networkMode}'`);
+    });
+
+    it("accepts pi with networkMode 'allowed' and other agents with any networkMode", async () => {
+        await expect(checkSessionSandbox(config({ networkMode: 'allowed' }), 'pi', deps())).resolves.toBeUndefined();
+        for (const networkMode of ['blocked', 'custom'] as const) {
+            await expect(checkSessionSandbox(config({ networkMode }), 'exec', deps())).resolves.toBeUndefined();
+            await expect(checkSessionSandbox(config({ networkMode }), 'codex', deps())).resolves.toBeUndefined();
+        }
+    });
+
+    it('refuses to start a pi sandbox with networkMode blocked, before initializing the runtime', async () => {
+        expect(await reasonOf(startSessionSandbox(config({ networkMode: 'blocked' }), '/work', 'pi'))).toContain("networkMode 'allowed'");
+        expect(mockInitializeWithConfig).not.toHaveBeenCalled();
+    });
+
     it('refuses unsupported platforms', async () => {
         expect(await reasonOf(checkSessionSandbox(config(), 'pi', deps({ platform: 'win32' })))).toContain('win32');
     });
