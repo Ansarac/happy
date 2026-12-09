@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   access: vi.fn(),
   persistSession: vi.fn(),
+  readSettings: vi.fn(),
   logger: { debug: vi.fn(), debugLargeJson: vi.fn(), warn: vi.fn() },
 }));
 
@@ -33,6 +34,7 @@ vi.mock('@/utils/tmux', () => ({ isTmuxAvailable: async () => false }));
 vi.mock('@/resume/localHappyAgentAuth', () => ({ detectResumeSupport: () => ({}), hasLocalHappyAgentAuth: () => false }));
 vi.mock('./happyTerminalBoot', () => ({ startHappyTerminalDaemon: vi.fn() }));
 vi.mock('@/persistence', () => ({
+  readSettings: mocks.readSettings,
   readPersistedSessions: () => mocks.persisted,
   persistSession: mocks.persistSession, removePersistedSession: vi.fn(), markSessionStopped: vi.fn(), writeDaemonState: vi.fn(), readDaemonState: vi.fn(),
   acquireDaemonLock: async () => ({}), releaseDaemonLock: vi.fn(),
@@ -74,6 +76,7 @@ describe('daemon resume fallback', () => {
     vi.clearAllMocks();
     mocks.persisted = {};
     mocks.persistSession.mockReset();
+    mocks.readSettings.mockResolvedValue({});
     mocks.access.mockResolvedValue(undefined);
     // Never register real process handlers, stop daemons, bind ports, or spawn providers.
     vi.spyOn(process, 'on').mockReturnValue(process);
@@ -104,6 +107,35 @@ describe('daemon resume fallback', () => {
         HAPPY_RECONNECT_ENCRYPTION_VARIANT: 'dataKey', HAPPY_RECONNECT_SEQ: '12',
       }) }),
     );
+  });
+
+  it('refuses to resume Claude in remote mode while the sandbox is enabled, spawning nothing', async () => {
+    mocks.readSettings.mockResolvedValue({ sandboxConfig: { enabled: true } });
+    await boot();
+    const result = await mocks.handlers.resumeSession('old-session', { fallback });
+    expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('claude-remote') });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses spawn-session before starting any agent when the sandbox cannot cover it', async () => {
+    mocks.readSettings.mockResolvedValue({ sandboxConfig: { enabled: true } });
+    await boot();
+    // Daemon-started Claude runs in remote mode, which cannot be sandboxed.
+    expect(await mocks.handlers.spawnSession({ directory: '/project', agent: 'claude' }))
+      .toMatchObject({ type: 'error', errorMessage: expect.stringContaining('claude-remote') });
+    expect(await mocks.handlers.spawnSession({ directory: '/project', agent: 'gemini' }))
+      .toMatchObject({ type: 'error', errorMessage: expect.stringContaining('gemini') });
+    expect(await mocks.handlers.spawnSession({ directory: '/project', agent: 'codex', modelMode: '--no-sandbox' }))
+      .toMatchObject({ type: 'error', errorMessage: expect.stringContaining('modelMode') });
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(mocks.access).not.toHaveBeenCalled();
+  });
+
+  it('refuses a resume whose model or permission mode would smuggle a flag', async () => {
+    await boot();
+    const result = await mocks.handlers.resumeSession('old-session', { fallback, model: '--no-sandbox' });
+    expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('modelMode') });
+    expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
   it.each(['claude', 'codex'])('refreshes a missing %s provider ID from server metadata', async (flavor) => {
