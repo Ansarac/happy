@@ -15,7 +15,7 @@ export const DEFAULT_ALLOWED_ENV: readonly string[] = [
     'LANG', 'LANGUAGE', 'TZ', 'TMPDIR',
     'EDITOR', 'VISUAL', 'PAGER', 'LESS', 'NO_COLOR', 'FORCE_COLOR', 'CI',
     'LC_*',
-    'NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE',
+    'NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_USE_ENV_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE',
     'NVM_DIR', 'NVM_BIN', 'NVM_INC',
     // Corporate proxy. The sandbox runtime overrides these itself when it routes the network through its own proxy.
     'http_proxy', 'https_proxy', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'all_proxy',
