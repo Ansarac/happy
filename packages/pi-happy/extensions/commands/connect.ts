@@ -9,7 +9,7 @@ import { SessionTicketError, type SessionTicketState } from '../session-ticket';
 import type { PiHappySettings } from '../settings';
 import { HappySessionClient } from '../happy-session-client';
 import type { HappySessionClientLike } from '../offline-stub';
-import { buildInitialAgentState, buildSessionMetadata, notifyDaemonSessionStarted, readGitRepoPath } from '../session-lifecycle';
+import { buildInitialAgentState, buildSessionMetadata, daemonReportTarget, notifyDaemonSessionStarted, readGitRepoPath } from '../session-lifecycle';
 import { collectMetadataPatch } from '../metadata-sync';
 import { registerInboundMessageBridge, type InboundSerializer } from '../inbound-messages';
 import { killPiSession } from '../session-shutdown';
@@ -151,7 +151,7 @@ export async function handleConnectCommand(
           deps.uiManager.updateSessionId(recovered.sessionId);
           deps.uiManager.notifyReconnected();
           try {
-            await notifyDaemonSessionStarted(config.ticket ?? config.daemonStateFile, recovered.sessionId, recovered.getMetadata());
+            await notifyDaemonSessionStarted(daemonReportTarget(config), recovered.sessionId, recovered.getMetadata());
           } catch (error) {
             logger.warn('failed to notify daemon after reconnect', describeError(error));
           }
@@ -178,7 +178,7 @@ export async function handleConnectCommand(
     });
 
     try {
-      await notifyDaemonSessionStarted(config.ticket ?? config.daemonStateFile, client.sessionId, client.getMetadata());
+      await notifyDaemonSessionStarted(daemonReportTarget(config), client.sessionId, client.getMetadata());
     } catch (error) {
       logger.warn('failed to notify daemon on connect', describeError(error));
     }

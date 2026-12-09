@@ -132,7 +132,7 @@ Server URL precedence: `HAPPY_SERVER_URL`, then `serverUrl` in `$HAPPY_HOME_DIR/
 
 ### Ticket mode (sandboxed pi)
 
-The daemon starts a pi session from the app with a single-use `HAPPY_SESSION_TICKET` and the daemon's loopback control port `HAPPY_DAEMON_PORT`, and may hide `~/.happy` from that pi. With a ticket, pi-happy reads **nothing** under the happy home directory: it posts the ticket to `http://127.0.0.1:$HAPPY_DAEMON_PORT/session-ticket` and gets the credentials, the server URL, the machine id and a report token back; the session is then reported to `/session-started` with the header `x-happy-report-token`. If the exchange fails, pi-happy says so in the footer and in a notification and does not fall back to the files (start a new session from the app). Without a ticket (`pi --happy` in a terminal) the files are read as before, and `/session-started` carries `Authorization: Bearer <controlToken>` from `daemon.state.json`.
+The daemon starts a pi session from the app with a single-use `HAPPY_SESSION_TICKET` and the daemon's loopback control port `HAPPY_DAEMON_PORT`, and may hide `~/.happy` from that pi. With a ticket, pi-happy reads **nothing** under the happy home directory: it posts the ticket to `http://127.0.0.1:$HAPPY_DAEMON_PORT/session-ticket` and gets the credentials, the server URL, the machine id and a report token back; the session is then reported to `/session-started` with the header `x-happy-report-token`. If the exchange fails, pi-happy says so in the footer and in a notification and does not fall back to the files (start a new session from the app). Without a ticket (`pi --happy` in a terminal) the files are read as before, and `/session-started` carries `Authorization: Bearer <controlToken>` from `daemon.control.json` (older daemons: `daemon.state.json`).
 
 ### Flags
 
@@ -219,7 +219,7 @@ The extension populates all metadata fields that the Happy mobile app expects fo
 | `machineId` | From `~/.happy/settings.json` |
 | `homeDir` | `os.homedir()` |
 | `happyHomeDir` | Resolved Happy config directory |
-| `hostPid` | `process.pid` |
+| `hostPid` | `process.pid`; in ticket mode the pid the daemon tracks for the spawn (from the `/session-ticket` answer), since a sandboxed pi sees only its in-namespace pid |
 | `startedBy` / `startedFromDaemon` | `'daemon'` / `true` when pi was started with `HAPPY_STARTED_BY=daemon` (read once at startup and then removed from the environment, so a nested pi does not inherit it; /new keeps it), else `'terminal'` / `false` |
 | `flavor` | `'pi'` |
 | `lifecycleState` | `'running'` → `'archived'` on shutdown |

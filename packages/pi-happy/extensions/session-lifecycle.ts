@@ -83,7 +83,8 @@ export function buildSessionMetadata(
     happyLibDir: '',
     happyToolsDir: '',
     startedFromDaemon: daemon,
-    hostPid: process.pid,
+    // Ticket mode: pi may run in its own pid namespace, so use the pid the daemon tracks.
+    hostPid: config.ticket?.hostPid ?? process.pid,
     startedBy: daemon ? 'daemon' : 'terminal',
     lifecycleState: 'running',
     lifecycleStateSince: Date.now(),
@@ -95,7 +96,7 @@ export function buildSessionMetadata(
   };
 }
 
-async function readDaemonState(daemonStateFile: string): Promise<{ port: number; controlToken?: string } | undefined> {
+async function readDaemonStateFile(daemonStateFile: string): Promise<{ port: number; controlToken?: string } | undefined> {
   try {
     const raw = await readFile(daemonStateFile, 'utf8');
     const parsed = JSON.parse(raw) as DaemonStateFile;
@@ -111,8 +112,22 @@ async function readDaemonState(daemonStateFile: string): Promise<{ port: number;
   }
 }
 
-export async function readDaemonPort(daemonStateFile: string): Promise<number | undefined> {
+/** The first of the files that holds a usable daemon port (happy-cli: daemon.control.json, then legacy daemon.state.json). */
+async function readDaemonState(files: string | string[]): Promise<{ port: number; controlToken?: string } | undefined> {
+  for (const file of typeof files === 'string' ? [files] : files) {
+    const state = await readDaemonStateFile(file);
+    if (state) return state;
+  }
+  return undefined;
+}
+
+export async function readDaemonPort(daemonStateFile: string | string[]): Promise<number | undefined> {
   return (await readDaemonState(daemonStateFile))?.port;
+}
+
+/** Where a terminal `pi --happy` finds the daemon: ticket mode's report target, else the state files in order. */
+export function daemonReportTarget(config: PiHappyConfig): DaemonReportTarget | string[] {
+  return config.ticket ?? [config.daemonStateFile, ...(config.legacyDaemonStateFile ? [config.legacyDaemonStateFile] : [])];
 }
 
 /** Ticket mode: report on the port the daemon handed over, authenticated by the report token. */
@@ -121,19 +136,19 @@ export type DaemonReportTarget = { daemonPort: number; reportToken: string };
 /**
  * Tell the daemon about a session.
  *
- * With a daemon.state.json path (a terminal `pi --happy`) the port and the
- * control token come from that file and the report carries the control token as
+ * With state file paths (a terminal `pi --happy`; the first usable one wins) the
+ * port and the control token come from that file and the report carries the control token as
  * a bearer. With a report target (ticket mode) no file is read: the report
  * token header authenticates it.
  */
 export async function notifyDaemonSessionStarted(
-  target: string | DaemonReportTarget,
+  target: string | string[] | DaemonReportTarget,
   sessionId: string,
   metadata: HappySessionMetadata,
 ): Promise<boolean> {
   let port: number;
   const headers: Record<string, string> = {};
-  if (typeof target === 'string') {
+  if (typeof target === 'string' || Array.isArray(target)) {
     const state = await readDaemonState(target);
     if (!state) {
       return false;

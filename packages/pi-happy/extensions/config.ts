@@ -38,8 +38,13 @@ export function loadTicketConfig(connection: SessionTicketConnection): PiHappyCo
     happyHomeDir,
     privateKeyFile: join(happyHomeDir, 'access.key'),
     settingsFile: join(happyHomeDir, 'settings.json'),
-    daemonStateFile: join(happyHomeDir, 'daemon.state.json'),
-    ticket: { daemonPort: connection.daemonPort, reportToken: connection.reportToken },
+    daemonStateFile: join(happyHomeDir, 'daemon.control.json'),
+    legacyDaemonStateFile: join(happyHomeDir, 'daemon.state.json'),
+    ticket: {
+      daemonPort: connection.daemonPort,
+      reportToken: connection.reportToken,
+      ...(connection.hostPid ? { hostPid: connection.hostPid } : {}),
+    },
   };
 }
 
@@ -59,6 +64,7 @@ export function loadConfig(): PiHappyConfig {
     happyHomeDir,
     privateKeyFile: join(happyHomeDir, 'access.key'),
     settingsFile,
-    daemonStateFile: join(happyHomeDir, 'daemon.state.json'),
+    daemonStateFile: join(happyHomeDir, 'daemon.control.json'),
+    legacyDaemonStateFile: join(happyHomeDir, 'daemon.state.json'),
   };
 }
