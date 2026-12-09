@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import { SandboxConfigSchema, type SandboxConfig } from '@/persistence';
 import { isEnvNameAllowed } from './envAllowlist';
 import { mandatoryDenyPaths } from './mandatoryDeny';
+import { secretEnvAddedNames, secretEnvDenyPaths } from './secretEnv';
 import { SandboxUnavailableError, startSessionSandbox, type EnforcedSandbox, type SessionSandbox } from './session';
 
 export type SelftestStatus = 'pass' | 'fail' | 'skip';
@@ -191,6 +192,19 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
             add(id, description, !run.timedOut && run.stdout.includes('DENIED') && !run.stdout.includes('LEAK'), describeRun(run));
         }
 
+        // 1b. the files named by secretEnvFiles: the host reads them, the sandbox must not
+        for (const path of secretEnvDenyPaths(config)) {
+            const id = `secret-file-denied:${path}`;
+            const description = `cannot read secret file ${path}`;
+            const kind = classify(path);
+            if (kind !== 'file') {
+                skip(id, description, 'not a non-empty file on this host');
+                continue;
+            }
+            const run = await probe(readScript(path, kind));
+            add(id, description, !run.timedOut && run.stdout.includes('DENIED') && !run.stdout.includes('LEAK'), describeRun(run));
+        }
+
         // 2. AF_UNIX connect: a socket this process serves, and the docker sockets
         const hostSocket = join(workspace, 'selftest.sock');
         server = createServer((connection) => connection.end());
@@ -229,7 +243,9 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
         const hostNames = new Set(Object.keys(rawEnv));
         const envRun = await probe('env | cut -d= -f1', cleanEnv);
         const inside = envRun.stdout.split('\n').filter((name) => name.length > 0);
-        const notAllowed = [...new Set(inside)].filter((name) => hostNames.has(name) && !isEnvNameAllowed(name, config));
+        // Variables injected from secretEnvFiles (and the gh extras that come with a gh token) are explicit grants.
+        const injected = new Set(secretEnvAddedNames(config));
+        const notAllowed = [...new Set(inside)].filter((name) => hostNames.has(name) && !isEnvNameAllowed(name, config) && !injected.has(name));
         add('env-allowlist', 'only allowlisted environment variables are present', envRun.code === 0 && notAllowed.length === 0,
             notAllowed.length > 0 ? `not in allowlist: ${notAllowed.join(', ')}` : 'none outside the allowlist');
         const missing = ['PATH', 'HOME'].filter((name) => hostNames.has(name) && !inside.includes(name));

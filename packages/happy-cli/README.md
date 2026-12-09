@@ -147,6 +147,35 @@ happy sandbox status
 happy sandbox disable
 ```
 
+#### Giving a sandboxed session a secret (e.g. a GitHub token)
+
+The sandbox passes only allowlisted environment variables and cannot read your credential
+stores. To give it one dedicated secret without putting it in your shell or the daemon
+environment, keep it in a file only you can read and name it in `secretEnvFiles`:
+
+```bash
+mkdir -p ~/.config/happy-sandbox
+install -m 600 /dev/null ~/.config/happy-sandbox/gh-token
+$EDITOR ~/.config/happy-sandbox/gh-token   # paste a fine-grained token, nothing else
+```
+
+```jsonc
+// ~/.happy/settings.json
+"sandboxConfig": { /* ... */ "secretEnvFiles": { "GH_TOKEN": "~/.config/happy-sandbox/gh-token" } }
+```
+
+Before each launch Happy reads the file on the host and sets `GH_TOKEN` in the sandboxed
+process only. The launch is refused if the file is missing, a symlink, not owned by you,
+accessible to group/others (`chmod 600`), larger than 16 KiB or empty, or if the name is in
+`denyEnv`. The file (and `~/.config/happy-sandbox`) is always read-denied inside. With a
+`GH_TOKEN`, `GITHUB_TOKEN` or `GH_ENTERPRISE_TOKEN`, `GH_PROMPT_DISABLED=1` and
+`GH_NO_UPDATE_NOTIFIER=1` are set too. `happy sandbox status` lists names and paths, never values.
+
+The agent can read the token **value** (it is in its environment), so scope it accordingly:
+a fine-grained token for selected repositories only, with Contents, Pull requests and Issues
+read/write and Metadata read; no Workflows, Administration, Secrets or Actions write; expiry
+30-90 days.
+
 ### Building from source
 
 ```bash

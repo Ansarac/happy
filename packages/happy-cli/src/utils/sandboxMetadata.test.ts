@@ -16,6 +16,7 @@ const config: SandboxConfig = {
     deniedDomains: [],
     allowLocalBinding: true,
     allowEnv: [],
+    secretEnvFiles: {},
 };
 
 const enforced: EnforcedSandbox = {
@@ -25,6 +26,7 @@ const enforced: EnforcedSandbox = {
     denyRead: ['~/.ssh'],
     allowWrite: ['/work'],
     unixSocketsBlocked: true,
+    secretEnv: ['GH_TOKEN'],
 };
 
 describe('sessionSandboxMetadata', () => {

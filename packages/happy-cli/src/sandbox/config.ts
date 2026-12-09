@@ -4,6 +4,7 @@ import type { FilesystemPathEntry, SandboxRuntimeConfig } from '@anthropic-ai/sa
 import type { SandboxConfig } from '@/persistence';
 import { runtimeDenyEnvNames } from './envAllowlist';
 import { mandatoryDenyPaths, type MandatoryDenyDeps } from './mandatoryDeny';
+import { secretEnvDenyPaths } from './secretEnv';
 
 function expandPath(pathValue: string, sessionPath: string): string {
     const expandedHome = pathValue.replace(/^~(?=\/|$)/, homedir());
@@ -57,7 +58,8 @@ export function effectiveDenyRead(
     sessionPath: string,
     mandatoryDeps?: MandatoryDenyDeps,
 ): FilesystemPathEntry[] {
-    const mandatory = mandatoryDenyPaths(mandatoryDeps);
+    // The secret files are as untouchable as the credential stores: literal, and settings cannot drop them.
+    const mandatory = [...new Set([...mandatoryDenyPaths(mandatoryDeps), ...secretEnvDenyPaths(sandboxConfig)])];
     const mandatorySet = new Set(mandatory);
     const user = uniquePaths(resolvePaths(sandboxConfig.denyReadPaths, sessionPath))
         .filter((path) => !mandatorySet.has(path));

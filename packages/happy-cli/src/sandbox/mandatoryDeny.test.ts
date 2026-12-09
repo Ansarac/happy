@@ -20,7 +20,7 @@ function deps(overrides: Partial<MandatoryDenyDeps> = {}): MandatoryDenyDeps {
 describe('mandatoryDenyPaths', () => {
     it('contains the home credential stores, krb5 cache and docker sockets', () => {
         const paths = mandatoryDenyPaths(deps());
-        for (const relative of ['.ssh', '.aws', '.gnupg', '.config/gh', '.netrc', '.docker', '.happy', '.kube', '.git-credentials', '.config/git/credentials', '.ocs']) {
+        for (const relative of ['.ssh', '.aws', '.gnupg', '.config/gh', '.netrc', '.docker', '.happy', '.kube', '.git-credentials', '.config/git/credentials', '.ocs', '.config/happy-sandbox']) {
             expect(paths).toContain(`/home/alice/${relative}`);
         }
         expect(paths).toContain('/tmp/krb5cc_1000');

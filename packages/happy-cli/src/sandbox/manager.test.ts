@@ -71,6 +71,7 @@ describe('sandbox manager', () => {
             deniedDomains: [],
             allowLocalBinding: true,
             allowEnv: [],
+            secretEnvFiles: {},
         };
 
         const cleanup = await initializeSandbox(sandboxConfig, '/workspace/session');
@@ -95,6 +96,7 @@ describe('sandbox manager', () => {
             deniedDomains: [],
             allowLocalBinding: false,
             allowEnv: [],
+            secretEnvFiles: {},
         };
 
         await initializeSandbox(sandboxConfig, '/workspace/session');

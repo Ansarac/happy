@@ -16,6 +16,7 @@ import { SandboxManager, getWslVersion } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
 import { entryPath } from './config';
 import { effectiveAllowEnv, filterSandboxEnv } from './envAllowlist';
+import { SecretEnvError, injectSecretEnv, loadSecretEnv, secretEnvNames } from './secretEnv';
 import {
     getLinuxGlobPatternWarnings,
     initializeSandboxWithConfig,
@@ -77,6 +78,8 @@ export interface EnforcedSandbox {
     unixSocketsBlocked: boolean;
     /** Effective environment allowlist (names, `PREFIX*` patterns): the only variables passed in. Never values. */
     allowEnv?: string[];
+    /** Names of the variables injected from `secretEnvFiles` (never values, never paths). */
+    secretEnv: string[];
 }
 
 export interface SessionSandbox {
@@ -211,6 +214,22 @@ export async function checkSessionSandbox(
             fail(`write path entries with glob characters are not supported on Linux and would not be enforced: ${globs.join(', ')}`);
         }
     }
+
+    // Last: validates the secret files (mode, owner, size, presence). The values are dropped here; the
+    // daemon never keeps them, and the launching process reads them again for the child's env.
+    readSecrets(config, agent);
+}
+
+/** Reads the secret files now (refusing the launch on any problem); they are re-read per spawn so a rotated token is picked up. */
+function readSecrets(config: SandboxConfig, agent?: SandboxAgent): Record<string, string> {
+    try {
+        return loadSecretEnv(config);
+    } catch (error) {
+        if (error instanceof SecretEnvError) {
+            throw new SandboxUnavailableError(error.message, agent);
+        }
+        throw error;
+    }
 }
 
 interface ActiveSession {
@@ -246,13 +265,14 @@ function buildSessionSandbox(
             allowWrite: (filesystem?.allowWrite ?? []).map(entryPath),
             unixSocketsBlocked: process.platform === 'linux',
             allowEnv: effectiveAllowEnv(config),
+            secretEnv: secretEnvNames(config),
         },
         wrap: async (command) => {
             const wrapped = await wrapCommand(command);
             litter.noteWrapped(wrapped);
             return wrapped;
         },
-        env: (base = process.env, explicit = {}) => litter.withGitEnv(filterSandboxEnv(base, config, explicit)),
+        env: (base = process.env, explicit = {}) => litter.withGitEnv(injectSecretEnv(filterSandboxEnv(base, config, explicit), readSecrets(config))),
         cleanup: async () => {
             if (released) {
                 return;

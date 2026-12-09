@@ -33,6 +33,12 @@ export const SandboxConfigSchema = z.object({
   allowEnv: z.array(z.string()).default([]),
   // Names (or `PREFIX*`) never passed, even if allowlisted. Wins over every allow entry.
   denyEnv: z.array(z.string()).optional(),
+  // Env var name -> file holding its value (absolute or `~/...`, mode 600). The host-side process reads the
+  // file before spawning and injects the value into the sandboxed child only; the file is always read-denied.
+  secretEnvFiles: z.record(
+    z.string().regex(/^[A-Z_][A-Z0-9_]*$/, 'must be an environment variable name like GH_TOKEN'),
+    z.string().refine((path) => path.startsWith('/') || path.startsWith('~/'), 'must be an absolute path or start with ~/'),
+  ).default({}),
 });
 
 export type SandboxConfig = z.infer<typeof SandboxConfigSchema>;
