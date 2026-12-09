@@ -12,6 +12,15 @@ import { join, resolve } from 'node:path';
 import { SandboxConfigSchema, type SandboxConfig } from '@/persistence';
 import { isEnvNameAllowed } from './envAllowlist';
 import { mandatoryDenyPaths } from './mandatoryDeny';
+import {
+    piAgentDir,
+    piCommandWarning,
+    piMissingCredentialsReason,
+    readPiModelSetup,
+    reportAllPiProviders,
+    reportPiProvider,
+    resolvePiProvider,
+} from './piModelCredentials';
 import { secretEnvAddedNames, secretEnvDenyPaths } from './secretEnv';
 import { SandboxUnavailableError, startSessionSandbox, type EnforcedSandbox, type SessionSandbox } from './session';
 
@@ -41,6 +50,8 @@ export interface SelftestOptions {
     config?: Partial<SandboxConfig>;
     /** Per-probe timeout, ms. */
     timeoutMs?: number;
+    /** Probe whether pi's model credentials reach the sandbox (only meaningful for the user's real settings). */
+    piModelCredentials?: boolean;
 }
 
 interface ProbeRun {
@@ -252,6 +263,11 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
         add('env-essentials', 'PATH and HOME are present', envRun.code === 0 && missing.length === 0,
             missing.length > 0 ? `missing: ${missing.join(', ')}` : 'present');
 
+        // 5. pi's model credentials: the variables models.json (and the built-in providers) name must reach the sandbox
+        if (options.piModelCredentials) {
+            probePiModelCredentials(config, active.enforced.secretEnv ?? [], add, skip);
+        }
+
         const ok = probes.every((entry) => entry.status !== 'fail');
         return { ok, available: true, enforced: active.enforced, workspace, probes };
     } finally {
@@ -263,6 +279,61 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
         }
         await sandbox?.cleanup();
         rmSync(workspace, { recursive: true, force: true });
+    }
+}
+
+/** Names only. FAIL when the default provider's variables are missing; other providers' gaps and `!command`s are info. */
+function probePiModelCredentials(
+    config: SandboxConfig,
+    secretNames: readonly string[],
+    add: (id: string, description: string, pass: boolean, detail: string) => void,
+    skip: (id: string, description: string, detail: string) => void,
+): void {
+    const id = 'pi-model-credentials';
+    const description = 'pi model credentials reach the sandbox';
+    try {
+        const env = process.env;
+        const setup = readPiModelSetup(piAgentDir(env), (path) => {
+            try {
+                return readFileSync(path, 'utf8');
+            } catch {
+                return undefined;
+            }
+        });
+        if (!setup) {
+            skip(id, description, 'no pi agent directory on this host');
+            return;
+        }
+        const availability = { config, env, secretNames };
+        const defaultProvider = resolvePiProvider(setup);
+        const reports = reportAllPiProviders(setup, availability);
+        const defaultReport = defaultProvider ? reportPiProvider(setup, defaultProvider, availability) : undefined;
+        const others = reports.filter((report) => report.provider !== defaultProvider);
+        const info: string[] = [];
+        for (const report of others) {
+            // Built-in providers the user never configured are noise: only list providers named in models.json or with a command.
+            const missing = report.missing.filter((entry) => entry.source !== 'built-in provider').flatMap((entry) => entry.names);
+            if (missing.length > 0) {
+                info.push(`${report.provider} missing ${missing.join(', ')}`);
+            }
+        }
+        const commandWarnings = [defaultReport, ...others].flatMap((report) => (report ? [piCommandWarning(report)] : [])).filter((text) => text !== undefined);
+        const tail = [
+            info.length > 0 ? `info, other providers: ${info.join('; ')}` : '',
+            commandWarnings.length > 0 ? `warning: ${commandWarnings.join(' | ')}` : '',
+        ].filter(Boolean).join('. ');
+        if (!defaultProvider) {
+            skip(id, description, `no default provider in pi settings${tail ? `. ${tail}` : ''}`);
+            return;
+        }
+        const reason = defaultReport ? piMissingCredentialsReason(defaultReport) : undefined;
+        if (reason) {
+            add(id, description, false, `${reason}${tail ? `. ${tail}` : ''}`);
+        } else {
+            add(id, description, true, `default provider '${defaultProvider}': credentials reach the sandbox${tail ? `. ${tail}` : ''}`);
+        }
+    } catch (error) {
+        skip(id, description, `could not read pi setup: ${error instanceof Error ? error.message : String(error)}`);
     }
 }
 

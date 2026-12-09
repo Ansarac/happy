@@ -50,6 +50,19 @@ import {
     type SandboxCheckDeps,
 } from './session';
 
+// startSessionSandbox checks with the real host deps: keep the host's own ~/.pi out of these tests.
+const realPiAgentDir = process.env.PI_CODING_AGENT_DIR;
+beforeEach(() => {
+    process.env.PI_CODING_AGENT_DIR = '/nonexistent/happy-test-pi-agent';
+});
+afterEach(() => {
+    if (realPiAgentDir === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR;
+    } else {
+        process.env.PI_CODING_AGENT_DIR = realPiAgentDir;
+    }
+});
+
 function config(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
     return {
         enabled: true,
@@ -102,6 +115,91 @@ describe('checkSessionSandbox', () => {
 
     it('passes on a healthy linux host', async () => {
         await expect(checkSessionSandbox(config(), 'pi', deps())).resolves.toBeUndefined();
+    });
+
+    describe('pi model credentials', () => {
+        const AGENT_DIR = '/home/u/.pi/agent';
+        const files = (map: Record<string, string>) => (path: string): string | undefined =>
+            path === '/proc/sys/kernel/yama/ptrace_scope' ? '1\n' : map[path];
+        const piDeps = (map: Record<string, string>, env: Record<string, string | undefined> = {}) =>
+            deps({ readFile: files(map), env: { PI_CODING_AGENT_DIR: AGENT_DIR, ...env } });
+        const piFiles = {
+            [`${AGENT_DIR}/models.json`]: JSON.stringify({
+                providers: {
+                    pool: { apiKey: '$POOL_API_KEY', models: [{ id: 'm1' }] },
+                    other: { apiKey: '${OTHER_KEY}', models: [{ id: 'm2' }] },
+                    local: { apiKey: 'ollama', models: [{ id: 'm3' }] },
+                },
+            }),
+            [`${AGENT_DIR}/settings.json`]: JSON.stringify({ defaultProvider: 'pool' }),
+        };
+
+        it('refuses pi when the default provider needs a variable that does not reach the sandbox', async () => {
+            const reason = await reasonOf(checkSessionSandbox(config(), 'pi', piDeps(piFiles, { POOL_API_KEY: 'v' })));
+            expect(reason).toContain("pi's provider 'pool' needs POOL_API_KEY");
+            expect(reason).toContain('secretEnvFile');
+            expect(reason).toContain('allowEnv');
+            expect(reason).not.toContain('OTHER_KEY');
+        });
+
+        it('passes with allowEnv plus the variable present, or with the variable in secretEnvFile', async () => {
+            await expect(
+                checkSessionSandbox(config({ allowEnv: ['POOL_API_KEY'] }), 'pi', piDeps(piFiles, { POOL_API_KEY: 'v' })),
+            ).resolves.toBeUndefined();
+
+            const secretDir = mkdtempSync(join(tmpdir(), 'happy-pi-secret-'));
+            try {
+                const secretFile = join(secretDir, 'secrets');
+                writeFileSync(secretFile, 'POOL_API_KEY=dummy-value\n');
+                chmodSync(secretFile, 0o600);
+                await expect(
+                    checkSessionSandbox(config({ secretEnvFile: secretFile }), 'pi', piDeps(piFiles)),
+                ).resolves.toBeUndefined();
+            } finally {
+                rmSync(secretDir, { recursive: true, force: true });
+            }
+        });
+
+        it('refuses allowEnv without the variable in the launching environment, and says so', async () => {
+            const reason = await reasonOf(checkSessionSandbox(config({ allowEnv: ['POOL_API_KEY'] }), 'pi', piDeps(piFiles)));
+            expect(reason).toContain('allowed but not set');
+        });
+
+        it('lets stored auth.json cover the provider', async () => {
+            const withAuth = { ...piFiles, [`${AGENT_DIR}/auth.json`]: JSON.stringify({ pool: { type: 'api_key', key: 'x' } }) };
+            await expect(checkSessionSandbox(config(), 'pi', piDeps(withAuth))).resolves.toBeUndefined();
+        });
+
+        it('checks the provider of the model chosen at spawn, not the default', async () => {
+            const ok = { allowEnv: ['POOL_API_KEY'] };
+            const env = { POOL_API_KEY: 'v' };
+            const reason = await reasonOf(checkSessionSandbox(config(ok), 'pi', piDeps(piFiles, env), { piModel: 'other/m2' }));
+            expect(reason).toContain("provider 'other' needs OTHER_KEY");
+            await expect(checkSessionSandbox(config(), 'pi', piDeps(piFiles), { piModel: 'local/m3' })).resolves.toBeUndefined();
+            await expect(checkSessionSandbox(config(), 'pi', piDeps(piFiles), { piModel: 'm3' })).resolves.toBeUndefined();
+        });
+
+        it('does not refuse when the provider cannot be determined, files are missing or malformed', async () => {
+            const noDefault = { [`${AGENT_DIR}/models.json`]: piFiles[`${AGENT_DIR}/models.json`]! };
+            await expect(checkSessionSandbox(config(), 'pi', piDeps(noDefault))).resolves.toBeUndefined();
+            await expect(checkSessionSandbox(config(), 'pi', piDeps({}))).resolves.toBeUndefined();
+            await expect(
+                checkSessionSandbox(config(), 'pi', piDeps({ [`${AGENT_DIR}/models.json`]: '{ broken', [`${AGENT_DIR}/settings.json`]: '{"defaultProvider":"pool"}' })),
+            ).resolves.toBeUndefined();
+        });
+
+        it('only applies to pi', async () => {
+            await expect(checkSessionSandbox(config(), 'codex', piDeps(piFiles))).resolves.toBeUndefined();
+            await expect(checkSessionSandbox(config(), 'exec', piDeps(piFiles))).resolves.toBeUndefined();
+        });
+
+        it('does not turn a command-based apiKey into a refusal', async () => {
+            const cmd = {
+                [`${AGENT_DIR}/models.json`]: JSON.stringify({ providers: { pool: { apiKey: '!pass show pool' } } }),
+                [`${AGENT_DIR}/settings.json`]: JSON.stringify({ defaultProvider: 'pool' }),
+            };
+            await expect(checkSessionSandbox(config(), 'pi', piDeps(cmd))).resolves.toBeUndefined();
+        });
     });
 
     it('refuses agents that cannot be wrapped', async () => {

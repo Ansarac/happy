@@ -20,6 +20,9 @@ function hasCommand(command: string): boolean {
     return spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
 }
 
+// The pi credential check reads the pi agent directory: keep the host's own ~/.pi out of these tests.
+process.env.PI_CODING_AGENT_DIR = join(tmpdir(), 'happy-sandbox-exec-no-pi-agent-dir');
+
 async function hostSupportsSandbox(): Promise<boolean> {
     if (process.platform !== 'linux' || !existsSync(cli) || !hasCommand('bwrap') || !hasCommand('socat') || !hasCommand('rg')) {
         return false;
@@ -82,6 +85,36 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             { env, encoding: 'utf8', timeout: 60_000 },
         );
     }
+
+    it('refuses a pi launch whose model credential would not reach the sandbox, and starts it once it does', () => {
+        const piDir = join(root, 'pi-agent');
+        mkdirSync(piDir);
+        writeFileSync(join(piDir, 'models.json'), JSON.stringify({
+            providers: {
+                pool: { apiKey: '$HAPPY_IT_POOL_KEY', models: [{ id: 'm1' }] },
+                tool: { apiKey: '$MY_TOOL_POOL_KEY', models: [{ id: 'm2' }] },
+                local: { apiKey: 'ollama', models: [{ id: 'm3' }] },
+            },
+        }));
+        writeFileSync(join(piDir, 'settings.json'), JSON.stringify({ defaultProvider: 'pool' }));
+        const piEnv = { ...env, PI_CODING_AGENT_DIR: piDir, HAPPY_IT_POOL_KEY: 'pool-secret-value', MY_TOOL_POOL_KEY: 'tool-secret-value' };
+        const run = (...piArgs: string[]) => spawnSync(
+            process.execPath,
+            ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'pi', '--cwd', workspace, '--', 'true', ...piArgs],
+            { env: piEnv, encoding: 'utf8', timeout: 60_000 },
+        );
+
+        // the default provider's variable is not in allowEnv (MY_TOOL_*)
+        const refused = run();
+        expect(refused.status).toBe(3);
+        expect(refused.stderr).toContain('HAPPY_IT_POOL_KEY');
+        expect(refused.stderr).not.toContain('pool-secret-value');
+
+        // the model chosen on the command line decides which provider is checked
+        expect(run('--model', 'pool/m1').status).toBe(3);
+        expect(run('--model', 'tool/m2').status).toBe(0);
+        expect(run('--model', 'local/m3').status).toBe(0);
+    });
 
     it('passes the ticket and HAPPY_* env into the child but denies the happy home, and passes only allowlisted variables', () => {
         const script = `

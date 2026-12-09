@@ -58,10 +58,25 @@ describe('sandboxSpawnPreflight', () => {
     ['codex', 'codex'],
     ['gemini', 'gemini'],
     ['agy', 'agy'],
-    ['pi', 'pi'],
   ] as const)('checks the %s launch path as %s', async (agent, expected) => {
     expect(await sandboxSpawnPreflight(spawn({ agent }), config)).toBeNull();
     expect(mockCheckSessionSandbox).toHaveBeenCalledWith(config, expected);
+  });
+
+  it('checks the pi launch path with the model chosen in the app', async () => {
+    expect(await sandboxSpawnPreflight(spawn({ agent: 'pi', modelMode: 'pool/claude-opus-5-5' }), config)).toBeNull();
+    expect(mockCheckSessionSandbox).toHaveBeenLastCalledWith(config, 'pi', undefined, { piModel: 'pool/claude-opus-5-5' });
+    // a model the daemon would drop (invalid) or none: the default provider decides
+    await sandboxSpawnPreflight(spawn({ agent: 'pi', modelMode: 'bad model!' }), config);
+    expect(mockCheckSessionSandbox).toHaveBeenLastCalledWith(config, 'pi', undefined, { piModel: undefined });
+    await sandboxSpawnPreflight(spawn({ agent: 'pi' }), config);
+    expect(mockCheckSessionSandbox).toHaveBeenLastCalledWith(config, 'pi', undefined, { piModel: undefined });
+  });
+
+  it('returns the missing-credentials reason of pi to the app', async () => {
+    mockCheckSessionSandbox.mockRejectedValue(new SandboxUnavailableError("pi's provider 'pool' needs POOL_API_KEY (models.json apiKey), which does not reach the sandbox", 'pi'));
+    const result = await sandboxSpawnPreflight(spawn({ agent: 'pi' }), config);
+    expect(result?.errorMessage).toContain('POOL_API_KEY');
   });
 
   it('returns the error for the app when the sandbox cannot be enforced', async () => {

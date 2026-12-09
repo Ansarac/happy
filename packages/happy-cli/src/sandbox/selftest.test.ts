@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -113,6 +113,90 @@ describe('runSandboxSelftest', () => {
         expect(JSON.stringify(result)).not.toContain('github_pat_dummy');
         expect(JSON.stringify(result)).not.toContain('other_dummy');
     }, 60_000);
+
+    describe('pi model credentials probe', () => {
+        const identitySandbox = (secretEnv: string[] = []) => ({
+            enforced: { enforced: true, platform: 'linux', networkMode: 'allowed', denyRead: [], allowWrite: [], unixSocketsBlocked: true, secretEnv },
+            wrap: async (command: string) => command,
+            env: (base: Record<string, string>) => ({ ...base }),
+            cleanup: vi.fn(async () => {}),
+        });
+        const realAgentDir = process.env.PI_CODING_AGENT_DIR;
+
+        beforeEach(() => {
+            delete process.env.PI_CODING_AGENT_DIR;
+        });
+        afterEach(() => {
+            if (realAgentDir === undefined) {
+                delete process.env.PI_CODING_AGENT_DIR;
+            } else {
+                process.env.PI_CODING_AGENT_DIR = realAgentDir;
+            }
+        });
+
+        function writePi(files: Record<string, string>): void {
+            const agentDir = join(fakeHome, '.pi', 'agent');
+            mkdirSync(agentDir, { recursive: true });
+            for (const [name, content] of Object.entries(files)) {
+                writeFileSync(join(agentDir, name), content);
+            }
+        }
+        const models = JSON.stringify({
+            providers: {
+                pool: { apiKey: '$POOL_API_KEY' },
+                db: { apiKey: '${DATABRICKS_TOKEN}' },
+                cmd: { apiKey: '!pass show x' },
+            },
+        });
+        const probeOf = (result: SelftestResult) => result.probes.find((entry) => entry.id === 'pi-model-credentials');
+
+        it('is off unless asked for', async () => {
+            writePi({ 'models.json': models, 'settings.json': '{"defaultProvider":"pool"}' });
+            mockStart.mockResolvedValue(identitySandbox());
+            expect(probeOf(await runSandboxSelftest({ timeoutMs: 10_000 }))).toBeUndefined();
+        }, 60_000);
+
+        it('fails for the default provider and lists other providers as info (names only)', async () => {
+            writePi({ 'models.json': models, 'settings.json': '{"defaultProvider":"pool"}' });
+            mockStart.mockResolvedValue(identitySandbox());
+            const result = await runSandboxSelftest({ timeoutMs: 10_000, piModelCredentials: true });
+            const probe = probeOf(result);
+            expect(probe?.status).toBe('fail');
+            expect(probe?.detail).toContain("provider 'pool' needs POOL_API_KEY");
+            expect(probe?.detail).toContain('db missing DATABRICKS_TOKEN');
+            expect(probe?.detail).toContain("'cmd'");
+            expect(result.ok).toBe(false);
+        }, 60_000);
+
+        it('passes when the default provider reaches the sandbox through allowEnv', async () => {
+            writePi({ 'models.json': models, 'settings.json': '{"defaultProvider":"pool"}' });
+            mockStart.mockResolvedValue(identitySandbox());
+            const before = process.env.POOL_API_KEY;
+            process.env.POOL_API_KEY = 'dummy-pool-value';
+            try {
+                const result = await runSandboxSelftest({ timeoutMs: 10_000, piModelCredentials: true, config: { allowEnv: ['POOL_API_KEY'] } });
+                expect(probeOf(result)?.status).toBe('pass');
+                expect(JSON.stringify(result)).not.toContain('dummy-pool-value');
+            } finally {
+                if (before === undefined) {
+                    delete process.env.POOL_API_KEY;
+                } else {
+                    process.env.POOL_API_KEY = before;
+                }
+            }
+        }, 60_000);
+
+        it('counts secretEnvFile names as available', async () => {
+            writePi({ 'models.json': models, 'settings.json': '{"defaultProvider":"pool"}' });
+            mockStart.mockResolvedValue(identitySandbox(['POOL_API_KEY']));
+            expect(probeOf(await runSandboxSelftest({ timeoutMs: 10_000, piModelCredentials: true }))?.status).toBe('pass');
+        }, 60_000);
+
+        it('is skipped without a pi agent directory', async () => {
+            mockStart.mockResolvedValue(identitySandbox());
+            expect(probeOf(await runSandboxSelftest({ timeoutMs: 10_000, piModelCredentials: true }))?.status).toBe('skip');
+        }, 60_000);
+    });
 
     it('formats a table with a summary line', () => {
         const result: SelftestResult = {
