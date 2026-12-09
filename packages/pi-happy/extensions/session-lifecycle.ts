@@ -10,11 +10,13 @@ import type { PiHappySettings } from './settings';
 import type { HappySessionAgentState, HappySessionMetadata } from './happy-session-client';
 import type { PiHappyConfig, PiHappyExtensionContext } from './types';
 import type { PiHappyMetadataPatch } from './metadata-sync';
+import { REPORT_TOKEN_HEADER } from './session-ticket';
 
 export const KEEPALIVE_INTERVAL_MS = 2_000;
 
 export type DaemonStateFile = {
   httpPort?: number;
+  controlToken?: string;
 };
 
 export type PiHappyRuntimeSession = {
@@ -93,33 +95,66 @@ export function buildSessionMetadata(
   };
 }
 
-export async function readDaemonPort(daemonStateFile: string): Promise<number | undefined> {
+async function readDaemonState(daemonStateFile: string): Promise<{ port: number; controlToken?: string } | undefined> {
   try {
     const raw = await readFile(daemonStateFile, 'utf8');
     const parsed = JSON.parse(raw) as DaemonStateFile;
-    return typeof parsed.httpPort === 'number' && Number.isFinite(parsed.httpPort)
-      ? parsed.httpPort
-      : undefined;
+    if (typeof parsed.httpPort !== 'number' || !Number.isFinite(parsed.httpPort)) {
+      return undefined;
+    }
+    return {
+      port: parsed.httpPort,
+      controlToken: typeof parsed.controlToken === 'string' && parsed.controlToken ? parsed.controlToken : undefined,
+    };
   } catch {
     return undefined;
   }
 }
 
+export async function readDaemonPort(daemonStateFile: string): Promise<number | undefined> {
+  return (await readDaemonState(daemonStateFile))?.port;
+}
+
+/** Ticket mode: report on the port the daemon handed over, authenticated by the report token. */
+export type DaemonReportTarget = { daemonPort: number; reportToken: string };
+
+/**
+ * Tell the daemon about a session.
+ *
+ * With a daemon.state.json path (a terminal `pi --happy`) the port and the
+ * control token come from that file and the report carries the control token as
+ * a bearer. With a report target (ticket mode) no file is read: the report
+ * token header authenticates it.
+ */
 export async function notifyDaemonSessionStarted(
-  daemonStateFile: string,
+  target: string | DaemonReportTarget,
   sessionId: string,
   metadata: HappySessionMetadata,
 ): Promise<boolean> {
-  const daemonPort = await readDaemonPort(daemonStateFile);
-  if (!daemonPort) {
-    return false;
+  let port: number;
+  const headers: Record<string, string> = {};
+  if (typeof target === 'string') {
+    const state = await readDaemonState(target);
+    if (!state) {
+      return false;
+    }
+    port = state.port;
+    if (state.controlToken) {
+      headers.Authorization = `Bearer ${state.controlToken}`;
+    }
+  } else {
+    port = target.daemonPort;
+    headers[REPORT_TOKEN_HEADER] = target.reportToken;
   }
 
-  await axios.post(`http://127.0.0.1:${daemonPort}/session-started`, {
+  await axios.post(`http://127.0.0.1:${port}/session-started`, {
     sessionId,
     metadata,
   }, {
     timeout: 5_000,
+    headers,
+    // Loopback must not go through a sandbox or corporate proxy.
+    proxy: false,
   });
   return true;
 }

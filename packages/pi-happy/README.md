@@ -125,7 +125,14 @@ Environment variables, read when a clip arrives:
 | `PI_HAPPY` | unset | `1` or `true` switches pi-happy on for this pi process (see [Starting it](#starting-it)). Read once, then deleted from the environment |
 | `PI_HAPPY_DEBUG` | unset | Set to append debug logs to `$HAPPY_HOME_DIR/logs/pi-happy-<YYYY-MM-DD>.log`; silent otherwise. Nothing is ever written to the console, which pi's TUI owns |
 
+| `HAPPY_PI_LOG_DIR` | unset | Directory for the debug log instead of `$HAPPY_HOME_DIR/logs` (for a pi whose happy home is hidden) |
+| `HAPPY_SESSION_TICKET`, `HAPPY_DAEMON_PORT` | set by the daemon | Ticket mode, below. The ticket is read once and deleted from the environment before anything else runs |
+
 Server URL precedence: `HAPPY_SERVER_URL`, then `serverUrl` in `$HAPPY_HOME_DIR/settings.json`, then the default.
+
+### Ticket mode (sandboxed pi)
+
+The daemon starts a pi session from the app with a single-use `HAPPY_SESSION_TICKET` and the daemon's loopback control port `HAPPY_DAEMON_PORT`, and may hide `~/.happy` from that pi. With a ticket, pi-happy reads **nothing** under the happy home directory: it posts the ticket to `http://127.0.0.1:$HAPPY_DAEMON_PORT/session-ticket` and gets the credentials, the server URL, the machine id and a report token back; the session is then reported to `/session-started` with the header `x-happy-report-token`. If the exchange fails, pi-happy says so in the footer and in a notification and does not fall back to the files (start a new session from the app). Without a ticket (`pi --happy` in a terminal) the files are read as before, and `/session-started` carries `Authorization: Bearer <controlToken>` from `daemon.state.json`.
 
 ### Flags
 
@@ -297,6 +304,8 @@ This appears after 10 consecutive event handler failures. This usually indicates
 | `extensions/model-info.ts` | Model catalog entries and supported thinking levels |
 | `extensions/session-lifecycle.ts` | Session metadata, daemon notification, keepalive |
 | `extensions/session-shutdown.ts` | Bounded archive / session-end / flush, and kill |
+| `extensions/session-ticket.ts` | Ticket mode: claims the ticket from the environment and trades it for credentials at the daemon |
+| `extensions/connection.ts` | Where a session's config, credentials and settings come from: the ticket, or the files |
 | `extensions/credentials.ts` | Credential loading (legacy `{token, secret}` and dataKey `{token, encryption}`) |
 | `extensions/config.ts` | Server URL (`HAPPY_SERVER_URL` > `settings.json` `serverUrl` > default) and `HAPPY_HOME_DIR` |
 | `extensions/settings.ts` | `machineId` from `settings.json` |

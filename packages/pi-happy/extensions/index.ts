@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import type { SessionEnvelope, SessionTurnEndStatus, UserMessage } from '@slopus/happy-wire';
 
 import packageJson from '../package.json';
-import { loadConfig } from './config';
 import type { PiHappyCredentials } from './credentials';
-import { loadCredentials } from './credentials';
+import { loadConnectionInputs } from './connection';
+import { claimSessionTicket, SessionTicketError, type SessionTicketState } from './session-ticket';
 import { PiSessionMapper, usageFromPiMessage } from './event-mapper';
 import { HappySessionClient } from './happy-session-client';
 import type { InboundAttachmentOutcome } from './attachments';
@@ -20,7 +20,6 @@ import { applyMetadataPatch, collectMetadataPatch, syncModelMetadata } from './m
 import { contextWindowForMessage } from './model-info';
 import type { HappySessionClientLike } from './offline-stub';
 import type { PiHappySettings } from './settings';
-import { loadSettings } from './settings';
 import { archiveAndCloseClient, killPiSession } from './session-shutdown';
 import {
   buildInitialAgentState,
@@ -46,6 +45,7 @@ import {
   STATUS_DISCONNECTED,
   STATUS_NOT_LOGGED_IN,
   STATUS_OFFLINE,
+  STATUS_TICKET_FAILED,
   NOTIFICATION_SYNC_FAILING,
 } from './ui';
 import { handleStatusCommand } from './commands/status';
@@ -108,6 +108,12 @@ type BridgeRuntime = PiHappyRuntimeSession & {
    */
   startedByDaemon?: boolean;
   /**
+   * The session ticket the daemon gave this pi (see session-ticket.ts), claimed
+   * from the environment, which it then leaves, at the first acquire. Null when
+   * there was none (file mode). undefined until the environment has been read.
+   */
+  sessionTicket?: SessionTicketState | null;
+  /**
    * Live pi API and context, refreshed on every event and cleared when pi is about
    * to invalidate them. pi re-runs the extension factory (new `pi`) and replaces
    * the context on /new, /resume, /fork and reload, so callbacks that outlive a
@@ -131,6 +137,9 @@ const PROCESS_RUNTIME_KEY = Symbol.for('pi-happy.process-runtime');
  * load this module too and share this runtime; that is not supported.
  */
 function acquireProcessRuntime(): BridgeRuntime {
+  // First, and synchronously: the ticket must leave process.env before anything
+  // else runs or awaits.
+  const claimedTicket = claimSessionTicket();
   const holder = globalThis as unknown as Record<symbol, BridgeRuntime | undefined>;
   const runtime = (holder[PROCESS_RUNTIME_KEY] ??= createRuntime());
 
@@ -147,6 +156,10 @@ function acquireProcessRuntime(): BridgeRuntime {
     // predates opt-in: keep it running instead of going dormant on /reload.
     runtime.enabled = runtime.client ? true : isTruthyEnv(process.env.PI_HAPPY);
     delete process.env.PI_HAPPY;
+  }
+
+  if (runtime.sessionTicket === undefined) {
+    runtime.sessionTicket = claimedTicket;
   }
 
   if (runtime.startedByDaemon === undefined) {
@@ -293,7 +306,7 @@ export function inferRunEndStatus(event: Pick<PiHappyAgentEndEvent, 'messages'>)
   return last?.stopReason === 'aborted' ? 'cancelled' : 'completed';
 }
 
-async function maybeNotifyDaemon(runtime: BridgeRuntime, daemonStateFile: string): Promise<void> {
+async function maybeNotifyDaemon(runtime: BridgeRuntime, config: PiHappyConfig): Promise<void> {
   const client = runtime.client;
   if (!client) {
     return;
@@ -305,7 +318,7 @@ async function maybeNotifyDaemon(runtime: BridgeRuntime, daemonStateFile: string
   }
 
   try {
-    const notified = await notifyDaemonSessionStarted(daemonStateFile, sessionId, client.getMetadata());
+    const notified = await notifyDaemonSessionStarted(config.ticket ?? config.daemonStateFile, sessionId, client.getMetadata());
     if (notified) {
       runtime.notifiedSessionIds.add(sessionId);
     }
@@ -398,14 +411,22 @@ async function connectNewSession(
   const live = createLiveRefs(runtime);
   const uiManager = runtime.uiManager!;
 
-  const config = loadConfig();
+  let inputs;
+  try {
+    inputs = await loadConnectionInputs(runtime.sessionTicket ?? null);
+  } catch (error) {
+    // Ticket mode only: loud, and no fallback to the files the sandbox hides.
+    runtime.authenticated = false;
+    const reason = error instanceof SessionTicketError ? error.message : 'unexpected error';
+    logger.error('could not get credentials from the Happy daemon', reason);
+    uiManager.setStatusDirect(STATUS_TICKET_FAILED);
+    if (ctx.hasUI) {
+      ctx.ui.notify?.(`${STATUS_TICKET_FAILED}: ${reason}. Start a new session from the app.`, 'error');
+    }
+    return;
+  }
+  const { config, credentials, settings } = inputs;
   runtime.config = config;
-
-  const [credentials, settings] = await Promise.all([
-    loadCredentials(config.happyHomeDir),
-    loadSettings(config.settingsFile),
-  ]);
-
   runtime.settings = settings;
 
   if (!credentials) {
@@ -441,7 +462,7 @@ async function connectNewSession(
         runtime.client = recovered;
         runtime.uiManager?.updateSessionId(recovered.sessionId);
         runtime.uiManager?.notifyReconnected();
-        await maybeNotifyDaemon(runtime, config.daemonStateFile);
+        await maybeNotifyDaemon(runtime, config);
       },
     },
     randomUUID(),
@@ -481,7 +502,7 @@ async function connectNewSession(
     runtime.client?.keepAlive(runtime.thinking, 'local');
   });
 
-  await maybeNotifyDaemon(runtime, config.daemonStateFile);
+  await maybeNotifyDaemon(runtime, config);
 
   // The UI manager handles initial status via attach(), but we may need to
   // override for the offline case.
@@ -596,6 +617,7 @@ export default function piHappyExtension(pi: PiExtensionApiLike): void {
       startedByDaemon: () => runtime.startedByDaemon === true,
       getClient: () => runtime.client,
       setClient: (c) => { runtime.client = c; },
+      getSessionTicket: () => runtime.sessionTicket ?? null,
       getConfig: () => runtime.config,
       setConfig: (c) => { runtime.config = c; },
       getSettings: () => runtime.settings,

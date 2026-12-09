@@ -89,7 +89,9 @@ function resolveHappyHomeDir(): string {
 }
 
 function logFilePath(now: Date): { dir: string; file: string } {
-  const dir = join(resolveHappyHomeDir(), 'logs');
+  // HAPPY_PI_LOG_DIR: a sandboxed pi cannot keep files under the happy home
+  // directory, so the daemon may point the logs somewhere that persists.
+  const dir = process.env.HAPPY_PI_LOG_DIR || join(resolveHappyHomeDir(), 'logs');
   return { dir, file: join(dir, `pi-happy-${now.toISOString().slice(0, 10)}.log`) };
 }
 

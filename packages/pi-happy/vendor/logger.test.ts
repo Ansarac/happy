@@ -99,6 +99,20 @@ describe('logger', () => {
     expect(lines[1]).toMatch(/DEBUG \[pi-happy\] again$/);
   });
 
+  it('writes to $HAPPY_PI_LOG_DIR instead of the happy home when it is set', () => {
+    const override = mkdtempSync(join(tmpdir(), 'pi-happy-logdir-'));
+    process.env.HAPPY_PI_LOG_DIR = override;
+    try {
+      process.env.PI_HAPPY_DEBUG = '1';
+      createLogger().warn('hello');
+      expect(readdirSync(override).some(file => /^pi-happy-\d{4}-\d{2}-\d{2}\.log$/.test(file))).toBe(true);
+      expect(existsSync(logDir())).toBe(false);
+    } finally {
+      delete process.env.HAPPY_PI_LOG_DIR;
+      rmSync(override, { recursive: true, force: true });
+    }
+  });
+
   it('creates the logs directory under a not yet existing HAPPY_HOME_DIR', () => {
     process.env.PI_HAPPY_DEBUG = '1';
     process.env.HAPPY_HOME_DIR = join(home, 'nested', 'happy');
