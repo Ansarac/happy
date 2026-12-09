@@ -1,0 +1,149 @@
+/**
+ * The real `happy sandbox exec`, as the daemon starts pi under it: env handed
+ * to pi must survive while ~/.happy and $HAPPY_HOME_DIR stay unreadable, and a
+ * signal sent to the `sandbox exec` pid must take the whole tree down.
+ * Skipped unless bwrap, socat and rg are installed and the host passes the preflight.
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { projectPath } from '@/projectPath';
+import { SandboxConfigSchema } from '@/persistence';
+import { checkSessionSandbox } from './session';
+
+const config = SandboxConfigSchema.parse({ enabled: true, sessionIsolation: 'strict', networkMode: 'allowed' });
+const cli = join(projectPath(), 'dist', 'index.mjs');
+
+function hasCommand(command: string): boolean {
+    return spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
+}
+
+async function hostSupportsSandbox(): Promise<boolean> {
+    if (process.platform !== 'linux' || !existsSync(cli) || !hasCommand('bwrap') || !hasCommand('socat') || !hasCommand('rg')) {
+        return false;
+    }
+    try {
+        await checkSessionSandbox(config, 'pi');
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+const supported = await hostSupportsSandbox();
+
+describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
+    let root: string;
+    let happyHome: string;
+    let workspace: string;
+    let env: NodeJS.ProcessEnv;
+
+    beforeAll(() => {
+        root = mkdtempSync(join(tmpdir(), 'happy-sandbox-exec-'));
+        happyHome = join(root, 'happy-home');
+        workspace = join(root, 'ws');
+        mkdirSync(happyHome);
+        mkdirSync(workspace);
+        writeFileSync(join(happyHome, 'settings.json'), JSON.stringify({
+            schemaVersion: 2,
+            onboardingCompleted: true,
+            sandboxConfig: config,
+        }));
+        writeFileSync(join(happyHome, 'access.key'), 'TOP-SECRET-ACCESS-KEY');
+        env = {
+            ...process.env,
+            HAPPY_HOME_DIR: happyHome,
+            HAPPY_SERVER_URL: 'http://server.invalid',
+            HAPPY_STARTED_BY: 'daemon',
+            HAPPY_SESSION_TICKET: 'a'.repeat(64),
+            HAPPY_DAEMON_PORT: '4242',
+            PI_HAPPY: '1',
+            GITHUB_TOKEN: 'gh-secret',
+            SSH_AUTH_SOCK: '/tmp/agent.sock',
+        };
+    });
+
+    afterAll(() => {
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    function exec(args: string[]) {
+        return spawnSync(
+            process.execPath,
+            ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'pi', '--cwd', workspace, '--', ...args],
+            { env, encoding: 'utf8', timeout: 60_000 },
+        );
+    }
+
+    it('passes the ticket and HAPPY_* env into the child but denies the happy home, and strips secrets', () => {
+        const script = `
+            const fs = require('fs');
+            const readable = (path) => { try { fs.readFileSync(path); return true; } catch { return false; } };
+            const listable = (path) => { try { return fs.readdirSync(path).length > 0; } catch { return false; } };
+            const e = process.env;
+            console.log(JSON.stringify({
+                ticket: e.HAPPY_SESSION_TICKET === 'a'.repeat(64),
+                port: e.HAPPY_DAEMON_PORT,
+                serverUrl: e.HAPPY_SERVER_URL,
+                startedBy: e.HAPPY_STARTED_BY,
+                piHappy: e.PI_HAPPY,
+                homeDir: e.HAPPY_HOME_DIR === ${JSON.stringify(happyHome)},
+                githubToken: 'GITHUB_TOKEN' in e,
+                sshAuthSock: 'SSH_AUTH_SOCK' in e,
+                accessKeyReadable: readable(${JSON.stringify(join(happyHome, 'access.key'))}),
+                settingsReadable: readable(${JSON.stringify(join(happyHome, 'settings.json'))}),
+                happyHomeListable: listable(${JSON.stringify(happyHome)}),
+                dotHappyListable: listable(${JSON.stringify(join(homedir(), '.happy'))}),
+                workspaceWritable: (() => { try { fs.writeFileSync('ok', 'x'); return true; } catch { return false; } })(),
+            }));`;
+
+        const result = exec([process.execPath, '-e', script]);
+
+        expect(result.stderr).not.toContain('TOP-SECRET');
+        expect(result.status).toBe(0);
+        expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({
+            ticket: true,
+            port: '4242',
+            serverUrl: 'http://server.invalid',
+            startedBy: 'daemon',
+            piHappy: '1',
+            homeDir: true,
+            githubToken: false,
+            sshAuthSock: false,
+            accessKeyReadable: false,
+            settingsReadable: false,
+            happyHomeListable: false,
+            dotHappyListable: false,
+            workspaceWritable: true,
+        });
+    }, 60_000);
+
+    it('passes the child exit code through', () => {
+        expect(exec(['sh', '-c', 'exit 7']).status).toBe(7);
+    }, 60_000);
+
+    it.each(['SIGTERM', 'SIGHUP'] as const)('%s to the `sandbox exec` pid ends the whole tree', async (signal) => {
+        const marker = `sandbox-exec-test-${Math.random().toString(36).slice(2)}`;
+        const child = spawn(
+            process.execPath,
+            ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'pi', '--cwd', workspace, '--', process.execPath, '-e', "console.log('started'); setInterval(() => {}, 1000)", marker],
+            { env, stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+            child.on('close', (code, sig) => resolve({ code, signal: sig }));
+        });
+        await new Promise<void>((resolve, reject) => {
+            child.stdout.on('data', (chunk) => String(chunk).includes('started') && resolve());
+            child.on('close', () => reject(new Error('sandbox exec ended before the child started')));
+        });
+        await vi.waitFor(() => expect(spawnSync('pgrep', ['-f', marker]).status).toBe(0), { timeout: 10_000 });
+
+        child.kill(signal);
+        await exited;
+
+        // The sandbox runtime (bwrap, socat) and the child are gone with it.
+        expect(spawnSync('pgrep', ['-f', marker]).status).toBe(1);
+    }, 60_000);
+});

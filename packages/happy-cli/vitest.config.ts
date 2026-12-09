@@ -30,6 +30,7 @@ export default defineConfig({
                     include: [
                         'src/claude/claude.integration.test.ts',
                         'src/codex/codex.integration.test.ts',
+                        'src/sandbox/exec.integration.test.ts',
                         'src/sandbox/network.integration.test.ts',
                         'src/sandbox/session.integration.test.ts',
                     ],
