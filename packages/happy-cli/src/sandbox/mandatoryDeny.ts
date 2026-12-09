@@ -26,6 +26,11 @@ export const MANDATORY_DENY_HOME_RELATIVE: readonly string[] = [
     '.ocs',
     // Home of the file named by secretEnvFile (e.g. a GitHub token): the host reads them, the sandbox never can.
     '.config/happy-sandbox',
+    // Other credential stores agents never need.
+    '.config/rclone',
+    '.cloudflared',
+    '.azure',
+    '.config/gcloud',
 ];
 
 /** Container runtime sockets that are always read-denied. */
@@ -43,6 +48,21 @@ export const WSL_WINDOWS_USER_RELATIVE: readonly string[] = [
     '.config/gh',
     '.git-credentials',
     'AppData/Roaming/GitHub CLI',
+    // Windows-side agent and tool state: a WSL agent uses its Linux home, never these, and they hold keys
+    // (the native daemon's access.key, pi's auth.json/models.json, Claude's .credentials.json, ocs identity).
+    '.happy',
+    '.ocs',
+    '.pi',
+    '.claude',
+    '.codex',
+    '.gnupg',
+    '.netrc',
+    '_netrc',
+    '.cloudflared',
+    '.azure',
+    '.config/gcloud',
+    'AppData/Roaming/rclone',
+    'AppData/Roaming/gcloud',
 ];
 
 const WSL_USERS_ROOT = '/mnt/c/Users';
