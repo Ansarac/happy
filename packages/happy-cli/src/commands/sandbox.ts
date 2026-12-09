@@ -280,7 +280,7 @@ export async function handleSandboxSelftest(args: string[]): Promise<void> {
         config = { ...(settings.sandboxConfig ?? {}), ...(config ?? {}) };
     }
 
-    const result = await runSandboxSelftest({ config });
+    const result = await runSandboxSelftest({ config, piModelCredentials: parsed.useSettings });
     if (parsed.json) {
         console.log(JSON.stringify(result, null, 2));
     } else {
@@ -295,6 +295,20 @@ export interface ExecArgs {
     agent: SandboxAgent;
     cwd: string;
     command: string[];
+}
+
+/** The model a `pi ... --model X` command line selects (also `--model=X`); the last one wins like in pi. */
+export function piModelFromCommand(command: readonly string[]): string | undefined {
+    let model: string | undefined;
+    for (let index = 0; index < command.length; index++) {
+        const argument = command[index]!;
+        if (argument === '--model' && command[index + 1] !== undefined) {
+            model = command[++index];
+        } else if (argument.startsWith('--model=')) {
+            model = argument.slice('--model='.length);
+        }
+    }
+    return model;
 }
 
 export function parseExecArgs(args: string[], defaultCwd: string = process.cwd()): ExecArgs {
@@ -370,7 +384,12 @@ export async function handleSandboxExec(args: string[]): Promise<void> {
 
     let sandbox;
     try {
-        sandbox = await startSessionSandbox(config, parsed.cwd, parsed.agent);
+        sandbox = await startSessionSandbox(
+            config,
+            parsed.cwd,
+            parsed.agent,
+            parsed.agent === 'pi' ? { piModel: piModelFromCommand(parsed.command) } : {},
+        );
     } catch (error) {
         if (error instanceof SandboxUnavailableError) {
             console.error(error.reason);

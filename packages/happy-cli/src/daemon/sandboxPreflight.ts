@@ -18,6 +18,9 @@ export function sandboxAgentForSpawn(agent: SpawnSessionOptions['agent']): Sandb
   }
 }
 
+/** Model ids the daemon passes to pi as `--model` (anything else is dropped). */
+export const PI_MODEL_PATTERN = /^[A-Za-z0-9._:/@+-]{1,200}$/;
+
 /** Option values that become argv entries of the spawned CLI. */
 const ARGV_OPTION_KEYS = [
   'permissionMode',
@@ -69,7 +72,13 @@ export async function sandboxSpawnPreflight(
       }
       return null;
     }
-    await checkSessionSandbox(config, agent);
+    if (agent === 'pi') {
+      // The model chosen in the app (`--model`, only when buildPiDefaultArgs would pass it) decides whose credentials matter.
+      const piModel = typeof options.modelMode === 'string' && PI_MODEL_PATTERN.test(options.modelMode) ? options.modelMode : undefined;
+      await checkSessionSandbox(config, agent, undefined, { piModel });
+    } else {
+      await checkSessionSandbox(config, agent);
+    }
     return null;
   } catch (error) {
     if (error instanceof SandboxUnavailableError) {

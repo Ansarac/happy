@@ -16,6 +16,7 @@ import { SandboxManager, getWslVersion } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
 import { buildSandboxInfo, sandboxEnvVars, type SandboxInfo } from './awareness';
 import { entryPath } from './config';
+import { piAgentDir, piMissingCredentialsReason, readPiModelSetup, reportPiProvider, resolvePiProvider } from './piModelCredentials';
 import { effectiveAllowEnv, filterSandboxEnv } from './envAllowlist';
 import { SecretEnvError, injectSecretEnv, loadSecretEnv } from './secretEnv';
 import {
@@ -113,6 +114,14 @@ export interface SandboxCheckDeps {
     checkDependencies: () => { errors: string[]; warnings: string[] };
     /** File contents or undefined when unreadable/missing. */
     readFile: (path: string) => string | undefined;
+    /** The environment of the launching process (default process.env); only names are looked at. */
+    env?: Readonly<Record<string, string | undefined>>;
+}
+
+/** What the caller knows about the launch beyond the agent. */
+export interface SandboxLaunchHints {
+    /** pi: the model chosen at spawn (`--model`), e.g. `pool/claude-opus-5-5`; it decides which provider's credentials matter. */
+    piModel?: string;
 }
 
 function defaultCheckDeps(): SandboxCheckDeps {
@@ -168,6 +177,7 @@ export async function checkSessionSandbox(
     config: SandboxConfig | undefined,
     agent: SandboxAgent,
     deps: SandboxCheckDeps = defaultCheckDeps(),
+    launch: SandboxLaunchHints = {},
 ): Promise<void> {
     if (!config?.enabled) {
         return;
@@ -225,7 +235,37 @@ export async function checkSessionSandbox(
 
     // Last: validates the secret file (mode, owner, size, presence, format, denyEnv). The values are dropped here; the
     // daemon never keeps them, and the launching process reads them again for the child's env.
-    readSecrets(config, agent);
+    const secrets = readSecrets(config, agent);
+
+    if (agent === 'pi') {
+        const reason = piCredentialsRefusal(config, Object.keys(secrets), deps, launch.piModel);
+        if (reason) {
+            fail(reason);
+        }
+    }
+}
+
+/**
+ * Refusal reason when the provider pi will use needs variables that do not reach the sandbox (see
+ * piModelCredentials.ts); undefined when they do, or the provider cannot be determined. Never throws.
+ */
+function piCredentialsRefusal(
+    config: SandboxConfig,
+    secretNames: readonly string[],
+    deps: SandboxCheckDeps,
+    piModel: string | undefined,
+): string | undefined {
+    try {
+        const env = deps.env ?? process.env;
+        const setup = readPiModelSetup(piAgentDir(env), deps.readFile);
+        const provider = setup ? resolvePiProvider(setup, piModel) : undefined;
+        if (!setup || !provider) {
+            return undefined;
+        }
+        return piMissingCredentialsReason(reportPiProvider(setup, provider, { config, env, secretNames }));
+    } catch {
+        return undefined;
+    }
 }
 
 /** Reads the secret file now (refusing the launch on any problem); it is re-read per spawn so an edited or rotated value is picked up. */
@@ -312,11 +352,12 @@ export async function startSessionSandbox(
     config: SandboxConfig | undefined,
     sessionPath: string,
     agent: SandboxAgent,
+    launch: SandboxLaunchHints = {},
 ): Promise<SessionSandbox | null> {
     if (!config?.enabled) {
         return null;
     }
-    await checkSessionSandbox(config, agent);
+    await checkSessionSandbox(config, agent, defaultCheckDeps(), launch);
     // Before the synchronous check-and-claim of `activeSession` below. Imported here, not at the top:
     // the configuration singleton creates the Happy home when it loads.
     const { configuration } = await import('@/configuration');

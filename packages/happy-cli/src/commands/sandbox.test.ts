@@ -11,6 +11,7 @@ import {
     handleSandboxExec,
     handleSandboxStatus,
     parseExecArgs,
+    piModelFromCommand,
     parseSelftestArgs,
 } from './sandbox';
 
@@ -237,6 +238,16 @@ describe('detectWorkspaceRootSuggestions', () => {
     });
 });
 
+describe('piModelFromCommand', () => {
+    it('reads --model in both spellings, the last one wins', () => {
+        expect(piModelFromCommand(['pi', '--happy'])).toBeUndefined();
+        expect(piModelFromCommand(['pi', '--model', 'a/b', '--thinking', 'low'])).toBe('a/b');
+        expect(piModelFromCommand(['pi', '--model=a/b'])).toBe('a/b');
+        expect(piModelFromCommand(['pi', '--model', 'x', '--model=y'])).toBe('y');
+        expect(piModelFromCommand(['pi', '--model'])).toBeUndefined();
+    });
+});
+
 describe('parseExecArgs', () => {
     it('parses agent, cwd and the command after --', () => {
         expect(parseExecArgs(['--agent', 'pi', '--cwd', 'proj', '--', 'pi', '--happy', 'x y'], '/base')).toEqual({
@@ -330,7 +341,7 @@ describe('handleSandboxExec', () => {
 
         // the runtime derives its mandatory write-denies from process.cwd(): it must be the session directory
         expect(process.chdir).toHaveBeenCalledWith('/work');
-        expect(mockStartSessionSandbox).toHaveBeenCalledWith(config, '/work', 'exec');
+        expect(mockStartSessionSandbox).toHaveBeenCalledWith(config, '/work', 'exec', {});
         expect(wrap).toHaveBeenCalledWith(`'echo' 'it'\\''s'`);
         expect(mockSpawn).toHaveBeenCalledWith('sh', ['-c', `WRAPPED 'echo' 'it'\\''s'`], expect.objectContaining({
             cwd: '/work',
@@ -338,6 +349,22 @@ describe('handleSandboxExec', () => {
             stdio: 'inherit',
         }));
         expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('hands the pi model of the command line to the sandbox start', async () => {
+        const config = { enabled: true };
+        mockReadSettings.mockResolvedValue({ sandboxConfig: config });
+        mockStartSessionSandbox.mockResolvedValue({ wrap: async (c: string) => c, cleanup: async () => {}, env: () => ({}), enforced: {} });
+        const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn> };
+        child.kill = vi.fn();
+        mockSpawn.mockImplementation(() => {
+            queueMicrotask(() => child.emit('close', 0, null));
+            return child;
+        });
+
+        await expect(handleSandboxExec(['--agent', 'pi', '--cwd', '/work', '--', 'pi', '--happy', '--model', 'pool/m1'])).rejects.toMatchObject({ code: 0 });
+
+        expect(mockStartSessionSandbox).toHaveBeenCalledWith(config, '/work', 'pi', { piModel: 'pool/m1' });
     });
 
     it('forwards termination signals to the child', async () => {

@@ -38,14 +38,13 @@ import {
 } from './sessionEnvironment';
 import { startHappyTerminalDaemon } from './happyTerminalBoot';
 import { appendDaemonSpawnModeArgs, shouldForwardDaemonPermissionMode } from './spawnModeArgs';
-import { sandboxSpawnPreflight } from './sandboxPreflight';
+import { PI_MODEL_PATTERN, sandboxSpawnPreflight } from './sandboxPreflight';
 import { isPiHappyInstalled, PI_HAPPY_INSTALL_COMMAND } from './piInstalled';
 import { isSamePiDirectory, piRunsInConsole, PI_CONSOLE_TITLE, startPiConsole } from './piConsole';
 import { hasPersistedProcessConflict, isPidAlive, machineBootTimeMs } from './sessionLiveness';
 
 const PI_DEFAULT_TMUX_SESSION = 'happy';
 const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const PI_MODEL_PATTERN = /^[A-Za-z0-9._:/@+-]{1,200}$/;
 
 /**
  * pi flags for the model and thinking level chosen in the app. Invalid values
