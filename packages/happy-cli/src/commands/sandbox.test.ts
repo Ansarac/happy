@@ -56,6 +56,7 @@ describe('handleSandboxCommand', () => {
                 workspaceRoot: '~/Developer',
                 networkMode: 'allowed',
                 allowLocalBinding: true,
+                allowEnv: [],
             })
             .mockResolvedValueOnce({ confirmSave: false });
 
@@ -89,6 +90,7 @@ describe('handleSandboxCommand', () => {
                     allowedDomains: [],
                     deniedDomains: [],
                     allowLocalBinding: true,
+                    allowEnv: [],
                 },
             });
         });
@@ -126,6 +128,7 @@ describe('handleSandboxStatus', () => {
             allowedDomains: [],
             deniedDomains: [],
             allowLocalBinding: true,
+            allowEnv: [],
         };
 
         mockReadSettings.mockResolvedValue({ sandboxConfig: config });
@@ -159,6 +162,7 @@ describe('handleSandboxDisable', () => {
                 allowedDomains: [],
                 deniedDomains: [],
                 allowLocalBinding: true,
+                allowEnv: [],
             },
         };
 

@@ -28,7 +28,10 @@ export const SandboxConfigSchema = z.object({
   allowedDomains: z.array(z.string()).default([]),
   deniedDomains: z.array(z.string()).default([]),
   allowLocalBinding: z.boolean().default(true),
-  // Extra environment variable names removed from the sandboxed environment, on top of the mandatory list.
+  // Only allowlisted environment variables reach the sandbox. These are additions to the built-in list:
+  // exact names, or a trailing `*` for a prefix.
+  allowEnv: z.array(z.string()).default([]),
+  // Names (or `PREFIX*`) never passed, even if allowlisted. Wins over every allow entry.
   denyEnv: z.array(z.string()).optional(),
 });
 

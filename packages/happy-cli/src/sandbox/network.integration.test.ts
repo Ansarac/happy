@@ -38,6 +38,7 @@ describe('sandbox network integration', () => {
             allowedDomains: [],
             deniedDomains: [],
             allowLocalBinding: true,
+            allowEnv: [],
         };
 
         const cleanup = await initializeSandbox(sandboxConfig, sessionPath);
