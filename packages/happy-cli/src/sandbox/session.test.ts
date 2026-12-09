@@ -95,6 +95,12 @@ describe('checkSessionSandbox', () => {
         await expect(checkSessionSandbox(config({ enabled: false }), 'gemini', broken)).resolves.toBeUndefined();
     });
 
+    it('refuses an invalid config (fail closed) with its reason', async () => {
+        const reason = await reasonOf(checkSessionSandbox(config({ invalidReason: 'sandboxConfig in settings.json is invalid: bad' }), 'pi', deps()));
+        expect(reason).toContain('settings.json is invalid');
+        expect(reason).toContain('happy sandbox disable');
+    });
+
     it('passes on a healthy linux host', async () => {
         await expect(checkSessionSandbox(config(), 'pi', deps())).resolves.toBeUndefined();
     });
@@ -265,6 +271,8 @@ describe('startSessionSandbox', () => {
                 GH_PROMPT_DISABLED: '1',
                 GH_NO_UPDATE_NOTIFIER: '1',
                 GIT_CONFIG_COUNT: '1',
+                HAPPY_SANDBOX: '1',
+                HAPPY_SANDBOX_INFO: expect.any(String),
             });
             // re-read per call: a rotated token is picked up
             writeFileSync(path, 'github_pat_rotated');
@@ -274,7 +282,7 @@ describe('startSessionSandbox', () => {
 
         it.skipIf(!hostOk)('adds no gh extras for another name', async () => {
             const sandbox = await startSessionSandbox(config({ secretEnvFiles: { NPM_TOKEN: secretFile('npm', 'npm_dummy') } }), '/work', 'pi');
-            expect(sandbox?.env({ PATH: '/bin' })).toEqual({ PATH: '/bin', NPM_TOKEN: 'npm_dummy', GIT_CONFIG_COUNT: '1' });
+            expect(sandbox?.env({ PATH: '/bin' })).toEqual({ PATH: '/bin', NPM_TOKEN: 'npm_dummy', GIT_CONFIG_COUNT: '1', HAPPY_SANDBOX: '1', HAPPY_SANDBOX_INFO: expect.any(String) });
             await sandbox?.cleanup();
         });
 

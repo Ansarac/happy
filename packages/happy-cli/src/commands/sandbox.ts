@@ -209,6 +209,7 @@ export async function handleSandboxDisable(): Promise<void> {
         sandboxConfig: SandboxConfigSchema.parse({
             ...(settings.sandboxConfig ?? {}),
             enabled: false,
+            invalidReason: undefined,
         }),
     }));
 

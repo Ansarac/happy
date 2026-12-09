@@ -176,6 +176,10 @@ export async function checkSessionSandbox(
         throw new SandboxUnavailableError(reason, agent);
     };
 
+    if (config.invalidReason) {
+        fail(`${config.invalidReason} - fix it, or run \`happy sandbox disable\``);
+    }
+
     if (!SANDBOX_WRAPPABLE_AGENTS.has(agent)) {
         fail(`the ${agent} launch path cannot be sandboxed yet`);
     }
