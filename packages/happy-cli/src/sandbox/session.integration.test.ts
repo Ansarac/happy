@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SandboxConfigSchema } from '@/persistence';
 import { runSandboxSelftest } from './selftest';
+import { createSessionTempDir, removeSessionTempDir } from './sessionTempDir';
 import { checkSessionSandbox, startSessionSandbox, type SessionSandbox } from './session';
 
 function hasCommand(command: string): boolean {
@@ -122,6 +123,20 @@ describe.skipIf(!supported)('real session sandbox', () => {
         expect(result.stdout).toMatch(/^COPILOT_TOKEN=copilot$/m);
         expect(result.stdout).toMatch(/^PATH=/m);
         expect(result.stdout).toMatch(/^HOME=/m);
+    });
+
+    it('reads a file from the private per-session temp dir', async () => {
+        const dir = createSessionTempDir('it');
+        try {
+            const file = join(dir, 'session-hook.json');
+            writeFileSync(file, '{"hooks":"READABLE-IN-SANDBOX"}', { mode: 0o600 });
+
+            const result = await run(`cat '${file}'`);
+
+            expect(result.stdout).toContain('READABLE-IN-SANDBOX');
+        } finally {
+            removeSessionTempDir(dir);
+        }
     });
 
     it('refuses a second, different session in this process', async () => {

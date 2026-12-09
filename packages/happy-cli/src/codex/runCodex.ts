@@ -39,6 +39,7 @@ import { emitReadyIfIdle } from './emitReadyIfIdle';
 import { enqueueCodexUserText, isCodexClearText } from './codexClearCommand';
 import { downloadCodexFileEventAttachment } from './utils/attachmentEvents';
 import { prepareCodexImageInputItems } from './utils/imageInput';
+import { createSessionTempDir, removeSessionTempDir } from '@/sandbox/sessionTempDir';
 import { createSerialAsyncHandler } from './utils/serialAsyncHandler';
 import { buildCodexThreadBackfillEnvelopes } from './utils/threadImageBackfill';
 import {
@@ -211,6 +212,7 @@ export async function runCodex(opts: {
     // (assigned later at line ~385 after client setup)
     let permissionHandler: CodexPermissionHandler;
     let client!: CodexAppServerClient;
+    let sandboxImageDir: string | undefined;
     let reasoningProcessor!: ReasoningProcessor;
     let abortInProgress: Promise<void> | null = null;
     const { session: initialSession, reconnectionHandle } = setupOfflineReconnection({
@@ -996,8 +998,13 @@ export async function runCodex(opts: {
                 const includeAppendSystemPrompt = Boolean(
                     message.mode.appendSystemPrompt && !appendSystemPromptInjected,
                 );
+                // The Happy home is read-denied inside the sandbox: codex reads its images from a private temp dir.
+                if (client.sandboxEnabled && (message.attachments?.length ?? 0) > 0) {
+                    sandboxImageDir ??= createSessionTempDir('codex-images');
+                }
                 const imageInputs = await prepareCodexImageInputItems(message.attachments, {
                     sessionId: session.sessionId,
+                    cacheRootDir: client.sandboxEnabled ? sandboxImageDir : undefined,
                 });
                 if ((message.attachments?.length ?? 0) > 0) {
                     logger.debug('[Codex] Prepared image inputs for turn', {
@@ -1086,6 +1093,7 @@ export async function runCodex(opts: {
         logger.debug('[codex]: client.disconnect begin');
         await client.disconnect();
         logger.debug('[codex]: client.disconnect done');
+        removeSessionTempDir(sandboxImageDir);
         // Stop Happy MCP server
         logger.debug('[codex]: happyServer.stop');
         happyServer.stop();
