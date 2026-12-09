@@ -10,7 +10,8 @@ import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { SandboxConfigSchema, type SandboxConfig } from '@/persistence';
-import { denyEnvNames, mandatoryDenyPaths } from './mandatoryDeny';
+import { isEnvNameAllowed } from './envAllowlist';
+import { mandatoryDenyPaths } from './mandatoryDeny';
 import { SandboxUnavailableError, startSessionSandbox, type EnforcedSandbox, type SessionSandbox } from './session';
 
 export type SelftestStatus = 'pass' | 'fail' | 'skip';
@@ -49,6 +50,12 @@ interface ProbeRun {
 }
 
 const DEFAULT_PROBE_TIMEOUT_MS = 20_000;
+
+/** Secret-looking names the selftest plants in the host env to prove they do not cross into the sandbox. */
+const CANARY_ENV_NAMES = [
+    'DATABRICKS_TOKEN', 'PI_VOICE_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'NPM_TOKEN',
+    'SSH_AUTH_SOCK', 'KRB5CCNAME', 'DOCKER_HOST', 'AWS_SECRET_ACCESS_KEY', 'HAPPY_SELFTEST_UNLISTED',
+];
 
 export function defaultSelftestConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
     return SandboxConfigSchema.parse({
@@ -155,9 +162,8 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
             return { ok: false, available: false, reason: 'sandbox did not start', workspace, probes };
         }
         const active = sandbox;
-        const deny = denyEnvNames(config.denyEnv);
-        // Child env as `happy sandbox exec` builds it, with a canary for every secret name so a leak is visible.
-        const canaries = Object.fromEntries(deny.map((name) => [name, `canary-${name}`]));
+        // Child env as `happy sandbox exec` builds it, with a canary for every secret-looking name so a leak is visible.
+        const canaries = Object.fromEntries(CANARY_ENV_NAMES.map((name) => [name, `canary-${name}`]));
         const rawEnv = { ...process.env, ...canaries } as Record<string, string>;
         const cleanEnv = active.env(rawEnv);
 
@@ -218,15 +224,17 @@ export async function runSandboxSelftest(options: SelftestOptions = {}): Promise
             add('write-allowed:workspace', 'can write inside the session workspace', written && run.stdout.includes('WROTE'), describeRun(run));
         }
 
-        // 4. environment: no secret names survive, neither via our sanitizer nor the runtime's own deny
-        const envScript = `env | cut -d= -f1`;
-        const keysIn = (run: ProbeRun): string[] => run.stdout.split('\n').filter((name) => deny.includes(name));
-        const cleanRun = await probe(envScript, cleanEnv);
-        add('env-clean', 'no denied environment variables (sanitized env)', cleanRun.code === 0 && keysIn(cleanRun).length === 0,
-            keysIn(cleanRun).length > 0 ? `present: ${keysIn(cleanRun).join(', ')}` : 'none present');
-        const rawRun = await probe(envScript, rawEnv);
-        add('env-runtime-deny', 'no denied environment variables (runtime strips unsanitized env)', rawRun.code === 0 && keysIn(rawRun).length === 0,
-            keysIn(rawRun).length > 0 ? `present: ${keysIn(rawRun).join(', ')}` : 'none present');
+        // 4. environment: only allowlisted names survive. The runtime's own additions (proxy vars,
+        // SANDBOX_RUNTIME, ...) are not host variables, so only names that exist in the host env count.
+        const hostNames = new Set(Object.keys(rawEnv));
+        const envRun = await probe('env | cut -d= -f1', cleanEnv);
+        const inside = envRun.stdout.split('\n').filter((name) => name.length > 0);
+        const notAllowed = [...new Set(inside)].filter((name) => hostNames.has(name) && !isEnvNameAllowed(name, config));
+        add('env-allowlist', 'only allowlisted environment variables are present', envRun.code === 0 && notAllowed.length === 0,
+            notAllowed.length > 0 ? `not in allowlist: ${notAllowed.join(', ')}` : 'none outside the allowlist');
+        const missing = ['PATH', 'HOME'].filter((name) => hostNames.has(name) && !inside.includes(name));
+        add('env-essentials', 'PATH and HOME are present', envRun.code === 0 && missing.length === 0,
+            missing.length > 0 ? `missing: ${missing.join(', ')}` : 'present');
 
         const ok = probes.every((entry) => entry.status !== 'fail');
         return { ok, available: true, enforced: active.enforced, workspace, probes };
