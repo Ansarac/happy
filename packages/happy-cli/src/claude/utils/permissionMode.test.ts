@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applySandboxPermissionPolicy, extractPermissionModeFromClaudeArgs, mapToClaudeMode, normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './permissionMode';
+import { extractPermissionModeFromClaudeArgs, mapToClaudeMode, normalizeRemotePermissionMode, resolveInitialClaudePermissionMode, resolveRemoteClaudePermissionMode } from './permissionMode';
 import { MessageMetaSchema, type PermissionMode } from '@/api/types';
 
 describe('mapToClaudeMode', () => {
@@ -109,36 +109,25 @@ describe('resolveInitialClaudePermissionMode', () => {
     });
 });
 
-describe('applySandboxPermissionPolicy', () => {
-    it('forces bypassPermissions when sandbox is enabled', () => {
-        expect(applySandboxPermissionPolicy('default', true)).toBe('bypassPermissions');
-        expect(applySandboxPermissionPolicy(undefined, true)).toBe('bypassPermissions');
-    });
-
-    it('forces bypassPermissions for plan mode when sandbox is enabled', () => {
-        expect(applySandboxPermissionPolicy('plan', true)).toBe('bypassPermissions');
-    });
-
-    it('returns original mode when sandbox is disabled', () => {
-        expect(applySandboxPermissionPolicy('acceptEdits', false)).toBe('acceptEdits');
-    });
-});
-
 describe('resolveRemoteClaudePermissionMode', () => {
     it('preserves bypassPermissions when an app message sends the default mode', () => {
-        expect(resolveRemoteClaudePermissionMode('bypassPermissions', 'default', false)).toBe('bypassPermissions');
+        expect(resolveRemoteClaudePermissionMode('bypassPermissions', 'default')).toBe('bypassPermissions');
     });
 
     it('preserves yolo when an app message sends the default mode', () => {
-        expect(resolveRemoteClaudePermissionMode('yolo', 'default', false)).toBe('yolo');
+        expect(resolveRemoteClaudePermissionMode('yolo', 'default')).toBe('yolo');
     });
 
     it('still allows explicit plan mode after bypassPermissions was active', () => {
-        expect(resolveRemoteClaudePermissionMode('bypassPermissions', 'plan', false)).toBe('plan');
+        expect(resolveRemoteClaudePermissionMode('bypassPermissions', 'plan')).toBe('plan');
     });
 
-    it('applies sandbox policy to incoming modes', () => {
-        expect(resolveRemoteClaudePermissionMode('default', 'plan', true)).toBe('bypassPermissions');
+    // Remote mode is refused while the sandbox is enabled, so no sandbox policy may
+    // force bypass here: a remote session has no OS sandbox behind it.
+    it('never forces bypassPermissions on an incoming mode', () => {
+        expect(resolveRemoteClaudePermissionMode('default', 'plan')).toBe('plan');
+        expect(resolveRemoteClaudePermissionMode(undefined, 'acceptEdits')).toBe('acceptEdits');
+        expect(resolveRemoteClaudePermissionMode('plan', undefined)).toBe('plan');
     });
 });
 

@@ -396,3 +396,160 @@ describe('claudeLocalLauncher', () => {
         });
     });
 });
+
+describe('claudeLocalLauncher with the sandbox enabled', () => {
+    const sandboxConfig = {
+        enabled: true,
+        sessionIsolation: 'workspace',
+        customWritePaths: [],
+        denyReadPaths: [],
+        extraWritePaths: [],
+        denyWritePaths: [],
+        networkMode: 'allowed',
+        allowedDomains: [],
+        deniedDomains: [],
+        allowLocalBinding: true,
+    };
+
+    function createSandboxedSession() {
+        const observed: { queueHandler?: QueueHandler; handlers: Record<string, () => Promise<void>> } = { handlers: {} };
+        let queuedMessages = 0;
+        const session = {
+            sessionId: 'claude-session-1',
+            path: '/tmp/project',
+            client: {
+                sendClaudeSessionMessageFromLocalTranscript: vi.fn(async () => {}),
+                closeClaudeSessionTurn: vi.fn(),
+                sendSessionEvent: vi.fn(),
+                updateMetadata: vi.fn(),
+                rpcHandlerManager: {
+                    registerHandler: vi.fn((name: string, handler: () => Promise<void>) => {
+                        observed.handlers[name] = handler;
+                    }),
+                },
+            },
+            queue: {
+                reset: vi.fn(() => { queuedMessages = 0; }),
+                setOnMessage: vi.fn((handler: QueueHandler | null) => {
+                    observed.queueHandler = handler ?? undefined;
+                }),
+                size: vi.fn(() => queuedMessages),
+            },
+            addSessionFoundCallback: vi.fn(),
+            removeSessionFoundCallback: vi.fn(),
+            onAbort: vi.fn(),
+            onSessionFound: vi.fn(),
+            onThinkingChange: vi.fn(),
+            consumeOneTimeFlags: vi.fn(),
+            claudeEnvVars: undefined,
+            claudeArgs: undefined,
+            mcpServers: {},
+            allowedTools: [],
+            hookSettingsPath: '/tmp/hook-settings.json',
+            sandboxConfig,
+        };
+        return { session, observed, queue: (n: number) => { queuedMessages = n; } };
+    }
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockCreateSessionScanner.mockResolvedValue({
+            onNewSession: vi.fn(),
+            cleanup: vi.fn(async () => {}),
+        });
+    });
+
+    it('ends the session with the reason, once, when the sandbox cannot be enforced', async () => {
+        const { SandboxUnavailableError } = await import('@/sandbox/session');
+        const error = new SandboxUnavailableError('socat not installed', 'claude-local');
+        mockClaudeLocal.mockRejectedValue(error);
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const { session } = createSandboxedSession();
+
+        await expect(claudeLocalLauncher(session as any)).resolves.toEqual({ type: 'exit', code: 1 });
+
+        // No retry loop: the launch is attempted once and never falls back.
+        expect(mockClaudeLocal).toHaveBeenCalledTimes(1);
+        expect(session.client.sendSessionEvent).toHaveBeenCalledWith({ type: 'message', message: error.message });
+        expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('socat not installed'));
+        consoleError.mockRestore();
+    });
+
+    it('publishes what is enforced to the session metadata once the sandbox runs', async () => {
+        const enforced = {
+            enforced: true, platform: 'linux', networkMode: 'allowed',
+            denyRead: [], allowWrite: [], unixSocketsBlocked: true,
+        };
+        mockClaudeLocal.mockImplementation(async (opts: { onSandboxEnforced: (e: unknown) => void }) => {
+            opts.onSandboxEnforced(enforced);
+        });
+        const { session } = createSandboxedSession();
+
+        await claudeLocalLauncher(session as any);
+
+        const update = session.client.updateMetadata.mock.calls[0][0] as (m: object) => { sandbox: unknown };
+        expect(update({ path: '/tmp/project' }).sandbox).toMatchObject({
+            ...enforced,
+            enabled: true,
+            sessionIsolation: 'workspace',
+            workspaceRoot: '/tmp/project',
+        });
+    });
+
+    it('refuses remote mode: an app message does not stop the sandboxed Claude and is reported', async () => {
+        const localRun = createDeferred<void>();
+        let signal: AbortSignal | undefined;
+        mockClaudeLocal.mockImplementation(async (opts: { abort: AbortSignal }) => {
+            signal = opts.abort;
+            await localRun.promise;
+        });
+        const { session, observed, queue } = createSandboxedSession();
+
+        const launcher = claudeLocalLauncher(session as any);
+        await vi.waitFor(() => expect(observed.queueHandler).toBeDefined());
+
+        queue(1);
+        observed.queueHandler!('from app', { permissionMode: 'default' });
+
+        expect(signal?.aborted).toBe(false);
+        expect(session.queue.reset).toHaveBeenCalled();
+        expect(session.client.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'message',
+            message: expect.stringContaining('Claude remote mode cannot be sandboxed yet'),
+        });
+
+        localRun.resolve();
+        // Normal exit, not a switch to remote.
+        await expect(launcher).resolves.toEqual({ type: 'exit', code: 0 });
+    });
+
+    it('refuses the switch and abort RPCs instead of leaving local mode', async () => {
+        const localRun = createDeferred<void>();
+        let signal: AbortSignal | undefined;
+        mockClaudeLocal.mockImplementation(async (opts: { abort: AbortSignal }) => {
+            signal = opts.abort;
+            await localRun.promise;
+        });
+        const { session, observed } = createSandboxedSession();
+
+        const launcher = claudeLocalLauncher(session as any);
+        await vi.waitFor(() => expect(observed.handlers.switch).toBeDefined());
+
+        await expect(observed.handlers.switch()).rejects.toThrow('Claude remote mode cannot be sandboxed yet');
+        await expect(observed.handlers.abort()).rejects.toThrow('Claude remote mode cannot be sandboxed yet');
+        expect(signal?.aborted).toBe(false);
+
+        localRun.resolve();
+        await expect(launcher).resolves.toEqual({ type: 'exit', code: 0 });
+    });
+
+    it('drops messages that were queued before local mode started instead of switching', async () => {
+        mockClaudeLocal.mockResolvedValue(undefined);
+        const { session, queue } = createSandboxedSession();
+        queue(2);
+
+        await expect(claudeLocalLauncher(session as any)).resolves.toEqual({ type: 'exit', code: 0 });
+        expect(session.queue.reset).toHaveBeenCalled();
+        expect(mockClaudeLocal).toHaveBeenCalledTimes(1);
+    });
+});

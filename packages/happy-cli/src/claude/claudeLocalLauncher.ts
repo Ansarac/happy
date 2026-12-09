@@ -5,6 +5,9 @@ import { Future } from "@/utils/future";
 import { createSessionScanner } from "./utils/sessionScanner";
 import { launchFailureMessage } from "./utils/launchFailureMessage";
 import { RawJSONLines } from "./types";
+import { SandboxUnavailableError } from "@/sandbox/session";
+import { claudeRemoteSandboxError } from "./utils/claudeRemoteSandbox";
+import { sessionSandboxMetadata } from "@/utils/sandboxMetadata";
 
 /**
  * The model a main-thread assistant turn of this launch ran on, from the local transcript.
@@ -68,6 +71,18 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
     session.addSessionFoundCallback(scannerSessionCallback);
 
 
+    // With the sandbox enabled, remote mode (never sandboxed) is refused: app
+    // messages and switch requests must not stop the sandboxed local Claude.
+    const remoteRefusal = claudeRemoteSandboxError(session.sandboxConfig);
+    const refuseRemote = () => {
+        logger.debug(`[local]: remote mode refused: ${remoteRefusal?.reason}`);
+        session.queue.reset();
+        if (remoteRefusal) {
+            // Said every time: the app message was dropped, not queued.
+            session.client.sendSessionEvent({ type: 'message', message: remoteRefusal.message });
+        }
+    };
+
     // Handle abort
     let exitReason: LauncherResult | null = null;
     let switchRequested = false;
@@ -87,6 +102,10 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
 
         async function doAbort() {
             logger.debug('[local]: doAbort');
+            if (remoteRefusal) {
+                refuseRemote();
+                throw remoteRefusal;
+            }
             session.onAbort();
 
             // Switching to remote mode
@@ -105,6 +124,10 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
 
         async function doSwitch() {
             logger.debug('[local]: doSwitch');
+            if (remoteRefusal) {
+                refuseRemote();
+                throw remoteRefusal;
+            }
             switchRequested = true;
             if (!processAbortController.signal.aborted) {
                 processAbortController.abort();
@@ -115,6 +138,10 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
         session.client.rpcHandlerManager.registerHandler('abort', doAbort); // Abort current process, clean queue and switch to remote mode
         session.client.rpcHandlerManager.registerHandler('switch', doSwitch); // When user wants to switch to remote mode
         session.queue.setOnMessage((_message: string, _mode) => {
+            if (remoteRefusal) {
+                refuseRemote();
+                return;
+            }
             // Remote messages request control from the app. Stop local Claude
             // so queued app messages can be picked up by remote mode now.
             void doSwitch();
@@ -122,7 +149,10 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
 
         // Exit if there are messages in the queue
         if (session.queue.size() > 0) {
-            return { type: 'switch' };
+            if (!remoteRefusal) {
+                return { type: 'switch' };
+            }
+            refuseRemote();
         }
 
         // Handle session start
@@ -154,6 +184,12 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
                     allowedTools: session.allowedTools,
                     hookSettingsPath: session.hookSettingsPath,
                     sandboxConfig: session.sandboxConfig,
+                    onSandboxEnforced: (enforced) => {
+                        session.client.updateMetadata((metadata) => ({
+                            ...metadata,
+                            sandbox: sessionSandboxMetadata(enforced, session.sandboxConfig, session.path),
+                        }));
+                    },
                 });
 
                 // Consume one-time Claude flags after spawn
@@ -163,19 +199,27 @@ export async function claudeLocalLauncher(session: Session): Promise<LauncherRes
                 // Normal exit
                 if (!exitReason) {
                     session.client.closeClaudeSessionTurn('completed');
-                    exitReason = (switchRequested || session.queue.size() > 0)
+                    exitReason = (!remoteRefusal && (switchRequested || session.queue.size() > 0))
                         ? { type: 'switch' }
                         : { type: 'exit', code: 0 };
                     break;
                 }
             } catch (e) {
                 logger.debug('[local]: launch error', e);
+                // The sandbox could not be enforced: never retry, never run unsandboxed.
+                if (e instanceof SandboxUnavailableError) {
+                    console.error(`\n${e.message}\n`);
+                    session.client.sendSessionEvent({ type: 'message', message: e.message });
+                    session.client.closeClaudeSessionTurn('failed');
+                    exitReason = { type: 'exit', code: 1 };
+                    break;
+                }
                 // If Claude exited with non-zero exit code, propagate it
                 if (e instanceof ExitCodeError) {
                     if (exitReason) {
                         break; // preserve existing exit reason (e.g. switch intent) — SIGTERM is expected
                     }
-                    if (switchRequested || session.queue.size() > 0) {
+                    if (!remoteRefusal && (switchRequested || session.queue.size() > 0)) {
                         session.client.closeClaudeSessionTurn('failed');
                         exitReason = { type: 'switch' };
                         break;
