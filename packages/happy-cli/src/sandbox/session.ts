@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SandboxManager, getWslVersion } from '@anthropic-ai/sandbox-runtime';
 import type { SandboxConfig } from '@/persistence';
+import { buildSandboxInfo, sandboxEnvVars, type SandboxInfo } from './awareness';
 import { entryPath } from './config';
 import { effectiveAllowEnv, filterSandboxEnv } from './envAllowlist';
 import { SecretEnvError, injectSecretEnv, loadSecretEnv, secretEnvNames } from './secretEnv';
@@ -84,12 +85,15 @@ export interface EnforcedSandbox {
 
 export interface SessionSandbox {
     enforced: EnforcedSandbox;
+    /** What the sandboxed agent is told about its sandbox (also in its environment as HAPPY_SANDBOX_INFO). */
+    info: SandboxInfo;
     /** Wrap a shell command string; the result must be run with a shell. */
     wrap(command: string): Promise<string>;
     /**
      * Environment for the wrapped command: only allowlisted variables of `base` (default process.env),
      * plus `explicit` (variables the caller chose to pass, e.g. --claude-env; `denyEnv` still wins).
      * Always spawn wrapped commands with this: the wrapped command inherits exactly this environment.
+     * It always carries HAPPY_SANDBOX=1 and HAPPY_SANDBOX_INFO (see awareness.ts).
      * On Linux it also points git inside the sandbox at an excludes file that hides the runtime's
      * mount points (core.excludesFile via GIT_CONFIG_*, appended to any GIT_CONFIG_* already there).
      */
@@ -253,26 +257,33 @@ function buildSessionSandbox(
     initialized: InitializedSandbox,
     release: () => Promise<void>,
     litter: MountLitterTracker,
+    sessionPath: string,
 ): SessionSandbox {
     const filesystem = initialized.runtimeConfig.filesystem;
     let released = false;
+    const enforced: EnforcedSandbox = {
+        enforced: true,
+        platform: process.platform === 'darwin' ? 'macos' : 'linux',
+        networkMode: config.networkMode,
+        denyRead: (filesystem?.denyRead ?? []).map(entryPath),
+        allowWrite: (filesystem?.allowWrite ?? []).map(entryPath),
+        unixSocketsBlocked: process.platform === 'linux',
+        allowEnv: effectiveAllowEnv(config),
+        secretEnv: secretEnvNames(config),
+    };
+    const info = buildSandboxInfo(enforced, config, sessionPath);
     return {
-        enforced: {
-            enforced: true,
-            platform: process.platform === 'darwin' ? 'macos' : 'linux',
-            networkMode: config.networkMode,
-            denyRead: (filesystem?.denyRead ?? []).map(entryPath),
-            allowWrite: (filesystem?.allowWrite ?? []).map(entryPath),
-            unixSocketsBlocked: process.platform === 'linux',
-            allowEnv: effectiveAllowEnv(config),
-            secretEnv: secretEnvNames(config),
-        },
+        enforced,
+        info,
         wrap: async (command) => {
             const wrapped = await wrapCommand(command);
             litter.noteWrapped(wrapped);
             return wrapped;
         },
-        env: (base = process.env, explicit = {}) => litter.withGitEnv(injectSecretEnv(filterSandboxEnv(base, config, explicit), readSecrets(config))),
+        env: (base = process.env, explicit = {}) => ({
+            ...litter.withGitEnv(injectSecretEnv(filterSandboxEnv(base, config, explicit), readSecrets(config))),
+            ...sandboxEnvVars(info),
+        }),
         cleanup: async () => {
             if (released) {
                 return;
@@ -319,7 +330,7 @@ export async function startSessionSandbox(
         } catch (error) {
             throw toUnavailable(error, agent);
         }
-        return buildSessionSandbox(config, initialized, () => releaseSession(shared), shared.litter);
+        return buildSessionSandbox(config, initialized, () => releaseSession(shared), shared.litter, sessionPath);
     }
     if (isSandboxInitialized()) {
         throw new SandboxUnavailableError(
@@ -349,7 +360,7 @@ export async function startSessionSandbox(
         session.litter.finish();
         throw toUnavailable(error, agent);
     }
-    return buildSessionSandbox(config, initialized, () => releaseSession(session), session.litter);
+    return buildSessionSandbox(config, initialized, () => releaseSession(session), session.litter, sessionPath);
 }
 
 async function initializeAndVerify(config: SandboxConfig, sessionPath: string): Promise<InitializedSandbox> {

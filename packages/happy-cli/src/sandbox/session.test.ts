@@ -223,6 +223,7 @@ describe('startSessionSandbox', () => {
     it.skipIf(!hostOk)('reports the effective deny/allow lists and builds the env from the allowlist', async () => {
         const sandbox = await startSessionSandbox(config({ denyEnv: ['MY_SECRET'], allowEnv: ['MY_TOOL_*', 'MY_SECRET'] }), '/work', 'pi');
 
+        const awareness = { HAPPY_SANDBOX: '1', HAPPY_SANDBOX_INFO: expect.any(String) };
         expect(sandbox?.enforced.denyRead).toEqual(['/home/u/.ssh', '/x/*.pem']);
         expect(sandbox?.enforced.allowWrite).toEqual(['/work', '/tmp']);
         expect(sandbox?.enforced.allowEnv).toEqual(expect.arrayContaining(['PATH', 'COPILOT_TOKEN', 'HAPPY_SESSION_TICKET', 'LC_*', 'MY_TOOL_*']));
@@ -230,9 +231,9 @@ describe('startSessionSandbox', () => {
         expect(sandbox?.env({
             PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1',
             GITHUB_TOKEN: 'x', DATABRICKS_TOKEN: 'd', PI_VOICE_TOKEN: 'v', MY_SECRET: 'y',
-        })).toEqual({ PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1', GIT_CONFIG_COUNT: '1' });
+        })).toEqual({ PATH: '/bin', COPILOT_TOKEN: 'c', HAPPY_SESSION_TICKET: 't', LC_ALL: 'C', MY_TOOL_X: '1', GIT_CONFIG_COUNT: '1', ...awareness });
         // explicit variables bypass the allowlist but not denyEnv
-        expect(sandbox?.env({ PATH: '/bin' }, { CHOSEN: '1', MY_SECRET: 'z' })).toEqual({ PATH: '/bin', CHOSEN: '1', GIT_CONFIG_COUNT: '1' });
+        expect(sandbox?.env({ PATH: '/bin' }, { CHOSEN: '1', MY_SECRET: 'z' })).toEqual({ PATH: '/bin', CHOSEN: '1', GIT_CONFIG_COUNT: '1', ...awareness });
         await sandbox?.cleanup();
         expect(mockCleanup).toHaveBeenCalledTimes(1);
     });
@@ -304,6 +305,20 @@ describe('startSessionSandbox', () => {
             expect(await reasonOf(checkSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: path } }), 'pi', deps()))).toContain('chmod 600');
             await expect(checkSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: secretFile('fine', 'tok') } }), 'pi', deps())).resolves.toBeUndefined();
         });
+    });
+
+    it.skipIf(!hostOk)('puts HAPPY_SANDBOX and a matching HAPPY_SANDBOX_INFO in every child environment, whatever the caller passes', async () => {
+        const sandbox = await startSessionSandbox(config(), '/work', 'pi');
+
+        expect(sandbox?.info).toMatchObject({
+            v: 1, networkMode: 'allowed', writable: ['/work', '/tmp'], deniedRead: ['/home/u/.ssh', '/x/*.pem'],
+            unixSocketsBlocked: process.platform === 'linux', sessionIsolation: 'strict', workspaceRoot: '/work',
+        });
+        const env = sandbox!.env({ PATH: '/bin', HAPPY_SANDBOX: '0', HAPPY_SANDBOX_INFO: 'stale' }, { HAPPY_SANDBOX: 'x', HAPPY_SANDBOX_INFO: 'y' });
+        expect(env.HAPPY_SANDBOX).toBe('1');
+        expect(JSON.parse(env.HAPPY_SANDBOX_INFO)).toEqual(sandbox!.info);
+        // the default environment path (undefined base) too
+        expect(sandbox!.env().HAPPY_SANDBOX).toBe('1');
     });
 
     it.skipIf(!hostOk)('tells the mount point tracker about every wrapped command and finishes it after the runtime cleaned up', async () => {

@@ -10,6 +10,7 @@ import { claudeFindLastSession } from "./utils/claudeFindLastSession";
 import { getProjectPath } from "./utils/path";
 import { projectPath } from "@/projectPath";
 import { systemPrompt } from "./utils/systemPrompt";
+import { buildSandboxNote } from "@/sandbox/awareness";
 import type { SandboxConfig } from "@/persistence";
 import { SandboxUnavailableError, startSessionSandbox, type EnforcedSandbox } from "@/sandbox/session";
 
@@ -29,6 +30,20 @@ export class ExitCodeError extends Error {
 
 // Get Claude CLI path from project root
 export const claudeCliPath = resolve(join(projectPath(), 'scripts', 'claude_local_launcher.cjs'))
+
+/**
+ * Append the sandbox note to the --append-system-prompt Happy passes (the one whose value is
+ * `basePrompt`); a user-supplied --append-system-prompt in claudeArgs is left alone.
+ */
+export function withSandboxNote(args: string[], basePrompt: string, note: string): string[] {
+    const index = args.findIndex((arg, i) => arg === '--append-system-prompt' && args[i + 1] === basePrompt);
+    if (index === -1) {
+        return [...args, '--append-system-prompt', note];
+    }
+    const next = [...args];
+    next[index + 1] = `${basePrompt}\n\n${note}`;
+    return next;
+}
 
 function quoteShellArg(value: string): string {
     return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -294,6 +309,7 @@ export async function claudeLocal(opts: {
                     if (!spawnArgs.includes('--dangerously-skip-permissions')) {
                         spawnArgs = [...spawnArgs, '--dangerously-skip-permissions'];
                     }
+                    spawnArgs = withSandboxNote(spawnArgs, systemPrompt, buildSandboxNote(sandbox.info, process.env.HOME));
                     try {
                         const fullCommand = [
                             'node',

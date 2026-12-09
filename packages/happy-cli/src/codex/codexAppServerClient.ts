@@ -17,6 +17,7 @@ import { execSync, type ChildProcess } from 'node:child_process';
 import { spawn as crossSpawn } from 'cross-spawn';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import { logger } from '@/ui/logger';
+import { buildSandboxNote } from '@/sandbox/awareness';
 import type {
     InitializeParams,
     NewConversationParams,
@@ -223,6 +224,8 @@ export class CodexAppServerClient {
     public sandboxEnabled = false;
     /** What is enforced for the running app-server process; null when there is no sandbox. */
     public enforcedSandbox: EnforcedSandbox | null = null;
+    /** Sandbox awareness for the model (codex developer instructions); null when not sandboxed. */
+    private sandboxNote: string | null = null;
 
     // Session state
     private _threadId: string | null = null;
@@ -613,6 +616,7 @@ export class CodexAppServerClient {
         this.sandboxEnabled = false;
 
         this.enforcedSandbox = null;
+        this.sandboxNote = null;
 
         // Fail closed: with the sandbox enabled codex only runs inside it.
         // startSessionSandbox throws SandboxUnavailableError (also on win32) and
@@ -630,6 +634,7 @@ export class CodexAppServerClient {
             }
             this.sessionSandbox = sandbox;
             this.enforcedSandbox = sandbox.enforced;
+            this.sandboxNote = buildSandboxNote(sandbox.info, process.env.HOME);
             this.sandboxEnabled = true;
             logger.info(`[CodexAppServer] Sandbox enforced`);
         }
@@ -815,7 +820,7 @@ export class CodexAppServerClient {
             sandbox: opts.sandbox ?? null,
             config: this.buildThreadConfig(opts.mcpServers),
             baseInstructions: null,
-            developerInstructions: null,
+            developerInstructions: this.sandboxNote,
             compactPrompt: null,
             includeApplyPatchTool: null,
             experimentalRawEvents: false,
@@ -854,7 +859,7 @@ export class CodexAppServerClient {
             sandbox: opts?.sandbox ?? defaults.sandbox ?? null,
             config: this.buildThreadConfig(opts?.mcpServers ?? defaults.mcpServers),
             baseInstructions: null,
-            developerInstructions: null,
+            developerInstructions: this.sandboxNote,
             persistExtendedHistory: true,
         };
 
@@ -891,7 +896,7 @@ export class CodexAppServerClient {
             sandbox: opts.sandbox ?? defaults.sandbox ?? null,
             config: this.buildThreadConfig(opts.mcpServers ?? defaults.mcpServers),
             baseInstructions: null,
-            developerInstructions: null,
+            developerInstructions: this.sandboxNote,
             ephemeral: false,
             threadSource: null,
         };

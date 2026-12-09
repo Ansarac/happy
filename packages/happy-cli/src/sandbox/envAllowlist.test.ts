@@ -17,6 +17,7 @@ describe('filterSandboxEnv', () => {
             PATH: '/usr/bin', HOME: '/home/a', LANG: 'C', LC_ALL: 'C', LC_TIME: 'C',
             HTTPS_PROXY: 'http://p', no_proxy: 'x', NODE_EXTRA_CA_CERTS: '/ca', NVM_DIR: '/nvm',
             HAPPY_SESSION_TICKET: 't', HAPPY_DAEMON_PORT: '1', PI_HAPPY: '1', PI_CODING_AGENT_DIR: '/pi',
+            HAPPY_SANDBOX: '1', HAPPY_SANDBOX_INFO: '{}',
             CLAUDE_CONFIG_DIR: '/c', CODEX_HOME: '/x',
             COPILOT_TOKEN: 'c', ANTHROPIC_API_KEY: 'a', OPENAI_API_KEY: 'o',
             DATABRICKS_TOKEN: 'd', PI_VOICE_TOKEN: 'v', GITHUB_TOKEN: 'g', SSH_AUTH_SOCK: '/s', KRB5CCNAME: '/k',
@@ -24,7 +25,7 @@ describe('filterSandboxEnv', () => {
         };
         expect(Object.keys(filterSandboxEnv(env)).sort()).toEqual([
             'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'COPILOT_TOKEN', 'HAPPY_DAEMON_PORT',
-            'HAPPY_SESSION_TICKET', 'HOME', 'HTTPS_PROXY', 'LANG', 'LC_ALL', 'LC_TIME', 'NODE_EXTRA_CA_CERTS',
+            'HAPPY_SANDBOX', 'HAPPY_SANDBOX_INFO', 'HAPPY_SESSION_TICKET', 'HOME', 'HTTPS_PROXY', 'LANG', 'LC_ALL', 'LC_TIME', 'NODE_EXTRA_CA_CERTS',
             'NVM_DIR', 'OPENAI_API_KEY', 'PATH', 'PI_CODING_AGENT_DIR', 'PI_HAPPY', 'no_proxy',
         ]);
     });

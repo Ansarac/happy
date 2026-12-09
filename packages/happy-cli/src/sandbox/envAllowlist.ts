@@ -27,6 +27,8 @@ export const DEFAULT_ALLOWED_HAPPY_ENV: readonly string[] = [
     'PI_HAPPY', 'PI_HAPPY_DEBUG', 'HAPPY_PI_LOG_DIR',
     // The Claude local launcher uses it to find the claude binary; it is a path.
     'HAPPY_CLAUDE_PATH',
+    // Sandbox awareness (names and paths, no secrets): see awareness.ts.
+    'HAPPY_SANDBOX', 'HAPPY_SANDBOX_INFO',
 ];
 
 /** pi's documented non-secret configuration variables (deliberately no PI_* wildcard: PI_VOICE_TOKEN must not pass). */

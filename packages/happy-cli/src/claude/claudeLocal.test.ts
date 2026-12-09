@@ -65,6 +65,16 @@ const enforcedSandbox = {
     unixSocketsBlocked: true,
 };
 
+const sandboxInfo = {
+    v: 1 as const,
+    platform: 'linux' as const,
+    networkMode: 'allowed' as const,
+    writable: ['/tmp/workspace', '/tmp'],
+    deniedRead: ['~/.ssh'],
+    unixSocketsBlocked: true,
+    workspaceRoot: '/tmp/workspace',
+};
+
 const sandboxConfig = {
     enabled: true,
     workspaceRoot: '~/projects',
@@ -114,7 +124,7 @@ describe('claudeLocal --continue handling', () => {
         mockSandboxEnv.mockImplementation((_base: unknown, explicit?: Record<string, string>) => ({ FILTERED: '1', ...explicit }));
         mockStartSessionSandbox.mockImplementation(async (config?: { enabled?: boolean }) => (
             config?.enabled
-                ? { enforced: enforcedSandbox, wrap: mockWrapCommand, env: mockSandboxEnv, cleanup: mockSandboxCleanup }
+                ? { enforced: enforcedSandbox, info: sandboxInfo, wrap: mockWrapCommand, env: mockSandboxEnv, cleanup: mockSandboxCleanup }
                 : null
         ));
     });
@@ -305,6 +315,26 @@ describe('claudeLocal --continue handling', () => {
             expect.objectContaining({ shell: true, cwd: '/tmp/workspace', env: { FILTERED: '1', CHOSEN_BY_USER: '1' } }),
         );
         expect(mockSandboxCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('appends the sandbox note to the system prompt Happy passes, only when sandboxed', async () => {
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp/workspace',
+            onSessionFound,
+            claudeArgs: [],
+            sandboxConfig,
+        });
+        const wrapped = mockWrapCommand.mock.calls[0][0] as string;
+        expect(wrapped).toContain('Happy sandbox');
+        expect(wrapped).toContain('do not try to work around the sandbox');
+        // one --append-system-prompt, carrying both
+        expect(wrapped.match(/--append-system-prompt/g)).toHaveLength(1);
+
+        mockSpawn.mockClear();
+        await claudeLocal({ abort: new AbortController().signal, sessionId: null, path: '/tmp', onSessionFound, claudeArgs: [] });
+        expect(mockSpawn.mock.calls[0][1].join('\n')).not.toContain('Happy sandbox');
     });
 
     it('refuses to run Claude when the sandbox cannot be enforced', async () => {
