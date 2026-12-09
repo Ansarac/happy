@@ -154,7 +154,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         lifecycleStateSince: Date.now(),
         flavor: 'claude',
         ...(configuredModel ? { currentModelCode: configuredModel } : {}),
-        sandbox: sandboxConfig?.enabled ? sandboxConfig : null,
+        sandbox: null,
         dangerouslySkipPermissions,
         ...(forkedFromSessionId ? { parentSessionId: forkedFromSessionId } : {}),
         ...(forkedFromMessageId ? { forkedFromMessageId } : {}),

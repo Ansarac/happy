@@ -1,6 +1,5 @@
 import { execSync } from 'node:child_process';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SandboxConfig } from '@/persistence';
 import { createSessionMetadata } from './createSessionMetadata';
 
 vi.mock('node:child_process', () => ({
@@ -9,57 +8,18 @@ vi.mock('node:child_process', () => ({
 
 const mockedExecSync = vi.mocked(execSync);
 
-function createSandboxConfig(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
-    return {
-        enabled: true,
-        workspaceRoot: '~/Developer',
-        sessionIsolation: 'workspace',
-        customWritePaths: [],
-        denyReadPaths: ['~/.ssh', '~/.aws', '~/.gnupg'],
-        extraWritePaths: ['/tmp'],
-        denyWritePaths: ['.env'],
-        networkMode: 'allowed',
-        allowedDomains: [],
-        deniedDomains: [],
-        allowLocalBinding: true,
-        ...overrides,
-    };
-}
-
 describe('createSessionMetadata', () => {
     beforeEach(() => {
         mockedExecSync.mockReset();
         mockedExecSync.mockReturnValue('main\n');
     });
 
-    it('sets metadata.sandbox to the config when enabled', () => {
-        const sandbox = createSandboxConfig();
+    // The metadata describes what is enforced: launchers set it once a sandbox is actually started.
+    it('starts metadata.sandbox as null, whatever the settings say', () => {
         const { metadata } = createSessionMetadata({
             flavor: 'codex',
             machineId: 'machine-1',
             startedBy: 'terminal',
-            sandbox,
-        });
-
-        expect(metadata.sandbox).toEqual(sandbox);
-    });
-
-    it('sets metadata.sandbox to null when sandbox is disabled', () => {
-        const sandbox = createSandboxConfig({ enabled: false });
-        const { metadata } = createSessionMetadata({
-            flavor: 'gemini',
-            machineId: 'machine-2',
-            startedBy: 'daemon',
-            sandbox,
-        });
-
-        expect(metadata.sandbox).toBeNull();
-    });
-
-    it('sets metadata.sandbox to null when sandbox is not provided', () => {
-        const { metadata } = createSessionMetadata({
-            flavor: 'claude',
-            machineId: 'machine-3',
         });
 
         expect(metadata.sandbox).toBeNull();

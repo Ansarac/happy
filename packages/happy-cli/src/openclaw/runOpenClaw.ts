@@ -8,6 +8,7 @@
  * to Happy's AgentMessage format, and forwards everything through the session pipeline.
  */
 
+import { SandboxUnavailableError } from '@/sandbox/session';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
@@ -150,6 +151,10 @@ export async function runOpenClaw(opts: RunOpenClawOptions): Promise<void> {
   const settings = await readSettings();
   if (!settings?.machineId) {
     throw new Error('No machine ID found in settings');
+  }
+  // Fail closed: openclaw has no sandbox launch path, so with the sandbox enabled it is refused.
+  if (settings.sandboxConfig?.enabled) {
+    throw new SandboxUnavailableError('the openclaw launch path cannot be sandboxed yet');
   }
 
   await api.getOrCreateMachine({
