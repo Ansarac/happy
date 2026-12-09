@@ -8,9 +8,15 @@ export interface InitializedSandbox {
     cleanup: () => Promise<void>;
 }
 
-/** True when the process-wide SandboxManager singleton already holds a config. */
+/**
+ * Whether a sandbox started through this module is live. Tracked here because
+ * SandboxManager.isSandboxingEnabled() stays true after reset() (the runtime
+ * never clears its config), so it cannot tell a live sandbox from a finished one.
+ */
+let live = false;
+
 export function isSandboxInitialized(): boolean {
-    return SandboxManager.isSandboxingEnabled();
+    return live;
 }
 
 export async function initializeSandboxWithConfig(
@@ -18,9 +24,11 @@ export async function initializeSandboxWithConfig(
     sessionPath: string,
 ): Promise<InitializedSandbox> {
     const runtimeConfig = buildSandboxRuntimeConfig(sandboxConfig, sessionPath);
+    live = true;
     try {
         await SandboxManager.initialize(runtimeConfig);
     } catch (error) {
+        live = false;
         // A failed initialize can leave the singleton holding the config; clear it so nothing reuses it.
         try {
             await SandboxManager.reset();
@@ -33,6 +41,7 @@ export async function initializeSandboxWithConfig(
     return {
         runtimeConfig,
         cleanup: async () => {
+            live = false;
             await SandboxManager.reset();
         },
     };

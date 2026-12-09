@@ -745,7 +745,7 @@ ${chalk.bold('Usage:')}
   happy agy               Start agy (Antigravity CLI) mode
   happy acp               Start a generic ACP-compatible agent
   happy connect           Connect AI vendor API keys
-  happy sandbox           Configure and manage OS-level sandboxing
+  happy sandbox           Configure, selftest and exec inside the OS-level sandbox
   happy notify            Send push notification
   happy daemon            Manage background service that allows
                             to spawn new sessions away from your computer

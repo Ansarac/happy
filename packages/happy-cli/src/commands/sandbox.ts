@@ -1,13 +1,28 @@
 import chalk from 'chalk';
 import inquirer from 'inquirer';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { resolve } from 'node:path';
 import {
     SandboxConfigSchema,
     readSettings,
     updateSettings,
     type SandboxConfig,
 } from '@/persistence';
+import {
+    SANDBOX_AGENTS,
+    SandboxUnavailableError,
+    startSessionSandbox,
+    type SandboxAgent,
+} from '@/sandbox/session';
+import { formatSelftestTable, runSandboxSelftest } from '@/sandbox/selftest';
+
+export { runSandboxSelftest };
+
+/** Exit codes of `happy sandbox exec`. */
+export const SANDBOX_EXEC_EXIT_NOT_ENABLED = 2;
+export const SANDBOX_EXEC_EXIT_UNAVAILABLE = 3;
 
 const DEFAULT_WORKSPACE_ROOT = '~/Workspace';
 const DEFAULT_DENY_READ_PATHS = ['~/.ssh', '~/.aws', '~/.gnupg'];
@@ -61,6 +76,12 @@ export async function handleSandboxCommand(args: string[]): Promise<void> {
             break;
         case 'disable':
             await handleSandboxDisable();
+            break;
+        case 'selftest':
+            await handleSandboxSelftest(args.slice(1));
+            break;
+        case 'exec':
+            await handleSandboxExec(args.slice(1));
             break;
         default:
             console.error(chalk.red(`Unknown sandbox subcommand: ${subcommand}`));
@@ -186,6 +207,205 @@ export async function handleSandboxDisable(): Promise<void> {
     console.log(chalk.green('Sandbox disabled.'));
 }
 
+export interface SelftestArgs {
+    json: boolean;
+    config?: Partial<SandboxConfig>;
+    useSettings: boolean;
+}
+
+export function parseSelftestArgs(args: string[]): SelftestArgs {
+    const parsed: SelftestArgs = { json: false, useSettings: false };
+    for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (arg === '--json') {
+            parsed.json = true;
+        } else if (arg === '--use-settings') {
+            parsed.useSettings = true;
+        } else if (arg === '--config') {
+            const value = args[++index];
+            if (value === undefined) {
+                throw new Error('--config needs a JSON value');
+            }
+            let json: unknown;
+            try {
+                json = JSON.parse(value);
+            } catch {
+                throw new Error('--config must be valid JSON');
+            }
+            if (typeof json !== 'object' || json === null || Array.isArray(json)) {
+                throw new Error('--config must be a JSON object');
+            }
+            // Validate now; the runner merges it over its defaults.
+            SandboxConfigSchema.partial().parse(json);
+            parsed.config = json as Partial<SandboxConfig>;
+        } else {
+            throw new Error(`Unknown selftest option: ${arg}`);
+        }
+    }
+    return parsed;
+}
+
+/**
+ * `happy sandbox selftest [--json] [--config <json>] [--use-settings]`
+ * Runs real probes inside a session sandbox for a temp workspace. Settings are
+ * not read unless --use-settings is given. Exits non-zero on any failure.
+ */
+export async function handleSandboxSelftest(args: string[]): Promise<void> {
+    let parsed: SelftestArgs;
+    try {
+        parsed = parseSelftestArgs(args);
+    } catch (error) {
+        console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+        process.exit(1);
+    }
+
+    let config = parsed.config;
+    if (parsed.useSettings) {
+        const settings = await readSettings();
+        config = { ...(settings.sandboxConfig ?? {}), ...(config ?? {}) };
+    }
+
+    const result = await runSandboxSelftest({ config });
+    if (parsed.json) {
+        console.log(JSON.stringify(result, null, 2));
+    } else {
+        console.log(formatSelftestTable(result));
+    }
+    if (!result.ok) {
+        process.exit(1);
+    }
+}
+
+export interface ExecArgs {
+    agent: SandboxAgent;
+    cwd: string;
+    command: string[];
+}
+
+export function parseExecArgs(args: string[], defaultCwd: string = process.cwd()): ExecArgs {
+    const separator = args.indexOf('--');
+    if (separator === -1) {
+        throw new Error('missing `--` before the command');
+    }
+    const options = args.slice(0, separator);
+    const command = args.slice(separator + 1);
+    if (command.length === 0) {
+        throw new Error('missing command after `--`');
+    }
+
+    let agent: SandboxAgent = 'exec';
+    let cwd = defaultCwd;
+    for (let index = 0; index < options.length; index++) {
+        const option = options[index];
+        const value = options[index + 1];
+        if (option === '--agent') {
+            if (value === undefined || !(SANDBOX_AGENTS as readonly string[]).includes(value)) {
+                throw new Error(`--agent must be one of: ${SANDBOX_AGENTS.join(', ')}`);
+            }
+            agent = value as SandboxAgent;
+            index++;
+        } else if (option === '--cwd') {
+            if (value === undefined) {
+                throw new Error('--cwd needs a directory');
+            }
+            cwd = resolve(defaultCwd, value);
+            index++;
+        } else {
+            throw new Error(`Unknown exec option: ${option}`);
+        }
+    }
+    return { agent, cwd, command };
+}
+
+function shellQuote(argument: string): string {
+    return `'${argument.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * `happy sandbox exec [--agent <agent>] [--cwd DIR] -- <cmd> [args...]`
+ * Runs the command inside the session sandbox from settings.sandboxConfig.
+ * This process stays the parent (it holds the sandbox proxies) and exits with
+ * the child's code. Exit 2: sandbox not enabled. Exit 3: sandbox unavailable.
+ */
+export async function handleSandboxExec(args: string[]): Promise<void> {
+    let parsed: ExecArgs;
+    try {
+        parsed = parseExecArgs(args);
+    } catch (error) {
+        console.error(chalk.red(error instanceof Error ? error.message : String(error)));
+        console.error('Usage: happy sandbox exec [--agent <agent>] [--cwd DIR] -- <cmd> [args...]');
+        process.exit(1);
+    }
+
+    const settings = await readSettings();
+    const config = settings.sandboxConfig;
+    if (!config?.enabled) {
+        console.error('sandbox not enabled');
+        process.exit(SANDBOX_EXEC_EXIT_NOT_ENABLED);
+    }
+
+    let sandbox;
+    try {
+        sandbox = await startSessionSandbox(config, parsed.cwd, parsed.agent);
+    } catch (error) {
+        if (error instanceof SandboxUnavailableError) {
+            console.error(error.reason);
+            process.exit(SANDBOX_EXEC_EXIT_UNAVAILABLE);
+        }
+        throw error;
+    }
+    if (!sandbox) {
+        console.error('sandbox not enabled');
+        process.exit(SANDBOX_EXEC_EXIT_NOT_ENABLED);
+    }
+
+    const active = sandbox;
+    let wrapped: string;
+    try {
+        wrapped = await active.wrap(parsed.command.map(shellQuote).join(' '));
+    } catch (error) {
+        await active.cleanup();
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(SANDBOX_EXEC_EXIT_UNAVAILABLE);
+    }
+
+    const child = spawn('sh', ['-c', wrapped], {
+        cwd: parsed.cwd,
+        env: active.env(process.env),
+        stdio: 'inherit',
+    });
+
+    const forwarded: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    const handlers = forwarded.map((signal) => {
+        const handler = (): void => {
+            child.kill(signal);
+        };
+        process.on(signal, handler);
+        return [signal, handler] as const;
+    });
+
+    const exitCode = await new Promise<number>((resolveExit) => {
+        child.on('error', (error) => {
+            console.error(`failed to start command: ${error.message}`);
+            resolveExit(127);
+        });
+        child.on('close', (code, signal) => {
+            resolveExit(code ?? (signal ? 128 + (signalNumber(signal) ?? 0) : 1));
+        });
+    });
+
+    for (const [signal, handler] of handlers) {
+        process.off(signal, handler);
+    }
+    await active.cleanup();
+    process.exit(exitCode);
+}
+
+function signalNumber(signal: NodeJS.Signals): number | undefined {
+    const numbers: Partial<Record<NodeJS.Signals, number>> = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 };
+    return numbers[signal];
+}
+
 export function handleSandboxHelp(): void {
     console.log(`
 ${chalk.bold('happy sandbox')} - Sandbox management
@@ -194,6 +414,10 @@ ${chalk.bold('Usage:')}
   happy sandbox configure      Configure sandbox settings interactively
   happy sandbox status         Show current sandbox configuration
   happy sandbox disable        Disable sandboxing
+  happy sandbox selftest       Probe a real sandbox (--json, --config <json>, --use-settings)
+  happy sandbox exec [--agent <agent>] [--cwd DIR] -- <cmd> [args...]
+                               Run a command inside the configured sandbox
+                               (exit 2: sandbox not enabled, 3: cannot be enforced)
   happy sandbox help           Show this help
 `);
 }

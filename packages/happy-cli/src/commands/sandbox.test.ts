@@ -1,17 +1,33 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxConfig } from '@/persistence';
+import { EventEmitter } from 'node:events';
 import {
     detectWorkspaceRootSuggestions,
     handleSandboxCommand,
     handleSandboxDisable,
+    handleSandboxExec,
     handleSandboxStatus,
+    parseExecArgs,
+    parseSelftestArgs,
 } from './sandbox';
 
-const { mockPrompt, mockReadSettings, mockUpdateSettings } = vi.hoisted(() => ({
+const { mockPrompt, mockReadSettings, mockUpdateSettings, mockStartSessionSandbox, mockSpawn } = vi.hoisted(() => ({
     mockPrompt: vi.fn(),
     mockReadSettings: vi.fn(),
     mockUpdateSettings: vi.fn(),
+    mockStartSessionSandbox: vi.fn(),
+    mockSpawn: vi.fn(),
 }));
+
+vi.mock('node:child_process', async () => {
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    return { ...actual, spawn: mockSpawn };
+});
+
+vi.mock('@/sandbox/session', async () => {
+    const actual = await vi.importActual<typeof import('@/sandbox/session')>('@/sandbox/session');
+    return { ...actual, startSessionSandbox: mockStartSessionSandbox };
+});
 
 vi.mock('inquirer', () => ({
     default: {
@@ -177,5 +193,123 @@ describe('detectWorkspaceRootSuggestions', () => {
         });
 
         expect(suggestions).toEqual(['~/Workspace']);
+    });
+});
+
+describe('parseExecArgs', () => {
+    it('parses agent, cwd and the command after --', () => {
+        expect(parseExecArgs(['--agent', 'pi', '--cwd', 'proj', '--', 'pi', '--happy', 'x y'], '/base')).toEqual({
+            agent: 'pi',
+            cwd: '/base/proj',
+            command: ['pi', '--happy', 'x y'],
+        });
+    });
+
+    it('defaults to agent exec and the current directory', () => {
+        expect(parseExecArgs(['--', 'ls'], '/base')).toEqual({ agent: 'exec', cwd: '/base', command: ['ls'] });
+    });
+
+    it('keeps option-looking words after -- as command arguments', () => {
+        expect(parseExecArgs(['--', 'git', '--cwd', 'x'], '/b').command).toEqual(['git', '--cwd', 'x']);
+    });
+
+    it.each([
+        [['ls']],
+        [['--']],
+        [['--agent', 'nope', '--', 'ls']],
+        [['--cwd']],
+        [['--bogus', '--', 'ls']],
+    ])('rejects %j', (args) => {
+        expect(() => parseExecArgs(args as string[])).toThrow();
+    });
+});
+
+describe('parseSelftestArgs', () => {
+    it('parses --json and --config', () => {
+        expect(parseSelftestArgs(['--json', '--config', '{"networkMode":"blocked"}'])).toEqual({
+            json: true,
+            useSettings: false,
+            config: { networkMode: 'blocked' },
+        });
+    });
+
+    it.each([[['--config']], [['--config', 'nope']], [['--config', '[]']], [['--config', '{"networkMode":"x"}']], [['--wat']]])('rejects %j', (args) => {
+        expect(() => parseSelftestArgs(args as string[])).toThrow();
+    });
+});
+
+describe('handleSandboxExec', () => {
+    class ExitSignal extends Error {
+        constructor(readonly code: number | undefined) {
+            super(`exit ${code}`);
+        }
+    }
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new ExitSignal(code);
+        }) as never);
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    it('exits 2 with "sandbox not enabled" when the sandbox is off', async () => {
+        mockReadSettings.mockResolvedValue({ sandboxConfig: undefined });
+
+        await expect(handleSandboxExec(['--', 'ls'])).rejects.toMatchObject({ code: 2 });
+        expect(console.error).toHaveBeenCalledWith('sandbox not enabled');
+        expect(mockStartSessionSandbox).not.toHaveBeenCalled();
+    });
+
+    it('exits 3 and prints the reason when the sandbox cannot be enforced', async () => {
+        const { SandboxUnavailableError } = await import('@/sandbox/session');
+        mockReadSettings.mockResolvedValue({ sandboxConfig: { enabled: true } });
+        mockStartSessionSandbox.mockRejectedValue(new SandboxUnavailableError('socat not installed: sudo apt install socat', 'pi'));
+
+        await expect(handleSandboxExec(['--agent', 'pi', '--', 'pi'])).rejects.toMatchObject({ code: 3 });
+        expect(console.error).toHaveBeenCalledWith('socat not installed: sudo apt install socat');
+        expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
+    it('runs the quoted wrapped command with the sanitized env and exits with the child code', async () => {
+        const config = { enabled: true };
+        mockReadSettings.mockResolvedValue({ sandboxConfig: config });
+        const cleanup = vi.fn(async () => {});
+        const wrap = vi.fn(async (command: string) => `WRAPPED ${command}`);
+        mockStartSessionSandbox.mockResolvedValue({ wrap, cleanup, env: () => ({ CLEAN: '1' }), enforced: {} });
+        const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn> };
+        child.kill = vi.fn();
+        mockSpawn.mockImplementation(() => {
+            queueMicrotask(() => child.emit('close', 7, null));
+            return child;
+        });
+
+        await expect(handleSandboxExec(['--cwd', '/work', '--', 'echo', "it's"])).rejects.toMatchObject({ code: 7 });
+
+        expect(mockStartSessionSandbox).toHaveBeenCalledWith(config, '/work', 'exec');
+        expect(wrap).toHaveBeenCalledWith(`'echo' 'it'\\''s'`);
+        expect(mockSpawn).toHaveBeenCalledWith('sh', ['-c', `WRAPPED 'echo' 'it'\\''s'`], expect.objectContaining({
+            cwd: '/work',
+            env: { CLEAN: '1' },
+            stdio: 'inherit',
+        }));
+        expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('forwards termination signals to the child', async () => {
+        mockReadSettings.mockResolvedValue({ sandboxConfig: { enabled: true } });
+        mockStartSessionSandbox.mockResolvedValue({ wrap: async (c: string) => c, cleanup: async () => {}, env: () => ({}), enforced: {} });
+        const child = new EventEmitter() as EventEmitter & { kill: ReturnType<typeof vi.fn> };
+        child.kill = vi.fn();
+        mockSpawn.mockImplementation(() => {
+            queueMicrotask(() => {
+                process.emit('SIGTERM');
+                child.emit('close', null, 'SIGTERM');
+            });
+            return child;
+        });
+
+        await expect(handleSandboxExec(['--', 'sleep', '5'])).rejects.toMatchObject({ code: 143 });
+        expect(child.kill).toHaveBeenCalledWith('SIGTERM');
     });
 });

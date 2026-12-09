@@ -79,6 +79,12 @@ describe('SandboxConfigSchema', () => {
         expect(parsed.allowLocalBinding).toBe(false);
     });
 
+    it('keeps denyEnv optional so settings written before it existed still parse', () => {
+        expect(SandboxConfigSchema.parse({ enabled: true }).denyEnv).toBeUndefined();
+        expect(SandboxConfigSchema.parse({ denyEnv: ['MY_SECRET'] }).denyEnv).toEqual(['MY_SECRET']);
+        expect(() => SandboxConfigSchema.parse({ denyEnv: [1] })).toThrow();
+    });
+
     it('rejects invalid enum values', () => {
         expect(() =>
             SandboxConfigSchema.parse({

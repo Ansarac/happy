@@ -34,6 +34,17 @@ export type SandboxAgent =
     | 'pi'
     | 'exec';
 
+export const SANDBOX_AGENTS: readonly SandboxAgent[] = [
+    'claude-local',
+    'claude-remote',
+    'codex',
+    'gemini',
+    'acp',
+    'agy',
+    'pi',
+    'exec',
+];
+
 /** Agents whose whole process can be wrapped today. Others are refused when the sandbox is enabled. */
 export const SANDBOX_WRAPPABLE_AGENTS: ReadonlySet<SandboxAgent> = new Set<SandboxAgent>([
     'claude-local',
