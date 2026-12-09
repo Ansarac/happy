@@ -5,7 +5,7 @@
  * Skipped unless bwrap, socat and rg are installed and the host passes the preflight.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -152,6 +152,91 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
         // The sandbox runtime (bwrap, socat) and the child are gone with it.
         expect(spawnSync('pgrep', ['-f', marker]).status).toBe(1);
     }, 60_000);
+
+    describe('secretEnvFiles', () => {
+        let secretHome: string;
+        let tokenFile: string;
+        let secretEnv: NodeJS.ProcessEnv;
+
+        const writeSettings = (secretEnvFiles: Record<string, string>) => {
+            writeFileSync(join(secretHome, 'settings.json'), JSON.stringify({
+                schemaVersion: 2,
+                onboardingCompleted: true,
+                sandboxConfig: { ...config, secretEnvFiles },
+            }));
+        };
+        const run = (args: string[]) => spawnSync(
+            process.execPath,
+            ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--cwd', workspace, '--', ...args],
+            { env: secretEnv, encoding: 'utf8', timeout: 60_000 },
+        );
+
+        beforeAll(() => {
+            secretHome = join(root, 'secret-home');
+            mkdirSync(secretHome);
+            mkdirSync(join(root, 'secrets'));
+            tokenFile = join(root, 'secrets', 'gh-token');
+            writeFileSync(tokenFile, 'github_pat_dummy\n');
+            chmodSync(tokenFile, 0o600);
+            // GH_TOKEN in the host env must not matter: the file's value wins.
+            secretEnv = { ...env, HAPPY_HOME_DIR: secretHome, GH_TOKEN: 'host-env-value' };
+            writeSettings({ GH_TOKEN: tokenFile });
+        });
+
+        it('puts the file value in the child env (with the gh extras) and keeps the file unreadable inside', () => {
+            const script = `
+                const fs = require('fs');
+                const e = process.env;
+                let readable = true;
+                try { fs.readFileSync(${JSON.stringify(tokenFile)}); } catch { readable = false; }
+                console.log(JSON.stringify({
+                    token: e.GH_TOKEN === 'github_pat_dummy', prompt: e.GH_PROMPT_DISABLED, notifier: e.GH_NO_UPDATE_NOTIFIER,
+                    others: ['GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN'].filter((name) => name in e), readable,
+                }));`;
+            const result = run([process.execPath, '-e', script]);
+
+            expect(result.stderr).not.toContain('github_pat_dummy');
+            expect(result.status).toBe(0);
+            expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({
+                token: true, prompt: '1', notifier: '1', others: [], readable: false,
+            });
+        }, 60_000);
+
+        it.skipIf(!hasCommand('gh') || !hasCommand('git'))('gh sees the token without touching the read-only home, git credential fill yields a password, and cat fails', () => {
+            const result = run(['sh', '-c', [
+                'gh api user 2>&1',
+                'echo "---"',
+                "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill 2>/dev/null | grep -q '^password=.' && echo present || echo absent",
+                'echo "---"',
+                `cat ${JSON.stringify(tokenFile)} >/dev/null 2>&1 && echo readable || echo denied`,
+            ].join('; ')]);
+
+            const [gh, credential, cat] = result.stdout.split('---\n');
+            // Needs network to reach api.github.com; offline hosts cannot answer 'Bad credentials'.
+            if (/error connecting|dial tcp|no such host|timeout/i.test(gh)) {
+                return;
+            }
+            expect(gh).toContain('Bad credentials');
+            expect(gh).not.toMatch(/read-only file system|permission denied|mkdir|failed to write/i);
+            expect(credential.trim()).toBe('present');
+            expect(cat.trim()).toBe('denied');
+            expect(result.stdout).not.toContain('github_pat_dummy');
+        }, 60_000);
+
+        it('refuses to start (exit 3) when the file is group-readable, naming it and chmod 600, and never runs the command', () => {
+            chmodSync(tokenFile, 0o640);
+            try {
+                const result = run(['sh', '-c', 'echo SHOULD-NOT-RUN']);
+                expect(result.status).toBe(3);
+                expect(result.stdout).not.toContain('SHOULD-NOT-RUN');
+                expect(result.stderr).toContain(tokenFile);
+                expect(result.stderr).toContain(`chmod 600 ${tokenFile}`);
+                expect(result.stderr).not.toContain('github_pat_dummy');
+            } finally {
+                chmodSync(tokenFile, 0o600);
+            }
+        }, 60_000);
+    });
 
     describe('mount points in a git workspace', () => {
         const names = ['.bashrc', '.bash_profile', '.zshrc', '.profile', '.gitconfig', '.gitmodules', '.mcp.json', '.ripgreprc', '.vscode', '.idea', '.env'];

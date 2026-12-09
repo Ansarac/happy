@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { SandboxConfig } from '@/persistence';
 
 const {
@@ -61,6 +63,7 @@ function config(overrides: Partial<SandboxConfig> = {}): SandboxConfig {
         deniedDomains: [],
         allowLocalBinding: true,
         allowEnv: [],
+        secretEnvFiles: {},
         ...overrides,
     };
 }
@@ -232,6 +235,75 @@ describe('startSessionSandbox', () => {
         expect(sandbox?.env({ PATH: '/bin' }, { CHOSEN: '1', MY_SECRET: 'z' })).toEqual({ PATH: '/bin', CHOSEN: '1', GIT_CONFIG_COUNT: '1' });
         await sandbox?.cleanup();
         expect(mockCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    describe('secretEnvFiles', () => {
+        let dir: string;
+        const secretFile = (name: string, content: string, mode = 0o600): string => {
+            const path = join(dir, name);
+            writeFileSync(path, content);
+            chmodSync(path, mode);
+            return path;
+        };
+        beforeEach(() => {
+            dir = mkdtempSync(join(tmpdir(), 'happy-session-secret-'));
+        });
+        afterEach(() => {
+            rmSync(dir, { recursive: true, force: true });
+        });
+
+        it.skipIf(!hostOk)('injects the values after the allowlist and the explicit env, with the gh extras, and reports names only', async () => {
+            const path = secretFile('gh-token', 'github_pat_dummy\n');
+            const sandbox = await startSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: path } }), '/work', 'pi');
+
+            expect(sandbox?.enforced.secretEnv).toEqual(['GH_TOKEN']);
+            expect(JSON.stringify(sandbox?.enforced)).not.toContain('github_pat_dummy');
+            expect(sandbox?.env({ PATH: '/bin', GH_TOKEN: 'host-value', GITHUB_TOKEN: 'x' }, { GH_TOKEN: 'explicit-value' })).toEqual({
+                PATH: '/bin',
+                GH_TOKEN: 'github_pat_dummy',
+                GH_PROMPT_DISABLED: '1',
+                GH_NO_UPDATE_NOTIFIER: '1',
+                GIT_CONFIG_COUNT: '1',
+            });
+            // re-read per call: a rotated token is picked up
+            writeFileSync(path, 'github_pat_rotated');
+            expect(sandbox?.env({})).toMatchObject({ GH_TOKEN: 'github_pat_rotated' });
+            await sandbox?.cleanup();
+        });
+
+        it.skipIf(!hostOk)('adds no gh extras for another name', async () => {
+            const sandbox = await startSessionSandbox(config({ secretEnvFiles: { NPM_TOKEN: secretFile('npm', 'npm_dummy') } }), '/work', 'pi');
+            expect(sandbox?.env({ PATH: '/bin' })).toEqual({ PATH: '/bin', NPM_TOKEN: 'npm_dummy', GIT_CONFIG_COUNT: '1' });
+            await sandbox?.cleanup();
+        });
+
+        it.skipIf(!hostOk)('has an empty secretEnv without secretEnvFiles', async () => {
+            const sandbox = await startSessionSandbox(config(), '/work', 'pi');
+            expect(sandbox?.enforced.secretEnv).toEqual([]);
+            await sandbox?.cleanup();
+        });
+
+        it('refuses to start when a file is group-readable, naming it and chmod 600, before initializing the runtime', async () => {
+            const path = secretFile('open', 'tok', 0o644);
+            const reason = await reasonOf(startSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: path } }), '/work', 'pi'));
+            expect(reason).toContain(path);
+            expect(reason).toContain(`chmod 600 ${path}`);
+            expect(mockInitializeWithConfig).not.toHaveBeenCalled();
+        });
+
+        it('refuses to start when a file is missing or a name is in denyEnv', async () => {
+            const missing = join(dir, 'missing');
+            expect(await reasonOf(startSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: missing } }), '/work', 'pi'))).toContain(`${missing} does not exist`);
+            const path = secretFile('ok', 'tok');
+            expect(await reasonOf(startSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: path }, denyEnv: ['GH_TOKEN'] }), '/work', 'pi'))).toContain('also in denyEnv');
+            expect(mockInitializeWithConfig).not.toHaveBeenCalled();
+        });
+
+        it('the daemon preflight (checkSessionSandbox) refuses too', async () => {
+            const path = secretFile('open2', 'tok', 0o640);
+            expect(await reasonOf(checkSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: path } }), 'pi', deps()))).toContain('chmod 600');
+            await expect(checkSessionSandbox(config({ secretEnvFiles: { GH_TOKEN: secretFile('fine', 'tok') } }), 'pi', deps())).resolves.toBeUndefined();
+        });
     });
 
     it.skipIf(!hostOk)('tells the mount point tracker about every wrapped command and finishes it after the runtime cleaned up', async () => {

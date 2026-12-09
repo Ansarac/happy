@@ -193,6 +193,14 @@ export async function handleSandboxStatus(): Promise<void> {
     }
     console.log(`Network mode: ${config.networkMode}`);
     console.log(`Allow localhost binding: ${config.allowLocalBinding ? 'yes' : 'no'}`);
+    // Names and paths only: the values stay in the files.
+    const secrets = Object.entries(config.secretEnvFiles);
+    if (secrets.length > 0) {
+        console.log('Secret env files (read by the host, unreadable inside):');
+        for (const [name, path] of secrets) {
+            console.log(`  ${name} <- ${path}`);
+        }
+    }
 }
 
 export async function handleSandboxDisable(): Promise<void> {
@@ -421,12 +429,17 @@ ${chalk.bold('happy sandbox')} - Sandbox management
 
 ${chalk.bold('Usage:')}
   happy sandbox configure      Configure sandbox settings interactively
-  happy sandbox status         Show current sandbox configuration
+  happy sandbox status         Show current sandbox configuration (incl. secretEnvFiles names and paths)
   happy sandbox disable        Disable sandboxing
   happy sandbox selftest       Probe a real sandbox (--json, --config <json>, --use-settings)
   happy sandbox exec [--agent <agent>] [--cwd DIR] -- <cmd> [args...]
                                Run a command inside the configured sandbox
                                (exit 2: sandbox not enabled, 3: cannot be enforced)
   happy sandbox help           Show this help
+
+${chalk.bold('Secrets:')}
+  settings.json sandboxConfig.secretEnvFiles maps an env var to a mode-600 file, e.g.
+  { "GH_TOKEN": "~/.config/happy-sandbox/gh-token" }. The host reads the file and
+  injects the value into the sandboxed child only; the file itself is unreadable inside.
 `);
 }

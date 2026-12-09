@@ -54,6 +54,7 @@ describe('SandboxConfigSchema', () => {
             deniedDomains: [],
             allowLocalBinding: true,
             allowEnv: [],
+            secretEnvFiles: {},
         });
     });
 
@@ -84,6 +85,13 @@ describe('SandboxConfigSchema', () => {
         expect(SandboxConfigSchema.parse({ enabled: true, denyEnv: ['X'] }).allowEnv).toEqual([]);
         expect(SandboxConfigSchema.parse({ allowEnv: ['MY_TOOL', 'MY_*'] }).allowEnv).toEqual(['MY_TOOL', 'MY_*']);
         expect(() => SandboxConfigSchema.parse({ allowEnv: [1] })).toThrow();
+    });
+
+    it('defaults secretEnvFiles to {} and validates names and paths', () => {
+        expect(SandboxConfigSchema.parse({ enabled: true }).secretEnvFiles).toEqual({});
+        expect(SandboxConfigSchema.parse({ secretEnvFiles: { GH_TOKEN: '~/.config/happy-sandbox/gh-token' } }).secretEnvFiles).toEqual({ GH_TOKEN: '~/.config/happy-sandbox/gh-token' });
+        expect(() => SandboxConfigSchema.parse({ secretEnvFiles: { gh_token: '/x' } })).toThrow();
+        expect(() => SandboxConfigSchema.parse({ secretEnvFiles: { GH_TOKEN: 'relative' } })).toThrow();
     });
 
     it('keeps denyEnv optional so settings written before it existed still parse', () => {

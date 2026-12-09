@@ -7,6 +7,7 @@ import {
     effectiveAllowEnv,
     filterSandboxEnv,
     isEnvNameAllowed,
+    isEnvNameDenied,
     runtimeDenyEnvNames,
 } from './envAllowlist';
 
@@ -77,5 +78,14 @@ describe('effective allowlist', () => {
 
     it('hands the runtime exact deny names only', () => {
         expect(runtimeDenyEnvNames({ denyEnv: ['A', 'B_*', ''] })).toEqual(['A']);
+    });
+});
+
+describe('isEnvNameDenied', () => {
+    it('matches denyEnv names and prefixes only', () => {
+        expect(isEnvNameDenied('GH_TOKEN', { denyEnv: ['GH_TOKEN'] })).toBe(true);
+        expect(isEnvNameDenied('GH_TOKEN', { denyEnv: ['GH_*'] })).toBe(true);
+        expect(isEnvNameDenied('GH_TOKEN', { denyEnv: ['GITHUB_TOKEN'] })).toBe(false);
+        expect(isEnvNameDenied('GH_TOKEN', {})).toBe(false);
     });
 });

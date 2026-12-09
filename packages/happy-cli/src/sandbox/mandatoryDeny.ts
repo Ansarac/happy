@@ -24,6 +24,8 @@ export const MANDATORY_DENY_HOME_RELATIVE: readonly string[] = [
     // ocs: LAN identity and workspace keys. A sandboxed session cannot use ocs
     // anyway (its inbox is a Unix socket, blocked by seccomp).
     '.ocs',
+    // Home of the files named by secretEnvFiles (e.g. a GitHub token): the host reads them, the sandbox never can.
+    '.config/happy-sandbox',
 ];
 
 /** Container runtime sockets that are always read-denied. */

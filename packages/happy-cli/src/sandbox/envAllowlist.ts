@@ -101,6 +101,11 @@ export function effectiveDenyEnv(config: EnvPolicyConfig = {}): string[] {
     return [...new Set((config.denyEnv ?? []).filter((entry) => entry.length > 0))];
 }
 
+/** Whether `denyEnv` forbids `name`. */
+export function isEnvNameDenied(name: string, config: EnvPolicyConfig = {}): boolean {
+    return matches(toMatcher(effectiveDenyEnv(config)), name);
+}
+
 /** Whether `name` may reach the sandbox under this config: allowed and not denied. */
 export function isEnvNameAllowed(name: string, config: EnvPolicyConfig = {}): boolean {
     return matches(toMatcher(effectiveAllowEnv(config)), name) && !matches(toMatcher(effectiveDenyEnv(config)), name);
