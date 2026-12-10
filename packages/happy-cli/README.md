@@ -145,7 +145,34 @@ Happy can run agents inside an OS-level sandbox to restrict file system and netw
 happy sandbox configure
 happy sandbox status
 happy sandbox disable
+happy sandbox selftest --use-settings   # probes the configured sandbox end to end
+happy pi [pi args]                     # pi in the sandbox, connected to Happy
 ```
+
+On Linux and WSL 2 it uses bubblewrap and needs `bwrap`, `socat` and `rg` on `PATH` and
+`/proc/sys/kernel/yama/ptrace_scope` >= 1. Native Windows is not supported.
+
+When the sandbox is enabled and cannot be enforced (a missing dependency, an invalid
+`sandboxConfig`, an agent that cannot be wrapped), the session is refused with the reason; it never
+runs unsandboxed. Claude Code local mode, Codex and pi are wrapped; Claude remote mode (every
+Claude session started from the app), Gemini, ACP and agy are refused. pi runs wholly inside the
+sandbox, including its read/write/edit tools, and needs `networkMode: "allowed"`. `--no-sandbox`
+works from a terminal only.
+
+#### What a sandboxed session can reach
+
+| | Default | Change it with (`sandboxConfig` in `~/.happy/settings.json`) |
+|---|---|---|
+| Read | everything except the deny lists | `denyReadPaths` adds paths |
+| Read, never | `~/.ssh` `~/.aws` `~/.gnupg` `~/.config/gh` `~/.netrc` `~/.docker` `~/.happy` `~/.kube` `~/.git-credentials` `~/.config/git/credentials` `~/.ocs` `~/.config/happy-sandbox` `~/.config/rclone` `~/.cloudflared` `~/.azure` `~/.config/gcloud`, the krb5 cache, the docker sockets, Windows-side credential and agent dirs on WSL (`src/sandbox/mandatoryDeny.ts`) | cannot be lifted |
+| Write | the session directory (or `workspaceRoot` with `sessionIsolation: "workspace"`), `/tmp`, `~/.pi`, `~/.claude`, `~/.codex` | `extraWritePaths`, `customWritePaths` (`sessionIsolation: "custom"`), `denyWritePaths` |
+| Environment | an allowlist: terminal, locale, proxy, Happy and pi plumbing, `COPILOT_TOKEN` `ANTHROPIC_API_KEY` `OPENAI_API_KEY` (`src/sandbox/envAllowlist.ts`) | `allowEnv` (exact names or `PREFIX*`), `denyEnv` (wins), `secretEnvFile` (below) |
+| Network | outbound allowed, including `127.0.0.1` | `networkMode`, `allowedDomains`, `deniedDomains` (pi requires `allowed`) |
+| Unix sockets | none: Docker, tmux, ssh-agent, D-Bus, ocs, X11 | cannot be lifted on Linux |
+
+A sandboxed pi is refused when the provider it will use needs a key (a `$NAME` in
+`~/.pi/agent/models.json`) that does not reach the sandbox; put such keys in the `secretEnvFile`.
+The agent is told it is sandboxed (`HAPPY_SANDBOX_INFO` and a system-prompt note).
 
 #### Giving a sandboxed session a secret (e.g. a GitHub token)
 
