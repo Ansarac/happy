@@ -165,7 +165,7 @@ works from a terminal only.
 |---|---|---|
 | Read | everything except the deny lists | `denyReadPaths` adds paths |
 | Read, never | `~/.ssh` `~/.aws` `~/.gnupg` `~/.config/gh` `~/.netrc` `~/.docker` `~/.happy` `~/.kube` `~/.git-credentials` `~/.config/git/credentials` `~/.ocs` `~/.config/happy-sandbox` `~/.config/rclone` `~/.cloudflared` `~/.azure` `~/.config/gcloud`, the krb5 cache, the docker sockets, Windows-side credential and agent dirs on WSL (`src/sandbox/mandatoryDeny.ts`) | cannot be lifted |
-| Write | the session directory (or `workspaceRoot` with `sessionIsolation: "workspace"`), `/tmp`, `~/.pi`, `~/.claude`, `~/.codex` | `extraWritePaths`, `customWritePaths` (`sessionIsolation: "custom"`), `denyWritePaths` |
+| Write | the session directory (or `workspaceRoot` with `sessionIsolation: "workspace"`), `/tmp`, `~/.pi`, `~/.claude`, `~/.codex`; in a linked worktree also the main checkout's `.git`, except its `hooks/` and `config` (`src/sandbox/gitWorktree.ts`) | `extraWritePaths`, `customWritePaths` (`sessionIsolation: "custom"`), `denyWritePaths` |
 | Environment | an allowlist: terminal, locale, proxy, Happy and pi plumbing, `COPILOT_TOKEN` `ANTHROPIC_API_KEY` `OPENAI_API_KEY` (`src/sandbox/envAllowlist.ts`) | `allowEnv` (exact names or `PREFIX*`), `denyEnv` (wins), `secretEnvFile` (below) |
 | Network | outbound allowed, including `127.0.0.1` | `networkMode`, `allowedDomains`, `deniedDomains` (pi requires `allowed`) |
 | Unix sockets | none: Docker, tmux, ssh-agent, D-Bus, ocs, X11 | cannot be lifted on Linux |
