@@ -5,6 +5,7 @@ import type { SandboxConfig } from '@/persistence';
 import { runtimeDenyEnvNames } from './envAllowlist';
 import { mandatoryDenyPaths, type MandatoryDenyDeps } from './mandatoryDeny';
 import { secretEnvDenyPaths } from './secretEnv';
+import { linkedWorktreeGitAccess } from './gitWorktree';
 
 function expandPath(pathValue: string, sessionPath: string): string {
     const expandedHome = pathValue.replace(/^~(?=\/|$)/, homedir());
@@ -76,7 +77,13 @@ export function buildSandboxRuntimeConfig(
     mandatoryDeps?: MandatoryDenyDeps,
 ): SandboxRuntimeConfig {
     const extraWritePaths = resolvePaths(sandboxConfig.extraWritePaths, sessionPath);
-    const sharedAgentStatePaths = [...ALWAYS_WRITABLE_PATHS, ...getSharedAgentStatePaths(sessionPath)];
+    // A linked worktree's git data lives in the main checkout's .git: writable, its hooks and config not.
+    const worktreeGit = linkedWorktreeGitAccess(sessionPath);
+    const sharedAgentStatePaths = [
+        ...ALWAYS_WRITABLE_PATHS,
+        ...getSharedAgentStatePaths(sessionPath),
+        ...(worktreeGit?.allowWrite ?? []),
+    ];
 
     const allowWrite = (() => {
         switch (sandboxConfig.sessionIsolation) {
@@ -134,7 +141,10 @@ export function buildSandboxRuntimeConfig(
         filesystem: {
             denyRead: effectiveDenyRead(sandboxConfig, sessionPath, mandatoryDeps),
             allowWrite,
-            denyWrite: resolvePaths(sandboxConfig.denyWritePaths, sessionPath),
+            denyWrite: uniquePaths([
+                ...resolvePaths(sandboxConfig.denyWritePaths, sessionPath),
+                ...(worktreeGit?.denyWrite ?? []),
+            ]),
         },
         // The child env is built from the allowlist before wrapping (SessionSandbox.env); this also has the
         // runtime unset the user's denyEnv names should a caller ever pass an unfiltered environment.
