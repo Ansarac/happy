@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   readSettings: vi.fn(),
   isTmuxAvailable: vi.fn(),
   spawnInTmux: vi.fn(),
+  executeTmuxCommand: vi.fn(),
+  killWindow: vi.fn(),
   spawn: vi.fn(),
   isPiHappyInstalled: vi.fn(),
   piRunsInConsole: vi.fn(),
@@ -31,10 +33,10 @@ vi.mock('@/ui/doctor', () => ({ getEnvironmentInfo: () => ({}) }));
 vi.mock('@/utils/caffeinate', () => ({ startCaffeinate: () => false, stopCaffeinate: vi.fn() }));
 vi.mock('@/utils/detectCLI', () => ({ detectCLIAvailability: () => ({}) }));
 vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawn }));
-vi.mock('@/utils/tmux', () => ({
+vi.mock('@/utils/tmux', async (importOriginal) => ({
   isTmuxAvailable: mocks.isTmuxAvailable,
-  getTmuxUtilities: () => ({ spawnInTmux: mocks.spawnInTmux }),
-  parseTmuxSessionIdentifier: vi.fn(),
+  getTmuxUtilities: () => ({ spawnInTmux: mocks.spawnInTmux, executeTmuxCommand: mocks.executeTmuxCommand, killWindow: mocks.killWindow }),
+  parseTmuxSessionIdentifier: (await importOriginal<typeof import('@/utils/tmux')>()).parseTmuxSessionIdentifier,
   formatTmuxSessionIdentifier: vi.fn(),
 }));
 vi.mock('@/resume/localHappyAgentAuth', () => ({ detectResumeSupport: () => ({}), hasLocalHappyAgentAuth: () => false }));
@@ -97,6 +99,8 @@ describe('daemon pi spawn', () => {
     mocks.isPiHappyInstalled.mockResolvedValue(true);
     mocks.readSettings.mockResolvedValue({ schemaVersion: 2, onboardingCompleted: true, piExtensionPath: EXTENSION });
     mocks.spawnInTmux.mockResolvedValue({ success: true, sessionId: 'work:happy-1-pi', pid: 777 });
+    mocks.executeTmuxCommand.mockResolvedValue({ returncode: 0, stdout: '' });
+    mocks.killWindow.mockResolvedValue(true);
     // Never register real process handlers or exit.
     vi.spyOn(process, 'on').mockReturnValue(process);
     vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('test exit'); });
@@ -604,11 +608,24 @@ describe('daemon pi spawn', () => {
     expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('timeout') });
   });
 
-  it('points to the tmux window when pi never reports in, where pi may be waiting for input', async () => {
+  it('stops a pi that never reports in and says what its window last showed', async () => {
+    mocks.executeTmuxCommand.mockResolvedValue({ returncode: 0, stdout: 'Trust project folder?\n → Trust\n   Do not trust\n\n\n' });
     vi.useFakeTimers();
-    const pending = spawnPi({ environmentVariables: { TMUX_SESSION_NAME: 'work' } });
+    const pending = spawnPi();
     await vi.advanceTimersByTimeAsync(15_001);
-    expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('waiting for input in its tmux window (`tmux attach -t work`)') });
+    const result = await pending as any;
+    expect(result.errorMessage).toContain('pi never reported to Happy and was stopped. Its window last showed:\nTrust project folder?\n → Trust\n   Do not trust\n');
+    expect(result.errorMessage).toContain('pi install git:github.com/Ansarac/pi-happy');
+    expect(mocks.executeTmuxCommand).toHaveBeenCalledWith(['capture-pane', '-p'], 'work', 'happy-1-pi');
+    expect(mocks.killWindow).toHaveBeenCalledWith('work:happy-1-pi');
+  });
+
+  it('still answers the app when stopping a silent pi fails', async () => {
+    mocks.executeTmuxCommand.mockRejectedValue(new Error('tmux gone'));
+    vi.useFakeTimers();
+    const pending = spawnPi();
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(await pending).toEqual({ type: 'error', errorMessage: 'Session webhook timeout for PID 777 (tmux)' });
   });
 
   describe('on Windows (no tmux: a console window)', () => {

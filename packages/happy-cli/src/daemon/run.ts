@@ -80,6 +80,13 @@ export function buildPiDefaultArgs(
   return args;
 }
 
+/** The last non-blank lines of a captured tmux pane, for an error message. */
+export function lastScreenLines(screen: string, maxLines = 8, maxChars = 800): string {
+  const lines = screen.split('\n').map((line) => line.trimEnd()).filter((line) => line.trim() !== '');
+  const text = lines.slice(-maxLines).join('\n');
+  return text.length > maxChars ? text.slice(-maxChars) : text;
+}
+
 /** Shell-escape a string for safe interpolation into tmux commands. */
 function shellescape(s: string): string {
     return "'" + s.replace(/'/g, "'\\''") + "'";
@@ -352,7 +359,8 @@ export async function startDaemon(): Promise<void> {
       directory: string,
       directoryCreated: boolean,
       spawnedAgent?: TrackedSession['spawnedAgent'],
-      failureHint = '',
+      // Runs when the webhook times out; what it returns is appended to the error.
+      onTimeout?: (pid: number) => Promise<string>,
     ): Promise<SpawnSessionResult> => {
       // Validate we got a PID from tmux
       if (!tmuxResult.pid) {
@@ -383,12 +391,18 @@ export async function startDaemon(): Promise<void> {
         const timeout = setTimeout(() => {
           pidToAwaiter.delete(pid);
           logger.debug(`[DAEMON RUN] Session webhook timeout for PID ${pid} (tmux)`);
-          resolve({
-            type: 'error',
-            errorMessage: `Session webhook timeout for PID ${pid} (tmux)` + (spawnedAgent === 'pi'
-              ? `. If pi started but never reported to Happy, it may be waiting for input in its tmux window (\`tmux attach -t ${tmuxSessionName}\`), or pi-happy is not installed: run \`${PI_HAPPY_INSTALL_COMMAND}\`${failureHint}`
-              : '')
-          });
+          const errorMessage = `Session webhook timeout for PID ${pid} (tmux)`;
+          if (!onTimeout) {
+            resolve({ type: 'error', errorMessage });
+            return;
+          }
+          onTimeout(pid).then(
+            (detail) => resolve({ type: 'error', errorMessage: errorMessage + detail }),
+            (error) => {
+              logger.debug(`[DAEMON RUN] Timeout handling failed for PID ${pid} (tmux)`, error);
+              resolve({ type: 'error', errorMessage });
+            },
+          );
         }, 15_000); // Same timeout as regular sessions
 
         // Register awaiter for tmux session (exact same as regular flow)
@@ -509,9 +523,29 @@ export async function startDaemon(): Promise<void> {
       if (!tmuxResult.pid) {
         releasePiSpawn(spawnRecord);
       }
+      // A pi that never reported is stopped, not left behind: nobody watches the
+      // window, and each one would hold a sandbox. What it last showed goes to the app.
+      const windowId = tmuxResult.sessionId;
+      const stopSilentPi = async (pid: number): Promise<string> => {
+        const tmux = getTmuxUtilities(tmuxSessionName);
+        let screen = '';
+        if (windowId) {
+          const target = parseTmuxSessionIdentifier(windowId);
+          const captured = await tmux.executeTmuxCommand(['capture-pane', '-p'], target.session, target.window);
+          screen = captured?.returncode === 0 ? lastScreenLines(captured.stdout) : '';
+          await tmux.killWindow(windowId);
+        }
+        onChildExited(pid);
+        return '. pi never reported to Happy and was stopped. '
+          + (screen
+            ? `Its window last showed:\n${screen}`
+            : (sandboxed
+              ? 'Its window had already closed: `happy sandbox exec` could not start it (exit 3)? Run `happy sandbox selftest`.'
+              : 'Its window had already closed.'))
+          + `\nIf pi-happy is not installed, run \`${PI_HAPPY_INSTALL_COMMAND}\`.`;
+      };
       return trackTmuxSpawn(
-        tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi',
-        sandboxed ? '. The sandbox is enabled: if `happy sandbox exec` could not start it (exit 3) the tmux window closed at once; run `happy sandbox selftest`' : '',
+        tmuxResult, tmuxSessionName, tmuxSessionName, options.directory, directoryCreated, 'pi', stopSilentPi,
       );
     };
 
