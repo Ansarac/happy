@@ -136,13 +136,13 @@ describe('daemon pi spawn', () => {
       expect(mocks.spawnInTmux).not.toHaveBeenCalled();
     });
 
-    it.each([true, undefined])('starts `pi --happy` with no -e when pi-happy is installed or cannot be told (%s)', async (installed) => {
+    it.each([true, undefined])('starts `pi --happy --approve` with no -e when pi-happy is installed or cannot be told (%s)', async (installed) => {
       withoutOverride();
       mocks.isPiHappyInstalled.mockResolvedValue(installed);
       const pending = spawnPi({ modelMode: 'gpt-5', effortLevel: 'low' });
       await vi.waitFor(() => expect(mocks.spawnInTmux).toHaveBeenCalledTimes(1));
       const command: string = mocks.spawnInTmux.mock.calls[0][0][0];
-      expect(command).toMatch(/exec pi --happy --model 'gpt-5' --thinking 'low'$/);
+      expect(command).toMatch(/exec pi --happy --approve --model 'gpt-5' --thinking 'low'$/);
       expect(command).not.toContain(' -e ');
       expect(mocks.access).not.toHaveBeenCalledWith(expect.stringContaining('index.ts'));
       mocks.webhook('pi-session-1', piMetadata);
@@ -238,7 +238,7 @@ describe('daemon pi spawn', () => {
 
     const [commands, tmuxOptions, env] = mocks.spawnInTmux.mock.calls[0];
     expect(commands).toHaveLength(1);
-    expect(commands[0]).toMatch(/exec pi --happy -e '\/opt\/pi-happy\/extensions\/index\.ts'$/);
+    expect(commands[0]).toMatch(/exec pi --happy --approve -e '\/opt\/pi-happy\/extensions\/index\.ts'$/);
     expect(tmuxOptions).toMatchObject({ sessionName: 'work', cwd: '/project', windowName: expect.stringMatching(/-pi$/) });
     expect(env).toMatchObject({
       HAPPY_STARTED_BY: 'daemon',
@@ -434,7 +434,7 @@ describe('daemon pi spawn', () => {
       const { command, pending } = await launch({ directory: "/my project's", modelMode: 'gpt-5' });
       expect(command).toMatch(/^unset [^;]*; exec /);
       expect(command).toContain(
-        ` --no-warnings --no-deprecation '${join(projectPath(), 'dist', 'index.mjs')}' sandbox exec --agent pi --cwd '/my project'\\''s' -- pi --happy -e '${EXTENSION}' --model 'gpt-5'`,
+        ` --no-warnings --no-deprecation '${join(projectPath(), 'dist', 'index.mjs')}' sandbox exec --agent pi --cwd '/my project'\\''s' -- pi --happy --approve -e '${EXTENSION}' --model 'gpt-5'`,
       );
       expect(command).toContain(`exec '${process.execPath}' --no-warnings`);
       expect(command).not.toContain('happy.mjs');
@@ -497,7 +497,7 @@ describe('daemon pi spawn', () => {
         schemaVersion: 2, onboardingCompleted: true, piExtensionPath: EXTENSION, sandboxConfig: { ...SANDBOX, enabled: false },
       });
       const { command, pending } = await launch();
-      expect(command).toMatch(/exec pi --happy -e /);
+      expect(command).toMatch(/exec pi --happy --approve -e /);
       expect(command).not.toContain('sandbox');
       mocks.webhook('pi-session-1', piMetadata);
       await pending;
@@ -528,7 +528,7 @@ describe('daemon pi spawn', () => {
 
     expect(mocks.access).toHaveBeenCalledWith("/home/person/it's/index.ts");
     const [commands, tmuxOptions] = mocks.spawnInTmux.mock.calls[0];
-    expect(commands[0]).toContain(`exec pi --happy -e '/home/person/it'\\''s/index.ts'`);
+    expect(commands[0]).toContain(`exec pi --happy --approve -e '/home/person/it'\\''s/index.ts'`);
     expect(tmuxOptions.sessionName).toBe('happy');
     mocks.webhook('pi-session-1', piMetadata);
     expect(await pending).toEqual({ type: 'success', sessionId: 'pi-session-1' });
@@ -559,14 +559,14 @@ describe('daemon pi spawn', () => {
 
     it('passes --model and --thinking', async () => {
       const command = await launch({ modelMode: 'anthropic/claude-sonnet-4-5', effortLevel: 'high', permissionMode: 'yolo' });
-      expect(command).toContain(`exec pi --happy -e '${EXTENSION}' --model 'anthropic/claude-sonnet-4-5' --thinking 'high'`);
+      expect(command).toContain(`exec pi --happy --approve -e '${EXTENSION}' --model 'anthropic/claude-sonnet-4-5' --thinking 'high'`);
       expect(command).not.toContain('yolo');
     });
 
     it('passes only the one that is given', async () => {
-      expect(await launch({ effortLevel: 'xhigh' })).toMatch(/exec pi --happy -e '[^']+' --thinking 'xhigh'/);
+      expect(await launch({ effortLevel: 'xhigh' })).toMatch(/exec pi --happy --approve -e '[^']+' --thinking 'xhigh'/);
       vi.clearAllMocks();
-      expect(await launch({ modelMode: 'gpt-5:high' })).toMatch(/exec pi --happy -e '[^']+' --model 'gpt-5:high'/);
+      expect(await launch({ modelMode: 'gpt-5:high' })).toMatch(/exec pi --happy --approve -e '[^']+' --model 'gpt-5:high'/);
     });
 
     it('omits both when absent', async () => {
@@ -604,6 +604,13 @@ describe('daemon pi spawn', () => {
     expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('timeout') });
   });
 
+  it('points to the tmux window when pi never reports in, where pi may be waiting for input', async () => {
+    vi.useFakeTimers();
+    const pending = spawnPi({ environmentVariables: { TMUX_SESSION_NAME: 'work' } });
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(await pending).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('waiting for input in its tmux window (`tmux attach -t work`)') });
+  });
+
   describe('on Windows (no tmux: a console window)', () => {
     const winMetadata = { path: 'c:/Work/Project', machineId: 'machine-1', flavor: 'pi', startedBy: 'daemon', hostPid: 4242 };
     const spawnWin = (extra: Record<string, unknown> = {}) =>
@@ -620,7 +627,7 @@ describe('daemon pi spawn', () => {
 
       const [directory, piArgs, env] = mocks.startPiConsole.mock.calls[0];
       expect(directory).toBe(String.raw`C:\work\project`);
-      expect(piArgs).toEqual(['--happy', '-e', EXTENSION, '--model', 'openai/gpt-5', '--thinking', 'high']);
+      expect(piArgs).toEqual(['--happy', '--approve', '-e', EXTENSION, '--model', 'openai/gpt-5', '--thinking', 'high']);
       expect(env).toMatchObject({ HAPPY_STARTED_BY: 'daemon', HAPPY_HOME_DIR: '/test-home', HAPPY_SERVER_URL: 'http://test.invalid', FOO: 'bar' });
       expect(mocks.spawnInTmux).not.toHaveBeenCalled();
       expect(mocks.children()).toHaveLength(0);

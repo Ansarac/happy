@@ -44,6 +44,13 @@ import { isSamePiDirectory, piRunsInConsole, PI_CONSOLE_TITLE, startPiConsole } 
 import { hasPersistedProcessConflict, isPidAlive, machineBootTimeMs } from './sessionLiveness';
 
 const PI_DEFAULT_TMUX_SESSION = 'happy';
+/**
+ * Flags every daemon-started pi gets. `--approve` trusts the project for this process: nobody
+ * is at the tmux window to answer pi's trust prompt, which comes before session_start, so an
+ * untrusted folder with project resources (.agents/skills, .pi/...) never reached Happy.
+ * The folder is one the user chose in the app.
+ */
+const PI_DAEMON_FLAGS = ['--happy', '--approve'];
 const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 /**
@@ -379,7 +386,7 @@ export async function startDaemon(): Promise<void> {
           resolve({
             type: 'error',
             errorMessage: `Session webhook timeout for PID ${pid} (tmux)` + (spawnedAgent === 'pi'
-              ? `. If pi started but never reported to Happy, pi-happy is probably not installed: run \`${PI_HAPPY_INSTALL_COMMAND}\`${failureHint}`
+              ? `. If pi started but never reported to Happy, it may be waiting for input in its tmux window (\`tmux attach -t ${tmuxSessionName}\`), or pi-happy is not installed: run \`${PI_HAPPY_INSTALL_COMMAND}\`${failureHint}`
               : '')
           });
         }, 15_000); // Same timeout as regular sessions
@@ -461,7 +468,7 @@ export async function startDaemon(): Promise<void> {
       const ticketEnv = issuePiTicketEnv(spawnRecord);
       // The ticket keys are scoped to this launch: pass them to the sanitizer so
       // its `unset` keeps them for this window and clears them everywhere else.
-      const piCommand = `pi --happy${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`;
+      const piCommand = `pi ${PI_DAEMON_FLAGS.join(' ')}${extensionPath ? ` -e ${shellescape(extensionPath)}` : ''}${piArgs.map((arg) => ` ${arg}`).join('')}`;
       // With the sandbox on, pi runs under `happy sandbox exec`: that node process
       // is the pane's process (exec replaces the shell), so its pid is the tracked
       // pid, and it forwards SIGTERM/SIGHUP to the wrapped tree. It is started
@@ -517,7 +524,7 @@ export async function startDaemon(): Promise<void> {
       extensionPath: string | undefined,
     ): Promise<SpawnSessionResult> => {
       const piArgs = [
-        '--happy',
+        ...PI_DAEMON_FLAGS,
         ...(extensionPath ? ['-e', extensionPath] : []),
         ...buildPiDefaultArgs(options, (value) => value),
       ];
