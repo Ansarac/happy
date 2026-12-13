@@ -116,9 +116,12 @@ pi's git sources take a whole repository, not a subdirectory, hence the split.
 
 ### Started from the app
 
-The daemon runs `exec pi --happy [--model …] [--thinking …]` in the tmux
+The daemon runs `exec pi --happy --approve [--model …] [--thinking …]` in the tmux
 session `happy` (pi is a TUI; without tmux it refuses) and refuses when
-`pi list` lacks pi-happy. On Windows, which has no tmux, it opens pi in a
+`pi list` lacks pi-happy. `--approve` because nobody answers pi's project-trust
+prompt in that window, and it comes before `session_start`. A pi that has not
+reported within 15 s is stopped (its window killed) and the app gets the
+window's last lines. On Windows, which has no tmux, it opens pi in a
 console window titled `pi (Happy)` instead (`happy-cli/src/daemon/piConsole.ts`):
 `start` yields no pid, so the daemon adopts the pid of the first webhook from a
 daemon-started pi (`startedBy: 'daemon'`) whose path is the requested folder. A daemon-spawned pi may replace its tracked session on
