@@ -31,7 +31,7 @@ import {
   type InboundUserMessageCallback,
   type UpdateMetadataOptions,
 } from './offline-stub';
-import { transcribe } from './transcribe';
+import { transcribe, type TokenSource } from './transcribe';
 import { ConnectionState } from './types';
 import { AsyncLock } from '../vendor/async-lock';
 import { describeError, logger } from '../vendor/logger';
@@ -67,6 +67,8 @@ export type HappySessionClientConfig = {
   cwd?: string;
   onShutdown?: () => void | Promise<void>;
   onAbort?: () => void | Promise<void>;
+  /** Phone dictation's Databricks key when DATABRICKS_TOKEN is unset: pi's `databricks` provider key. */
+  getTranscribeToken?: TokenSource;
   onSessionSwap?: (client: HappySessionClient) => void | Promise<void>;
   healthCheck?: () => Promise<void>;
   initialReconnectDelayMs?: number;
@@ -358,7 +360,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
     // Phone dictation: the request is sealed with the session key; transcribe() never throws.
     this.rpcHandlerManager.registerHandler('transcribe', async (request: unknown) => {
       try {
-        return await transcribe(request);
+        return await transcribe(request, options.getTranscribeToken);
       } catch {
         return { success: false, error: 'Transcription failed' };
       }
@@ -442,6 +444,7 @@ export class HappySessionClient extends EventEmitter implements HappySessionClie
         cwd: config.cwd,
         onShutdown: config.onShutdown,
         onAbort: config.onAbort,
+        getTranscribeToken: config.getTranscribeToken,
       });
     } catch (error) {
       logger.debug('[HappySessionClient] failed to create session', describeError(error));

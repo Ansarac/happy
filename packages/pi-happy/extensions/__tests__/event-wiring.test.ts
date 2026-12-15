@@ -597,6 +597,34 @@ describe('pi-happy event wiring', () => {
         expectArchived(first!);
       });
 
+      it("phone dictation asks the live ctx's pi for the databricks key, and nothing between sessions", async () => {
+        configure();
+        queueClients(1);
+        const old = createPiApiStub();
+        const oldKey = vi.fn(async () => 'old-key');
+        const oldCtx = createContext({ modelRegistry: { getAvailable: () => [], getApiKeyForProvider: oldKey } });
+
+        piHappyExtension(old.pi);
+        await old.handlers.session_start?.({ reason: 'startup' }, oldCtx);
+        const clientConfig = mockCreateWithOfflineFallback.mock.calls[0]![1];
+        expect(await clientConfig.getTranscribeToken()).toBe('old-key');
+        expect(oldKey).toHaveBeenCalledWith('databricks');
+
+        await old.handlers.session_shutdown?.({ reason: 'reload' }, oldCtx);
+        expect(await clientConfig.getTranscribeToken()).toBeUndefined();
+
+        const fresh = createPiApiStub();
+        const newCtx = createContext({ modelRegistry: { getAvailable: () => [], getApiKeyForProvider: async () => 'new-key' } });
+        piHappyExtension(fresh.pi);
+        await fresh.handlers.session_start?.({ reason: 'reload' }, newCtx);
+        expect(await clientConfig.getTranscribeToken()).toBe('new-key');
+        expect(oldKey).toHaveBeenCalledTimes(1);
+
+        // A pi without getApiKeyForProvider has no key to give.
+        newCtx.modelRegistry = { getAvailable: () => [] };
+        expect(await clientConfig.getTranscribeToken()).toBeUndefined();
+      });
+
       it.each(['new', 'resume', 'fork'] as const)(
         '%s: the new factory archives the Happy session the old factory created',
         async reason => {

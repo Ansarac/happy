@@ -8,6 +8,8 @@
 
 - **A sandboxed pi knows it is sandboxed.** When `HAPPY_SANDBOX_INFO` (set by the Happy sandbox) is present and valid, pi-happy appends a short note to the system prompt on every run (what is writable, unreadable and blocked, and not to work around it), with or without `--happy`, and publishes `metadata.sandbox` (`enabled`, `sessionIsolation`, `networkMode`, `workspaceRoot`, ...) so the app shows the sandbox as enabled.
 
+- **Phone dictation without `DATABRICKS_TOKEN` in the environment.** When it is unset, pi-happy asks pi for the key of its `databricks` provider (`modelRegistry.getApiKeyForProvider`, through the live ctx), so a key pi reads from `auth.json` or a `!command` works too and need not be exported to every process. The lookup counts against the 27 s budget. A pi without that method behaves as before; with no key at all the app is told `No Databricks key on the computer (DATABRICKS_TOKEN or pi's databricks provider)`.
+
 ### Fixed
 
 - **A terminal `pi --happy` reports to a current daemon again.** `/session-started` now carries `Authorization: Bearer <controlToken>` from `daemon.control.json` (the file current daemons write; `daemon.state.json` is read as a fallback); without it a daemon that authenticates its control routes answered 401 and the session was never tracked.

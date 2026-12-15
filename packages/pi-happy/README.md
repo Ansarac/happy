@@ -108,7 +108,7 @@ Environment variables, read when a clip arrives:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DATABRICKS_TOKEN` | unset | Required. Without it the app is told `DATABRICKS_TOKEN is not set on the computer` |
+| `DATABRICKS_TOKEN` | unset | The key. Unset: the key pi holds for its `databricks` provider (from `auth.json` or a `!command` too, so it need not be exported). With neither, the app is told `No Databricks key on the computer (DATABRICKS_TOKEN or pi's databricks provider)` |
 | `DATABRICKS_GEMINI_BASE` | the Databricks AI gateway for Gemini | Base URL of the Gemini API |
 | `DATABRICKS_STT_MODEL` | `model_service.models.1adp-gemini-4-carbon` | Model tried first |
 | `DATABRICKS_STT_FALLBACK_MODEL` | `model_service.models.1adp-gemini-4-hydrogen` | Model tried once if the first fails; `""` for none |
