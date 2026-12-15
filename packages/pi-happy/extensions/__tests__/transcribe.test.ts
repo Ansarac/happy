@@ -214,13 +214,81 @@ describe('transcribe', () => {
   });
 
   describe('token', () => {
+    const NO_TOKEN = "No Databricks key on the computer (DATABRICKS_TOKEN or pi's databricks provider)";
+
     it('reports a missing token without a network call', async () => {
       delete process.env.DATABRICKS_TOKEN;
       expect(await transcribe({ audio: AUDIO, mimeType: 'audio/mp4' })).toEqual({
         success: false,
-        error: 'DATABRICKS_TOKEN is not set on the computer',
+        error: NO_TOKEN,
       });
       expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it("uses pi's databricks key when DATABRICKS_TOKEN is unset", async () => {
+      delete process.env.DATABRICKS_TOKEN;
+      const getToken = vi.fn(async () => 'pi-key');
+      mockPost.mockResolvedValueOnce(ok([{ text: 'hi' }]));
+      expect(await transcribe({ audio: AUDIO, mimeType: 'audio/mp4' }, getToken)).toEqual({
+        success: true,
+        text: 'hi',
+        model: MAIN,
+      });
+      expect(getToken).toHaveBeenCalledTimes(1);
+      expect(mockPost.mock.calls[0]![2].headers.Authorization).toBe('Bearer pi-key');
+    });
+
+    it('prefers DATABRICKS_TOKEN and then does not ask pi', async () => {
+      const getToken = vi.fn(async () => 'pi-key');
+      mockPost.mockResolvedValueOnce(ok([{ text: 'hi' }]));
+      await transcribe({ audio: AUDIO, mimeType: 'audio/mp4' }, getToken);
+      expect(getToken).not.toHaveBeenCalled();
+      expect(mockPost.mock.calls[0]![2].headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    });
+
+    it('treats an empty or failing lookup as no key, without a network call or the error text', async () => {
+      delete process.env.DATABRICKS_TOKEN;
+      expect(await transcribe({ audio: AUDIO, mimeType: 'audio/mp4' }, async () => '')).toEqual({
+        success: false,
+        error: NO_TOKEN,
+      });
+      const failing = async () => {
+        throw new Error(`lookup failed for ${TOKEN}`);
+      };
+      expect(await transcribe({ audio: AUDIO, mimeType: 'audio/mp4' }, failing)).toEqual({
+        success: false,
+        error: NO_TOKEN,
+      });
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('takes the time of the lookup out of the 27 s budget, and gives up under 8 s', async () => {
+      delete process.env.DATABRICKS_TOKEN;
+      const now = vi.spyOn(Date, 'now');
+      try {
+        now.mockReturnValue(1_000_000);
+        const slow = async () => {
+          now.mockReturnValue(1_000_000 + 5_000);
+          return 'pi-key';
+        };
+        mockPost.mockResolvedValueOnce(ok([{ text: 'hi' }]));
+        await transcribe({ audio: AUDIO, mimeType: 'audio/mp4' }, slow);
+        expect(mockPost.mock.calls[0]![2].timeout).toBe(22_000);
+
+        mockPost.mockReset();
+        now.mockReturnValue(2_000_000);
+        const tooSlow = async () => {
+          now.mockReturnValue(2_000_000 + 20_000);
+          return 'pi-key';
+        };
+        expect(await transcribe({ audio: AUDIO, mimeType: 'audio/mp4' }, tooSlow)).toEqual({
+          success: false,
+          error: 'Finding the Databricks key took too long',
+        });
+        expect(mockPost).not.toHaveBeenCalled();
+      } finally {
+        now.mockRestore();
+      }
     });
 
     it('never puts the token, headers or audio in an error, even from an axios error', async () => {

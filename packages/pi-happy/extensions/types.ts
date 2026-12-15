@@ -60,6 +60,8 @@ export interface PiHappyModelLike {
 
 export interface PiHappyModelRegistryLike {
   getAvailable(): readonly PiHappyModelLike[];
+  /** A provider's resolved API key (auth.json, `!command`, environment); undefined when it has none. */
+  getApiKeyForProvider?(provider: string): Promise<string | undefined>;
 }
 
 export interface PiHappyScopedModelLike {

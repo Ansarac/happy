@@ -37,8 +37,9 @@ Response:
 
 ## Transcription (`pi-happy` and `happy-cli` daemon)
 
-Same environment and behaviour as dictate.ts: `DATABRICKS_TOKEN` (required),
-`DATABRICKS_GEMINI_BASE`, `DATABRICKS_STT_MODEL` (default carbon),
+Same environment and behaviour as dictate.ts: `DATABRICKS_TOKEN` (required by
+the daemon; pi-happy without it uses the key pi holds for its `databricks`
+provider), `DATABRICKS_GEMINI_BASE`, `DATABRICKS_STT_MODEL` (default carbon),
 `DATABRICKS_STT_FALLBACK_MODEL` (default hydrogen, `""` = none),
 `DATABRICKS_STT_THINKING` (default `low`, `""` = none), the same prompt, the
 main model then the fallback once on error, all within 27 s (happy-server

@@ -5,9 +5,11 @@
  * dictate.ts (native generateContent with inlineData; the OpenAI-style route is
  * a 400 for Gemini audio). HTTP goes through axios so https_proxy is honoured.
  *
- * Env, read at call time: DATABRICKS_TOKEN (required), DATABRICKS_GEMINI_BASE,
+ * Env, read at call time: DATABRICKS_TOKEN, DATABRICKS_GEMINI_BASE,
  * DATABRICKS_STT_MODEL, DATABRICKS_STT_FALLBACK_MODEL ("" = none),
- * DATABRICKS_STT_THINKING ("" = none).
+ * DATABRICKS_STT_THINKING ("" = none). Without DATABRICKS_TOKEN the key is the
+ * one pi holds for its `databricks` provider (`getToken`), so a key pi reads from
+ * auth.json or a `!command` need not be in the environment.
  *
  * Errors returned (and logged) are short strings: never the token, headers or
  * audio, and never an error object (an AxiosError carries the Authorization header).
@@ -30,6 +32,10 @@ const DEFAULT_BASE = 'https://dbc-b40437c6-87d6.cloud.databricks.com/ai-gateway/
 const DEFAULT_MODEL = 'model_service.models.1adp-gemini-4-carbon';
 const DEFAULT_FALLBACK = 'model_service.models.1adp-gemini-4-hydrogen';
 const ERROR_BODY_LIMIT = 200;
+const NO_TOKEN = "No Databricks key on the computer (DATABRICKS_TOKEN or pi's databricks provider)";
+
+/** The key pi holds for its `databricks` provider; undefined when it has none. */
+export type TokenSource = () => Promise<string | undefined>;
 
 const PROMPT =
   'Transcribe the speech verbatim. Return only the transcript, no commentary; ' +
@@ -133,23 +139,43 @@ async function geminiTranscribe(
     .trim();
 }
 
+/** A failing lookup counts as no key; its error is not returned (it may name the key). */
+async function lookUpToken(getToken: TokenSource): Promise<string | undefined> {
+  try {
+    return (await getToken()) || undefined;
+  } catch (error) {
+    logger.debug('[transcribe] key lookup failed', describeError(error));
+    return undefined;
+  }
+}
+
 /** Main model, then the fallback once on an error. An empty transcript is not an error. */
-export async function transcribe(request: unknown): Promise<TranscribeResult> {
+export async function transcribe(request: unknown, getToken?: TokenSource): Promise<TranscribeResult> {
   try {
     const valid = validate(request);
     if (typeof valid === 'string') {
       return { success: false, error: valid };
     }
-    const token = process.env.DATABRICKS_TOKEN;
+    // The key lookup (pi may run a `!command`) comes out of the same budget.
+    let budget = BUDGET_MS;
+    let token = process.env.DATABRICKS_TOKEN;
+    if (!token && getToken) {
+      const started = Date.now();
+      token = await lookUpToken(getToken);
+      budget -= Date.now() - started;
+    }
     if (!token) {
-      return { success: false, error: 'DATABRICKS_TOKEN is not set on the computer' };
+      return { success: false, error: NO_TOKEN };
+    }
+    if (budget < MIN_FALLBACK_MS) {
+      return { success: false, error: 'Finding the Databricks key took too long' };
     }
 
     const model = process.env.DATABRICKS_STT_MODEL ?? DEFAULT_MODEL;
     const fallback = process.env.DATABRICKS_STT_FALLBACK_MODEL ?? DEFAULT_FALLBACK;
-    const deadline = Date.now() + BUDGET_MS;
+    const deadline = Date.now() + budget;
     try {
-      const text = await geminiTranscribe(model, valid.audio, valid.mimeType, token, BUDGET_MS);
+      const text = await geminiTranscribe(model, valid.audio, valid.mimeType, token, budget);
       return { success: true, text, model };
     } catch (first) {
       const firstMessage = (first as Error).message;

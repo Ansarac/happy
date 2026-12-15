@@ -456,6 +456,8 @@ async function connectNewSession(
       cwd: ctx.cwd,
       onAbort: () => live.getCtx().abort(),
       onShutdown: () => killPiSession(live.getCtx()),
+      getTranscribeToken: async () =>
+        live.isLive() ? live.getCtx().modelRegistry?.getApiKeyForProvider?.('databricks') : undefined,
       onSessionSwap: async recovered => {
         if (!created.stub || runtime.client !== created.stub) {
           return;

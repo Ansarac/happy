@@ -260,6 +260,36 @@ describe('HappySessionClient', () => {
     }
   });
 
+  it('answers transcribe with the key from getTranscribeToken when DATABRICKS_TOKEN is unset', async () => {
+    const saved = process.env.DATABRICKS_TOKEN;
+    delete process.env.DATABRICKS_TOKEN;
+    try {
+      const session = makeSession();
+      const client = new HappySessionClient(makeLegacyCredentials(), 'https://server.test', session, {
+        cwd: '/tmp/project',
+        getTranscribeToken: async () => 'pi-key',
+      });
+      mockAxiosPost.mockResolvedValueOnce({
+        status: 200,
+        data: JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hello' }] } }] }),
+      });
+
+      const response = await client.rpcHandlerManager.handleRequest({
+        method: `${session.id}:transcribe`,
+        params: encryptContent(session, { audio: Buffer.from('audio').toString('base64'), mimeType: 'audio/mp4' }),
+      });
+
+      expect(decrypt(session.encryptionKey, session.encryptionVariant, decodeBase64(response))).toMatchObject({
+        success: true,
+        text: 'hello',
+      });
+      expect(mockAxiosPost.mock.calls[0]![2].headers.Authorization).toBe('Bearer pi-key');
+    } finally {
+      if (saved === undefined) delete process.env.DATABRICKS_TOKEN;
+      else process.env.DATABRICKS_TOKEN = saved;
+    }
+  });
+
   it('encrypts outbound session protocol messages and routes fetched user messages', async () => {
     const credentials = makeLegacyCredentials();
     const session = makeSession();
