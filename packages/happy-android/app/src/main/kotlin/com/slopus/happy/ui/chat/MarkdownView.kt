@@ -378,6 +378,11 @@ private fun SpansText(
     modifier: Modifier = Modifier,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
     displayMath: Boolean = false,
+    /**
+     * The width formulas have, in pixels, where the caller knows it. Without it they subcompose to learn it,
+     * which throws under a parent that measures intrinsics, as a table's row does.
+     */
+    room: Float? = null,
 ) {
     if (spans.none { it.math != null }) {
         SpanTextRun(spans, style, color, modifier, onLayout)
@@ -404,8 +409,7 @@ private fun SpansText(
     }
     val density = LocalDensity.current
     val size = if (style.fontSize == TextUnit.Unspecified) MarkdownSpec.text.fontSize else style.fontSize
-    BoxWithConstraints(modifier) {
-        val room = constraints.maxWidth.toFloat()
+    val content: @Composable (Float) -> Unit = { room ->
         val display = remember(math, resolved) { resolved.keys.filter { math[it]?.display == true } }
         val inline = remember(resolved, display, density, size, room) {
             resolved.mapNotNull { (index, list) ->
@@ -441,6 +445,8 @@ private fun SpansText(
             }
         }
     }
+    if (room != null) Box(modifier) { content(room) }
+    else BoxWithConstraints(modifier) { content(constraints.maxWidth.toFloat()) }
 }
 
 private fun Map<Int, InlineTextContent>.forRun(start: Int, end: Int) =
@@ -1020,6 +1026,7 @@ private fun TableBlock(table: MarkdownBlock.Table) {
 @Composable
 private fun TableRow(cells: List<List<MarkdownSpan>>, widths: List<Dp>, header: Boolean, divider: Boolean, head: Color, line: Color) {
     val colors = HappyTheme.colors
+    val density = LocalDensity.current
     Column {
         Row(modifier = Modifier.height(IntrinsicSize.Min)) {
             cells.forEachIndexed { index, spans ->
@@ -1034,6 +1041,7 @@ private fun TableRow(cells: List<List<MarkdownSpan>>, widths: List<Dp>, header: 
                         spans = spans,
                         style = if (header) MarkdownSpec.tableHeaderText else MarkdownSpec.tableCellText,
                         color = colors.text,
+                        room = with(density) { (widths[index].roundToPx() - 2 * MarkdownSpec.tableCellPaddingH.roundToPx()).toFloat() },
                     )
                 }
                 if (index < cells.lastIndex) Box(Modifier.width(1.dp).fillMaxHeight().background(line))
