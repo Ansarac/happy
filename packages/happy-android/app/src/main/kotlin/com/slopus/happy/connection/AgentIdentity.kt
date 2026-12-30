@@ -12,6 +12,13 @@ data class AgentInfo(
     val daemonVersion: String? = null,
     val protocol: Int? = null,
     val avatar: NodeAvatar = NodeAvatar.Unchanged,
+    /**
+     * `config.node.avatar` where it is an icon, art or emoji (`capabilities.entityAvatarsEverywhere`):
+     * how it stands on its tile; null for a picture or none.
+     */
+    val face: JsonObject? = null,
+    /** `config.node.canEdit`: the person may change the server's picture; null from an older server. */
+    val canEdit: Boolean? = null,
     /** Health's `capabilities.webSocketTunnels` (edge SSO): tunnels go over WebSockets instead of CONNECT. */
     val webSocketTunnels: Boolean = false,
     /** Health's `instanceId`: the installation's, which external links are locked to (edge SSO §7). Null from an older daemon. */
@@ -20,6 +27,8 @@ data class AgentInfo(
     val search: Boolean = false,
     /** Health's `capabilities.plugins`: the connection has plugins to list. */
     val plugins: Boolean = false,
+    /** Whether this server advertises Spaces. */
+    val spaces: Boolean = false,
     /** Health's `capabilities.pipelines`: a Happy Cloud server with pipelines to list. */
     val pipelines: Boolean = false,
     /** Health's `capabilities.features`: feature plugins, `GET /v0/features` and `features.updated`; without it every feature is available. */
@@ -32,6 +41,14 @@ data class AgentInfo(
     val systemMonitorSurfaces: Boolean = false,
     /** Health's `capabilities.hostSystemMonitor`: `GET /v0/system-monitor` reads the machine with no Surface. */
     val hostSystemMonitor: Boolean = false,
+    /** Health's `capabilities.taskDrafts`: `POST /v0/tasks` takes `draft: true`, a private task made before its first message. */
+    val taskDrafts: Boolean = false,
+    /** Health's `capabilities.privateTasks`: new work may be made private, its owner's alone, with a self-destruct timer. */
+    val privateTasks: Boolean = false,
+    /** Health's `capabilities.pushRegistrations`; null when health wasn't read, and what is known stays. */
+    val pushRegistrations: Boolean? = null,
+    /** Health's `capabilities.calls`: the server has Happy Calls (shown only with `voice_calls` among the config's `featureFlags` too). */
+    val calls: Boolean = false,
 )
 
 /** What `/v0/node/avatar` answered. The ETag, not the ThumbHash, says which bytes these are. */
@@ -49,6 +66,10 @@ sealed interface NodeAvatar {
  * or 403 means the phone was removed on the agent:
  * [AgentConnectionException.Reason.Revoked].
  */
+/** Whether [avatar], an entity's `avatar`, is an icon, art or emoji rather than a picture. */
+internal fun isFace(avatar: JsonObject): Boolean =
+    (avatar["kind"] as? kotlinx.serialization.json.JsonPrimitive)?.content in setOf("icon", "art", "emoji")
+
 object AgentIdentity {
     /** The oldest daemon protocol the phone talks to. */
     const val MIN_PROTOCOL = 27
@@ -57,10 +78,15 @@ object AgentIdentity {
     private const val MAX_AVATAR_BYTES = 8 * 1024 * 1024
 
     @Serializable private class Version(val protocol: Int, val daemon: String? = null)
-    @Serializable private class Capabilities(val webSocketTunnels: Boolean = false, val search: Boolean = false, val plugins: Boolean = false, val pipelines: Boolean = false, val features: Boolean = false, val providerSignIn: Boolean = false, val artifactImages: Boolean = false, val systemMonitorSurfaces: Boolean = false, val hostSystemMonitor: Boolean = false)
+    @Serializable private class Capabilities(val webSocketTunnels: Boolean = false, val search: Boolean = false, val plugins: Boolean = false, val spaces: Boolean = false, val pipelines: Boolean = false, val features: Boolean = false, val providerSignIn: Boolean = false, val artifactImages: Boolean = false, val systemMonitorSurfaces: Boolean = false, val hostSystemMonitor: Boolean = false, val pushRegistrations: Boolean = false, val taskDrafts: Boolean = false, val privateTasks: Boolean = false, val calls: Boolean = false)
     @Serializable private class Health(val ready: Boolean, val version: Version, val capabilities: Capabilities? = null, val instanceId: String? = null)
-    @Serializable private class Avatar(val thumbhash: String? = null)
-    @Serializable private class Node(val name: String, val avatar: Avatar? = null)
+    @Serializable private class Node(val name: String, val avatar: JsonObject? = null, val canEdit: Boolean? = null) {
+        val thumbhash: String? get() = (avatar?.get("thumbhash") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+        /** An icon, art or emoji, as [AgentInfo.face] keeps it. */
+        val face: JsonObject? get() = avatar?.takeIf(::isFace)
+        /** An emoji has no picture to read: `GET /v0/node/avatar` answers 404. */
+        val emoji: Boolean get() = face?.let { (it["kind"] as? kotlinx.serialization.json.JsonPrimitive)?.content } == "emoji"
+    }
     @Serializable private class Config(val node: Node? = null)
     @Serializable private class ConfigResponse(val config: Config)
 
@@ -92,12 +118,14 @@ object AgentIdentity {
         if (node != null && name == null) throw AgentConnectionException(AgentConnectionException.Reason.InvalidResponse)
         return AgentInfo(
             name = name ?: fallbackName,
-            thumbhash = node?.avatar?.thumbhash,
+            thumbhash = node?.thumbhash,
+            face = node?.face,
+            canEdit = node?.canEdit,
             daemonVersion = health.version.daemon,
             protocol = health.version.protocol,
             avatar = when {
                 node == null -> NodeAvatar.Unchanged
-                node.avatar == null -> NodeAvatar.None
+                node.avatar == null || node.emoji -> NodeAvatar.None
                 else -> avatar(requester, etag, oauth)
             },
             webSocketTunnels = health.capabilities?.webSocketTunnels == true,
@@ -105,12 +133,17 @@ object AgentIdentity {
             instanceId = health.instanceId?.takeIf(com.slopus.happy.agent.HappyUrls::isInstanceId),
             search = health.capabilities?.search == true,
             plugins = health.capabilities?.plugins == true,
+            spaces = health.capabilities?.spaces == true,
             pipelines = health.capabilities?.pipelines == true,
             features = health.capabilities?.features == true,
             providerSignIn = health.capabilities?.providerSignIn == true,
             artifactImages = health.capabilities?.artifactImages == true,
             systemMonitorSurfaces = health.capabilities?.systemMonitorSurfaces == true,
             hostSystemMonitor = health.capabilities?.hostSystemMonitor == true,
+            taskDrafts = health.capabilities?.taskDrafts == true,
+            privateTasks = health.capabilities?.privateTasks == true,
+            pushRegistrations = health.capabilities?.pushRegistrations == true,
+            calls = health.capabilities?.calls == true,
         )
     }
 
@@ -120,7 +153,7 @@ object AgentIdentity {
      */
     internal suspend fun avatar(requester: Requester, etag: String?, oauth: Boolean): NodeAvatar {
         val image = try {
-            requester.request("GET", "/v0/node/avatar", etag?.let { mapOf("If-None-Match" to it) } ?: emptyMap(), RequestCategory.File)
+            requester.request("GET", "/v0/node/avatar", etag?.let { mapOf("If-None-Match" to it) } ?: emptyMap(), RequestCategory.Picture)
         } catch (e: CancellationException) {
             throw e
         } catch (e: AgentConnectionException) {
@@ -152,20 +185,27 @@ object AgentIdentity {
         if (node != null && name == null) throw AgentConnectionException(AgentConnectionException.Reason.InvalidResponse)
         return AgentInfo(
             name = name ?: fallbackName,
-            thumbhash = node?.avatar?.thumbhash,
+            thumbhash = node?.thumbhash,
+            face = node?.face,
+            canEdit = node?.canEdit,
             daemonVersion = state?.version?.daemon,
             protocol = state?.version?.protocol,
-            avatar = if (node != null && node.avatar == null) NodeAvatar.None else NodeAvatar.Unchanged,
+            avatar = if (node != null && (node.avatar == null || node.emoji)) NodeAvatar.None else NodeAvatar.Unchanged,
             webSocketTunnels = state?.capabilities?.webSocketTunnels == true,
             instanceId = state?.instanceId?.takeIf(com.slopus.happy.agent.HappyUrls::isInstanceId),
             search = state?.capabilities?.search == true,
             plugins = state?.capabilities?.plugins == true,
+            spaces = state?.capabilities?.spaces == true,
             pipelines = state?.capabilities?.pipelines == true,
             features = state?.capabilities?.features == true,
             providerSignIn = state?.capabilities?.providerSignIn == true,
             artifactImages = state?.capabilities?.artifactImages == true,
             systemMonitorSurfaces = state?.capabilities?.systemMonitorSurfaces == true,
             hostSystemMonitor = state?.capabilities?.hostSystemMonitor == true,
+            taskDrafts = state?.capabilities?.taskDrafts == true,
+            privateTasks = state?.capabilities?.privateTasks == true,
+            pushRegistrations = state?.let { it.capabilities?.pushRegistrations == true },
+            calls = state?.capabilities?.calls == true,
         )
     }
 

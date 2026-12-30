@@ -6,13 +6,19 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
@@ -20,6 +26,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +43,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -64,8 +73,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -76,6 +89,7 @@ import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.components.PageBackHandler
 import com.slopus.happy.ui.components.glassBlurs
 import com.slopus.happy.ui.theme.HappyTheme
+import com.slopus.happy.ui.theme.happyTextStyle
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -89,6 +103,8 @@ import kotlinx.coroutines.launch
  * Telegram's `ContextControllerExtractedPresentationNode`): its numbers.
  */
 object MessageLiftSpec {
+    /** Past this many lines a message is selected as one plain text, its Markdown as written. */
+    const val MAX_SELECTABLE_LINES = 1_000
     /** `contentActionsSpacing`: the menu this far under the message. */
     val spacing = 7.dp
     val topInset = 8.dp
@@ -131,6 +147,13 @@ object MessageLiftSpec {
     /** An answer lifts on a card, 8 in from the row's sides. */
     val cardInset = 8.dp
     val cardRadius = 18.dp
+
+    /** The emoji row over the menu: a 44 high pill, 4 in, each emoji 22 on a 36 cell, the reader's own on a filled circle; 8 over the menu. */
+    val reactionsHeight = 44.dp
+    val reactionsInset = 4.dp
+    val reactionCell = 36.dp
+    val reactionEmoji = happyTextStyle(fontSize = 22, lineHeight = 28)
+    val reactionsGap = 8.dp
 }
 
 object MessageLiftTags {
@@ -139,6 +162,8 @@ object MessageLiftTags {
     const val MENU = "messageLift.menu"
     const val COPY = "messageLift.copy"
     const val SELECT = "messageLift.select"
+    const val REACTIONS = "messageLift.reactions"
+    fun reaction(emoji: String) = "messageLift.reaction.$emoji"
 }
 
 /**
@@ -192,6 +217,10 @@ class MessageLift {
         internal val card: Boolean,
         internal val selectable: @Composable () -> Unit,
         internal val select: LiftSelection? = null,
+        /** The emoji row over the menu; null where the message takes no reactions. */
+        val reactions: LiftReactions? = null,
+        /** It has words to copy and select; a sticker has none, and its menu offers neither. */
+        val words: Boolean = true,
     )
 
     var lifted by mutableStateOf<Lifted?>(null)
@@ -235,10 +264,25 @@ class MessageLift {
 
 val LocalMessageLift = staticCompositionLocalOf<MessageLift?> { null }
 
+/**
+ * What a held message offers besides Copy and Select, provided around its row ([LocalLiftExtras]):
+ * the row's message's own [actions] (Copy link, Pin) after the row's, and its [reactions].
+ */
+class LiftExtras(val actions: List<CopyMenuAction> = emptyList(), val reactions: LiftReactions? = null)
+
+/** The emoji a held message offers ([LiftExtras.reactions]): [mine] are the reader's own as it is held, a tap on one toggles it. */
+class LiftReactions(val emoji: List<String>, val mine: () -> Set<String>, val onToggle: (String) -> Unit)
+
+/** Holds the message something tappable is part of (a reply's quote): its own tap would keep the hold from the bubble. Null outside a bubble that lifts. */
+internal val LocalMessageHold = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
+
+val LocalLiftExtras = androidx.compose.runtime.compositionLocalOf<LiftExtras?> { null }
+
 /** A row that can lift: where it is, and its drawing ([liftSource]). */
 @Stable
 class LiftSource internal constructor(private val key: String, private val lift: MessageLift, internal val layer: GraphicsLayer) {
     internal var coordinates: LayoutCoordinates? = null
+    internal var extras: LiftExtras? = null
 
     internal fun hides(): Boolean = lift.hides(key)
 
@@ -246,10 +290,14 @@ class LiftSource internal constructor(private val key: String, private val lift:
      * Lifts the row: [text] is what Copy takes; [selectable] lays its words
      * out to select, as wide as the row; Select takes [select], or all of it.
      */
-    fun lift(text: String, actions: List<CopyMenuAction> = emptyList(), card: Boolean = false, select: LiftSelection? = null, selectable: @Composable () -> Unit) {
+    fun lift(text: String, actions: List<CopyMenuAction> = emptyList(), card: Boolean = false, select: LiftSelection? = null, words: Boolean = true, selectable: @Composable () -> Unit) {
         val at = coordinates?.takeIf { it.isAttached } ?: return
-        lift.open(MessageLift.Lifted(key, layer, Rect(at.positionInRoot(), at.size.toSize()), text, actions, card, selectable, select))
+        val extras = extras
+        lift.open(MessageLift.Lifted(key, layer, Rect(at.positionInRoot(), at.size.toSize()), text, actions + extras?.actions.orEmpty(), card, selectable, select, extras?.reactions, words))
     }
+
+    /** Whether a hold without words ([lift]'s `words`) would open on anything: its [actions], its message's or its reactions. */
+    fun offers(actions: List<CopyMenuAction>): Boolean = actions.isNotEmpty() || extras?.actions?.isNotEmpty() == true || extras?.reactions != null
 }
 
 /**
@@ -263,7 +311,8 @@ class LiftSelection(val text: String, val occurrence: Int, val range: TextRange)
 fun rememberLiftSource(key: String): LiftSource? {
     val lift = LocalMessageLift.current ?: return null
     val layer = rememberGraphicsLayer()
-    return remember(key, lift, layer) { LiftSource(key, lift, layer) }
+    val extras = LocalLiftExtras.current
+    return remember(key, lift, layer) { LiftSource(key, lift, layer) }.also { it.extras = extras }
 }
 
 /**
@@ -362,7 +411,9 @@ fun BoxScope.MessageLiftOverlay(lift: MessageLift) {
                         .drawBehind {
                             if (selecting) return@drawBehind
                             if (lifted.card) drawCard(colors.surface, shadow, lift.backdrop.value)
-                            clipRect {
+                            // Whole, what it draws past its box (a sticker's shadow) shows as it did in its row.
+                            if (placed[0].viewport.height >= lifted.source.height) drawLayer(lifted.layer)
+                            else clipRect {
                                 translate(0f, -placed[0].offset - scrolled) { drawLayer(lifted.layer) }
                             }
                         },
@@ -371,7 +422,25 @@ fun BoxScope.MessageLiftOverlay(lift: MessageLift) {
                 }
             },
             {
-                if (!selecting) LiftMenu(
+                if (!selecting) Column(
+                    horizontalAlignment = if (lifted.source.center.x <= LocalWindowInfo.current.containerSize.width / 2f) Alignment.Start else Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(MessageLiftSpec.reactionsGap),
+                    modifier = Modifier.graphicsLayer {
+                        // Telegram's menu fades in over 0.05 s and grows out of the message's edge from 0.01.
+                        alpha = menuIn.value.coerceIn(0f, 1f)
+                        val s = lerp(0.01f, 1f, menuIn.value.coerceAtLeast(0f))
+                        scaleX = s
+                        scaleY = s
+                        transformOrigin = TransformOrigin(if (placed[0].menu.left <= placed[0].viewport.left + 1f) 0f else 1f, 0f)
+                    },
+                ) {
+                    lifted.reactions?.let { reactions ->
+                        LiftReactionRow(reactions) { emoji ->
+                            lift.close()
+                            reactions.onToggle(emoji)
+                        }
+                    }
+                    LiftMenu(
                     lifted,
                     onCopy = {
                         copy(lifted.text)
@@ -382,15 +451,8 @@ fun BoxScope.MessageLiftOverlay(lift: MessageLift) {
                         lift.close()
                         action.onClick()
                     },
-                    modifier = Modifier.graphicsLayer {
-                        // Telegram's menu fades in over 0.05 s and grows out of the message's edge from 0.01.
-                        alpha = menuIn.value.coerceIn(0f, 1f)
-                        val s = lerp(0.01f, 1f, menuIn.value.coerceAtLeast(0f))
-                        scaleX = s
-                        scaleY = s
-                        transformOrigin = TransformOrigin(if (placed[0].menu.left <= placed[0].viewport.left + 1f) 0f else 1f, 0f)
-                    },
-                )
+                    )
+                }
             },
         ),
         modifier = Modifier.matchParentSize(),
@@ -416,8 +478,9 @@ fun BoxScope.MessageLiftOverlay(lift: MessageLift) {
             val layout = layoutFrom(here)
             placed[0] = layout
             scrim.place(0, 0)
-            // From where it rested to where it fits, on the spring; the menu rides with it.
-            val shift = lerp(lifted.source.top - here.y - layout.viewport.top, 0f, place.value)
+            // From where it rested to where it fits, on the spring; the menu rides with it. A message cut to the
+            // room starts where the words it shows rested, [MessageLiftLayout.offset] into it, not from its top.
+            val shift = lerp(lifted.source.top + layout.offset - here.y - layout.viewport.top, 0f, place.value)
             message.place(layout.viewport.left.toInt(), (layout.viewport.top + shift).toInt())
             menu?.place(layout.menu.left.toInt(), (layout.menu.top + shift).toInt())
         }
@@ -458,7 +521,17 @@ private fun SelectingWords(lifted: MessageLift.Lifted, scrolled: Int, onDone: ()
             .then(if (lifted.card) Modifier.drawBehind { drawCard(colors.surface, if (colors.dark) Color.Transparent else MessageLiftSpec.cardShadow) } else Modifier)
             .verticalScroll(rememberScrollState(scrolled)),
     ) {
-        SelectionContainer(state) { lifted.selectable() }
+        // Compose sorts every text in the container as each one is placed, so thousands of paragraphs freeze the app: such a message is one text.
+        val lines = remember(lifted) { lifted.text.count { it == '\n' } }
+        SelectionContainer(state) {
+            if (lines <= MessageLiftSpec.MAX_SELECTABLE_LINES) lifted.selectable()
+            else androidx.compose.material3.Text(
+                lifted.text,
+                style = com.slopus.happy.ui.chat.MarkdownSpec.text,
+                color = colors.text,
+                modifier = Modifier.padding(horizontal = MessageSpec.agentMarginHorizontal, vertical = MessageSpec.agentMarginVertical),
+            )
+        }
     }
     LaunchedEffect(state) {
         // The texts lay out and register in the frame they compose.
@@ -491,12 +564,48 @@ private fun within(texts: List<androidx.compose.ui.text.AnnotatedString>, select
     return null
 }
 
+/**
+ * The held message's emoji ([LiftReactions]) in a pill over its menu ([MessageLiftSpec]): a tap
+ * on one toggles it and puts the message back.
+ */
+@Composable
+private fun LiftReactionRow(reactions: LiftReactions, onToggle: (String) -> Unit) {
+    val colors = HappyTheme.colors
+    val mine = remember(reactions) { reactions.mine() }
+    val shape = RoundedCornerShape(MessageLiftSpec.reactionsHeight / 2)
+    Row(
+        modifier = Modifier
+            .testTag(MessageLiftTags.REACTIONS)
+            .height(MessageLiftSpec.reactionsHeight)
+            .shadow(MessageLiftSpec.menuElevation, shape)
+            .clip(shape)
+            .background(colors.surface)
+            .padding(horizontal = MessageLiftSpec.reactionsInset),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (emoji in reactions.emoji) {
+            Box(
+                Modifier
+                    .size(MessageLiftSpec.reactionCell)
+                    .clip(CircleShape)
+                    .then(if (emoji in mine) Modifier.background(colors.surfaceSelected) else Modifier)
+                    .clickable(role = Role.Button) { onToggle(emoji) }
+                    .semantics { selected = emoji in mine }
+                    .testTag(MessageLiftTags.reaction(emoji)),
+                contentAlignment = Alignment.Center,
+            ) { Text(emoji, style = MessageLiftSpec.reactionEmoji) }
+        }
+    }
+}
+
 /** The lifted message's menu: Copy, Select, then the row's own (a refused send's Retry and Discard). */
 @Composable
 private fun LiftMenu(lifted: MessageLift.Lifted, onCopy: () -> Unit, onSelect: () -> Unit, onAction: (CopyMenuAction) -> Unit, modifier: Modifier = Modifier) {
     val colors = HappyTheme.colors
     val hairline = with(LocalDensity.current) { 1f.toDp() }
     val shape = RoundedCornerShape(CopyMenuSpec.radius)
+    // Only its reactions: they stand alone.
+    if (!lifted.words && lifted.actions.isEmpty()) return
     Column(
         modifier = modifier
             .testTag(MessageLiftTags.MENU)
@@ -506,8 +615,10 @@ private fun LiftMenu(lifted: MessageLift.Lifted, onCopy: () -> Unit, onSelect: (
             .background(colors.surface)
             .border(hairline, colors.divider, shape),
     ) {
-        CopyMenuRow(stringResource(R.string.common_copy), Ionicon.CopyOutline, MessageLiftTags.COPY, onCopy)
-        CopyMenuRow(stringResource(R.string.message_select), Ionicon.TextOutline, MessageLiftTags.SELECT, onSelect)
+        if (lifted.words) {
+            CopyMenuRow(stringResource(R.string.common_copy), Ionicon.CopyOutline, MessageLiftTags.COPY, onCopy)
+            CopyMenuRow(stringResource(R.string.message_select), Ionicon.TextOutline, MessageLiftTags.SELECT, onSelect)
+        }
         for (action in lifted.actions) CopyMenuRow(action.label, action.icon, action.tag) { onAction(action) }
     }
 }

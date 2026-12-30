@@ -1,6 +1,7 @@
 package com.slopus.happy.ui.attach
 
 import androidx.compose.runtime.DisposableEffect
+import com.slopus.happy.text.plural
 import com.slopus.happy.ui.components.WindowDialog
 import android.content.res.Configuration
 import androidx.compose.foundation.clickable
@@ -191,11 +192,24 @@ fun AttachSheet(
         alert = Alert(resources.getString(title), message, listOf(AlertButton(resources.getString(R.string.common_ok))))
     }
 
+    /**
+     * A pick past its limit. A chat with a photo limit (an agent's, a
+     * channel) says the limit as desktop does; a relay chat names the
+     * pick and its one limit.
+     */
+    fun tooLarge(name: String, photo: Boolean) {
+        val message = accepts.maxPhotoBytes?.let { photos ->
+            if (photo) resources.getString(R.string.image_upload_photos_at_most, (photos / 1024 / 1024).toInt())
+            else resources.getString(R.string.image_upload_files_at_most, (accepts.maxFileBytes / 1024 / 1024).toInt())
+        } ?: resources.getString(R.string.image_upload_file_too_large_message, name, (accepts.maxFileBytes / 1024 / 1024).toInt())
+        say(R.string.image_upload_file_too_large_title, message)
+    }
+
     fun toggle(item: PickedMedia) {
         if (selection.toggle(item)) {
             haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
         } else {
-            say(R.string.image_upload_limit_title, resources.getString(R.string.attach_limit_message, selection.maxItems))
+            say(R.string.image_upload_limit_title, resources.plural(R.plurals.attach_limit_message, selection.maxItems, selection.maxItems))
         }
     }
 
@@ -251,13 +265,12 @@ fun AttachSheet(
             when {
                 file.kind == PickedKind.File && !accepts.allowsType(file.mimeType) ->
                     say(R.string.attach_unsupported_title, resources.getString(R.string.attach_unsupported_message, file.name))
-                !accepts.fits(file.size) ->
-                    say(R.string.image_upload_file_too_large_title, resources.getString(R.string.image_upload_file_too_large_message, file.name, (accepts.maxFileBytes / 1024 / 1024).toInt()))
+                !accepts.fits(file) -> tooLarge(file.name, accepts.isPhoto(file))
                 else -> {
                     picked.removeAll { it.uri == file.uri }
                     picked.add(0, RecentFile(file.uri, file.name, file.mimeType, file.size, System.currentTimeMillis()))
                     if (!selection.pick(file)) {
-                        say(R.string.image_upload_limit_title, resources.getString(R.string.attach_limit_message, selection.maxItems))
+                        say(R.string.image_upload_limit_title, resources.plural(R.plurals.attach_limit_message, selection.maxItems, selection.maxItems))
                         return
                     }
                 }
@@ -306,7 +319,7 @@ fun AttachSheet(
                 val staged = if (now.isEmpty()) Staged(emptyList(), emptyList()) else withContext(Dispatchers.IO) { staging.stage(now, accepts) }
                 staged.problems.firstOrNull()?.let { problem ->
                     when (problem) {
-                        is StagingProblem.TooLarge -> say(R.string.image_upload_file_too_large_title, resources.getString(R.string.image_upload_file_too_large_message, problem.name, problem.maxMb))
+                        is StagingProblem.TooLarge -> tooLarge(problem.name, problem.photo)
                         is StagingProblem.Unreadable -> say(R.string.image_upload_upload_failed_title, resources.getString(R.string.attach_unreadable_message, problem.name))
                     }
                 }
@@ -336,7 +349,7 @@ fun AttachSheet(
                 }.let { parts -> Staged(parts.flatMap { it.attachments }, parts.flatMap { it.problems }) }
                 staged.problems.firstOrNull()?.let { problem ->
                     when (problem) {
-                        is StagingProblem.TooLarge -> say(R.string.image_upload_file_too_large_title, resources.getString(R.string.image_upload_file_too_large_message, problem.name, problem.maxMb))
+                        is StagingProblem.TooLarge -> tooLarge(problem.name, problem.photo)
                         is StagingProblem.Unreadable -> say(R.string.image_upload_upload_failed_title, resources.getString(R.string.attach_unreadable_message, problem.name))
                     }
                 }
@@ -410,7 +423,7 @@ fun AttachSheet(
             maxBytes = accepts.maxFileBytes,
             hasRoom = {
                 if (selection.count < selection.maxItems) true else {
-                    say(R.string.image_upload_limit_title, resources.getString(R.string.attach_limit_message, accepts.maxItems))
+                    say(R.string.image_upload_limit_title, resources.plural(R.plurals.attach_limit_message, accepts.maxItems, accepts.maxItems))
                     false
                 }
             },

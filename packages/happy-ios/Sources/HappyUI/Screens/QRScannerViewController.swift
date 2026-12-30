@@ -1,10 +1,11 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import OSLog
 import UIKit
 
-/// Full-screen camera QR scanner. Reports the first QR code it reads, or nil
+/// Full-screen scanner. Reports the first QR code it reads, or nil
 /// when closed, then dismisses itself. It never judges a code: the caller
 /// says what a wrong one is, so none is ignored. Without camera access it explains
 /// why and offers the Settings app; in the simulator there is no camera, so
@@ -19,6 +20,12 @@ public final class QRScannerViewController: UIViewController {
     /// Where the code comes from, at the top while scanning; nil says
     /// nothing there.
     var explanation: String?
+    /// The getting-in step it is (`pair`, adding an account), for what is
+    /// used on it; nil sends nothing.
+    var analyticsStep: AnalyticsEvent.OnboardingStep?
+    /// Opened from a setup card of the onboarding chat, for this gate: it
+    /// is Add a computer's sheet (`computer_add`); nil sends nothing.
+    var analyticsGate: AnalyticsEvent.OnboardingGate?
 
     private enum Mode {
         case scanning
@@ -76,7 +83,9 @@ public final class QRScannerViewController: UIViewController {
         explanationLabel.accessibilityIdentifier = "scanner-explanation"
         view.addSubview(explanationLabel)
         view.addSubview(messageLabel)
-        settingsButton.onTap = {
+        settingsButton.onTap = { [weak self] in
+            if let step = self?.analyticsStep { Analytics.shared.controlUsed(.pairCameraSettings, on: step) }
+            else if let gate = self?.analyticsGate { Analytics.shared.controlUsed(.pairCameraSettings, on: .computerAdd, gate: gate) }
             guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
             UIApplication.shared.open(url)
         }
@@ -97,9 +106,15 @@ public final class QRScannerViewController: UIViewController {
         moreButton.accessibilityIdentifier = "scanner-more"
         moreButton.showsMenuAsPrimaryAction = true
         moreButton.menu = UIMenu(children: otherWays.map { way in
-            UIAction(title: way.title, image: UIImage(systemName: way.symbol)) { [weak self] _ in self?.finish(nil, then: way.run) }
+            UIAction(title: way.title, image: UIImage(systemName: way.symbol)) { [weak self] _ in
+                if let step = self?.analyticsStep { Analytics.shared.controlUsed(way.control, on: step, target: way.target) }
+                self?.finish(nil, then: way.run)
+            }
         })
         moreButton.isHidden = otherWays.isEmpty
+        moreButton.addAction(UIAction { [weak self] _ in
+            if let step = self?.analyticsStep { Analytics.shared.controlUsed(.more, on: step) }
+        }, for: .menuActionTriggered)
         view.addSubview(moreButton)
         // Before the camera starts, so no code it reads is dropped.
         camera.onCodes = { [weak self] codes in
@@ -140,6 +155,7 @@ public final class QRScannerViewController: UIViewController {
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if analyticsGate != nil { Analytics.shared.screenViewed(.computerAdd) }
         #if DEBUG
         // A UI test hands the scanner the code it would have read: the
         // simulator has no camera, and a phone's can't be aimed.
@@ -149,7 +165,11 @@ public final class QRScannerViewController: UIViewController {
 
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        camera.stop()
+        if !finished {
+            stop()
+            onFinish?(nil)
+            onFinish = nil
+        }
     }
 
     public override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portraitOnPhone }
@@ -212,20 +232,40 @@ public final class QRScannerViewController: UIViewController {
     }
 
     private func found(_ value: String) {
-        Self.log.debug("read a code of \(value.utf8.count) bytes")
-        guard !finished else { return }
         finish(value)
     }
 
     @objc private func close() {
+        if let step = analyticsStep, !finished {
+            Analytics.shared.controlUsed(.close, on: step)
+            Analytics.shared.onboardingLeft(step, how: .close)
+        } else if let gate = analyticsGate, !finished {
+            Analytics.shared.controlUsed(.close, on: .computerAdd, gate: gate)
+        }
         finish(nil)
+    }
+
+    /// An external link takes the scanner's place. End the outstanding
+    /// read too, so its continuation never waits on a dismissed scanner.
+    func closeForLink(then next: @escaping () -> Void) {
+        finish(nil, then: next)
+    }
+
+    /// The caller went away while the scanner was reading.
+    func cancelRead() { finish(nil) }
+
+    private func stop() {
+        finished = true
+        observation?.cancel()
+        camera.onCodes = nil
+        camera.stop()
     }
 
     private func finish(_ value: String?, then next: (() -> Void)? = nil) {
         guard !finished else { return }
-        finished = true
-        camera.stop()
+        stop()
         let onFinish = onFinish
+        self.onFinish = nil
         dismiss(animated: true) {
             onFinish?(value)
             next?()
@@ -238,6 +278,17 @@ struct ScannerWay {
     var title: String
     var symbol: String
     var run: () -> Void
+
+    /// What choosing it is on the scanner: entering a link, or the step it
+    /// opens.
+    var control: AnalyticsEvent.Control { symbol == "link" ? .pairEnterLink : .open }
+    var target: AnalyticsEvent.Place? {
+        switch symbol {
+        case "key": .step(.restoreAccount)
+        case "server.rack": .step(.customServer)
+        default: nil
+        }
+    }
 }
 
 /// Dims everything but the viewfinder and outlines it.

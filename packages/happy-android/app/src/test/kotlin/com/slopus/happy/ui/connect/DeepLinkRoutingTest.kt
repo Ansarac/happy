@@ -56,6 +56,7 @@ class DeepLinkRoutingTest {
     private lateinit var nav: NavHostController
     private val opened = mutableListOf<String>()
     private val happy = mutableListOf<DeepLink>()
+    private val terminalKey = "AQ" + "A".repeat(41)
 
     @After
     fun tearDown() {
@@ -118,13 +119,12 @@ class DeepLinkRoutingTest {
     }
 
     /**
-     * Settings' Happy Cloud switch only hides Cloud's ways in (no
-     * [com.slopus.happy.ui.connection.LocalCloudConnect] here: it is off): an
-     * invite link opens on its invite, signed out too. Only a build without
-     * Happy Cloud drops it.
+     * An invite link opens on its invite, signed out too (no
+     * [com.slopus.happy.ui.connection.LocalCloudConnect] here). Only a build
+     * without Happy Cloud drops it.
      */
     @Test
-    fun aCloudInviteOpensWithTheSwitchOff() {
+    fun aCloudInviteOpensSignedOut() {
         var cloudInvites by mutableStateOf(false)
         rule.setContent {
             nav = rememberNavController()
@@ -243,9 +243,9 @@ class DeepLinkRoutingTest {
     @Test
     fun aTerminalLinkWithNoHappyAccountOnThePhoneIsConfirmedForANewOne() {
         setHost(signedIn = false, openConnection = "c1")
-        DeepLinks.offer(parseDeepLink("happy://terminal?pk1")!!)
+        DeepLinks.offer(parseDeepLink("happy://terminal?$terminalKey")!!)
         assertAt<TerminalRoute>()
-        assertEquals(TerminalRoute("pk1"), nav.currentBackStackEntry!!.toRoute<TerminalRoute>())
+        assertEquals(TerminalRoute(terminalKey), nav.currentBackStackEntry!!.toRoute<TerminalRoute>())
         assertNull(DeepLinks.pending.value)
     }
 
@@ -261,7 +261,12 @@ class DeepLinkRoutingTest {
             }
             DeepLinkEffect(nav, signedIn, openConnection = if (signedIn) null else "c1", openHappyAccount = { opening += 1; true })
         }
-        val link = parseDeepLink("happy://terminal?pk1")!!
+        DeepLinks.offer(parseDeepLink("happy://terminal?broken")!!)
+        assertAt<TerminalRoute>()
+        assertEquals(TerminalRoute(), nav.currentBackStackEntry!!.toRoute<TerminalRoute>())
+        assertTrue(opening.isEmpty())
+        nav.popBackStack()
+        val link = parseDeepLink("happy://terminal?$terminalKey")!!
         DeepLinks.offer(link)
         rule.waitForIdle()
         assertEquals(listOf(1), opening)
@@ -270,7 +275,7 @@ class DeepLinkRoutingTest {
         // The Happy account opened: its stack takes the link.
         signedIn = true
         assertAt<TerminalRoute>()
-        assertEquals(TerminalRoute("pk1"), nav.currentBackStackEntry!!.toRoute<TerminalRoute>())
+        assertEquals(TerminalRoute(terminalKey), nav.currentBackStackEntry!!.toRoute<TerminalRoute>())
         assertEquals(listOf(1), opening)
         assertNull(DeepLinks.pending.value)
     }

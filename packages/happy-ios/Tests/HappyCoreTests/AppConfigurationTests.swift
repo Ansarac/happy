@@ -21,6 +21,14 @@ final class AppConfigurationTests: XCTestCase {
         return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
     }
 
+    func testShareExtensionBuildMatchesItsHost() throws {
+        let package = appDirectory.deletingLastPathComponent()
+        let spec = try String(contentsOf: package.appendingPathComponent("Share/FullApp.yml"), encoding: .utf8)
+        let build = try XCTUnwrap(plist(.production)["CFBundleVersion"] as? String)
+        let versions = spec.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("CURRENT_PROJECT_VERSION:") }
+        XCTAssertEqual(versions, ["CURRENT_PROJECT_VERSION: \"\(build)\""])
+    }
+
     func testVariantKeys() throws {
         for variant in AppVariant.allCases {
             let info = try plist(variant)
@@ -34,11 +42,15 @@ final class AppConfigurationTests: XCTestCase {
             // The microphone's dictation (`RecordButton`) asks for both.
             XCTAssertNotNil(info["NSMicrophoneUsageDescription"] as? String)
             XCTAssertNotNil(info["NSSpeechRecognitionUsageDescription"] as? String)
-            let ats = try XCTUnwrap(info["NSAppTransportSecurity"] as? [String: Bool])
-            XCTAssertEqual(ats["NSAllowsLocalNetworking"], true)
+            let ats = try XCTUnwrap(info["NSAppTransportSecurity"] as? [String: Any])
+            XCTAssertEqual(ats["NSAllowsLocalNetworking"] as? Bool, true)
             // Plain HTTP to any host only in dev and preview, as in app.config.js.
-            XCTAssertEqual(ats["NSAllowsArbitraryLoads"] ?? false, variant != .production)
-            XCTAssertEqual(ats["NSAllowsArbitraryLoadsInWebContent"], true)
+            XCTAssertEqual(ats["NSAllowsArbitraryLoads"] as? Bool ?? false, variant != .production)
+            XCTAssertEqual(ats["NSAllowsArbitraryLoadsInWebContent"] as? Bool, true)
+            // Apple's captive-portal page over plain HTTP, everywhere
+            // (`ConnectivityDiagnosis.probeURL`): a Wi-Fi's sign-in answers it.
+            let exceptions = try XCTUnwrap(ats["NSExceptionDomains"] as? [String: [String: Bool]])
+            XCTAssertEqual(exceptions, ["captive.apple.com": ["NSExceptionAllowsInsecureHTTPLoads": true]])
         }
     }
 
@@ -66,6 +78,39 @@ final class AppConfigurationTests: XCTestCase {
         XCTAssertEqual(schemes?.contains(OAuthRedirect.scheme), true)
     }
 
+    /// The lightest location there is (`DeviceLocationSharing`): while in
+    /// use, approximate, one reading at a time, and said in every language.
+    func testLocationIsApproximateWhileInUseAndExplainedInEveryLanguage() throws {
+        for variant in AppVariant.allCases {
+            let info = try plist(variant)
+            XCTAssertEqual(info["NSLocationDefaultAccuracyReduced"] as? Bool, true)
+            XCTAssertNil(info["NSLocationAlwaysAndWhenInUseUsageDescription"])
+            XCTAssertNil(info["NSLocationTemporaryUsageDescriptionDictionary"])
+            XCTAssertEqual((info["UIBackgroundModes"] as? [String])?.contains("location"), false)
+        }
+        let key = "NSLocationWhenInUseUsageDescription"
+        let english = try XCTUnwrap(plist(.production)[key] as? String)
+        XCTAssertTrue(english.contains("approximate") && english.contains("only while the app is open"))
+        for language in AppLanguage.supported {
+            let strings = try String(contentsOf: appDirectory.appendingPathComponent("Localization/\(language.code).lproj/InfoPlist.strings"), encoding: .utf8)
+            let line = try XCTUnwrap(strings.components(separatedBy: "\n").first { $0.hasPrefix("\"\(key)\" = \"") && $0.hasSuffix("\";") }, language.code)
+            XCTAssertEqual(line.contains(english), language.code == "en", language.code)
+        }
+        let source = try String(contentsOf: appDirectory.deletingLastPathComponent().appendingPathComponent("Sources/HappyApp/DeviceLocation.swift"), encoding: .utf8)
+        for heavier in ["startUpdatingLocation", "startMonitoring", "requestAlwaysAuthorization", "requestTemporaryFullAccuracy", "allowsBackgroundLocationUpdates", "liveUpdates"] {
+            XCTAssertFalse(source.contains(heavier), heavier)
+        }
+    }
+
+    func testThePrivacyManifestNamesApproximateLocation() throws {
+        let data = try Data(contentsOf: appDirectory.appendingPathComponent("PrivacyInfo.xcprivacy"))
+        let manifest = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        let collected = try XCTUnwrap(manifest["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+        XCTAssertEqual(collected.map { $0["NSPrivacyCollectedDataType"] as? String }, ["NSPrivacyCollectedDataTypeCoarseLocation"])
+        XCTAssertEqual(collected.first?["NSPrivacyCollectedDataTypeLinked"] as? Bool, true)
+        XCTAssertEqual(collected.first?["NSPrivacyCollectedDataTypeTracking"] as? Bool, false)
+    }
+
     /// One version for every variant: the plists' version (kept equal by
     /// `testSharedKeysMatch`) is the projects' only `MARKETING_VERSION`.
     func testEveryVariantSharesTheProjectVersion() throws {
@@ -77,7 +122,7 @@ final class AppConfigurationTests: XCTestCase {
             XCTAssertEqual(settings.map { $0.trimmingCharacters(in: .whitespaces) }, ["MARKETING_VERSION: \"\(version)\""], spec)
         }
         for variant in AppVariant.allCases {
-            XCTAssertEqual(try plist(variant)["CFBundleVersion"] as? String, variant == .production ? "165" : "1")
+            XCTAssertEqual(try plist(variant)["CFBundleVersion"] as? String, variant == .production ? "227" : "1")
         }
     }
 

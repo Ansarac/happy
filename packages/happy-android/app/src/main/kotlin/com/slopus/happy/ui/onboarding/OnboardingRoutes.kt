@@ -94,11 +94,12 @@ fun NavGraphBuilder.onboardingRoutes(
 private fun Restore(graph: AppGraph, nav: NavHostController) {
     val link = viewModel { RestoreLink(graph) }
     val code by link.code.collectAsStateWithLifecycle()
+    com.slopus.happy.analytics.OnboardingStepShown(com.slopus.happy.analytics.OnboardingStep.RestoreAccount, surface = { graph.signInSurface() })
     RestoreScreen(
         code = code,
         onBack = { nav.popBackStack() },
-        onRetry = link::retry,
-        onUseSecretKey = { nav.navigate(RestoreManualRoute) },
+        onRetry = { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Retry); link.retry() },
+        onUseSecretKey = { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.RestoreAccountEnterKey); nav.navigate(RestoreManualRoute) },
     )
 }
 
@@ -127,7 +128,7 @@ internal class RestoreLink(private val graph: AppGraph) : ViewModel() {
             val request = AccountLinkRequest(graph.authApi)
             try {
                 // `sign_in_failed` when this code's restore failed.
-                AnalyticsReasons.signingIn(SignInMethod.RelayRestore) {
+                AnalyticsReasons.signingIn(SignInMethod.RelayRestore, graph.signInSurface(), graph.auth) {
                     request.start()
                     state.value = RestoreCode.Ready(request.url)
                     val linked = request.awaitApproval()

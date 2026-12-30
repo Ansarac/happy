@@ -28,10 +28,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -114,11 +121,11 @@ object NewWorkSpec {
     val note = happyTextStyle(fontSize = 13, lineHeight = 18)
     /**
      * The kind's picture over the block, an empty state's 128
-     * ([StateAnimation]'s), 16 over the kind. Its size never changes with the
-     * room: short of it, the block shifts up and the picture with it
-     * (happy-ios NewWorkLayout).
+     * ([StateAnimation]'s), 16 over the kind. Short of room it shrinks, down
+     * to [artLeast], and then goes ([newWorkPlaces]).
      */
     val art = 128.dp
+    val artLeast = 48.dp
     val artToKind = 16.dp
 
     /** The block's width in a room [width] wide: 24 in from either side, at most 320. */
@@ -141,6 +148,10 @@ val WorkKind.art: StateArt
         WorkKind.Task -> StateArt.Action
     }
 
+/** The picture this new work stands under: its kind's, or the hear-no-evil monkey for a private task. */
+val WorkChoice.art: StateArt
+    get() = if (privacy.private) StateArt.Private else kind.art
+
 /**
  * [art] as new work wears it: still, at rest, as its kind is picked, and
  * played once only when tapped. The other kind's picture stays loaded under
@@ -155,11 +166,26 @@ fun NewWorkArt(art: StateArt, modifier: Modifier = Modifier, size: Dp = NewWorkS
             val shown = each == art
             key(each) {
                 Box(if (shown) Modifier.testTag(NewWorkTags.art(each)) else Modifier.reserved()) {
-                    StateAnimation(each, size = size, autoplay = false, immediate = true)
+                    NewWorkPicture(each, size, autoplay = false)
+                }
+            }
+        }
+        // Made private: the monkey in the wand's place, played once each time Private turns on.
+        if (art == StateArt.Private) {
+            key(StateArt.Private) {
+                Box(Modifier.testTag(NewWorkTags.art(StateArt.Private))) {
+                    NewWorkPicture(StateArt.Private, size, autoplay = true)
                 }
             }
         }
     }
+}
+
+/** [art] as [StateAnimation] has it, from its rendered WebP ([com.slopus.happy.ui.components.AnimatedArtImage]). */
+@Composable
+private fun NewWorkPicture(art: StateArt, size: Dp, autoplay: Boolean) {
+    var requested by androidx.compose.runtime.saveable.rememberSaveable(art) { androidx.compose.runtime.mutableIntStateOf(if (autoplay) 1 else 0) }
+    com.slopus.happy.ui.components.AnimatedArtImage(art.raw, requested, { requested = it + 1 }, size = size, restsOnFirstFrame = art.restsOnFirstFrame)
 }
 
 /**
@@ -181,13 +207,61 @@ fun NewWorkArtAbove(art: StateArt, modifier: Modifier = Modifier) {
 }
 
 /**
+ * How far down new work's block draws, in px, where it only keeps room under
+ * that; 0 where all of it is drawn. What is only kept is given up first.
+ */
+private val LocalDrawnHeight = compositionLocalOf<MutableIntState?> { null }
+
+/** Says this is all new work's block draws ([LocalDrawnHeight]), for as long as [drawn] and here. */
+@Composable
+private fun Modifier.allThatIsDrawn(drawn: Boolean): Modifier {
+    val height = LocalDrawnHeight.current
+    if (!drawn || height == null) return this
+    DisposableEffect(height) { onDispose { height.intValue = 0 } }
+    return layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        height.intValue = placeable.height
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+}
+
+/** Where new work's picture and block stand ([newWorkPlaces]), in px; [art] is 0 where the picture has gone. */
+@Immutable
+data class NewWorkPlaces(val art: Int, val artTop: Int, val blockTop: Int, val blockShown: Boolean)
+
+/**
+ * New work in a room [height] px high: its block, [block] high of which
+ * [drawn] is drawn and the rest only kept for what another choice shows,
+ * under a picture [art] high at most (0: none).
+ *
+ * With room for all of it and [margin] over and under, it is centred. Short
+ * of that, nothing runs under the bar or the composer: the room kept empty
+ * is given up first, then the picture shrinks, and under [least] it goes, so
+ * the words stay whole for as long as they can, [margin] over the composer.
+ * A room too low even for a [row] shows none of it. Each step starts where
+ * the last ended, so nothing jumps as the keyboard comes but the picture
+ * going.
+ */
+fun newWorkPlaces(height: Int, block: Int, drawn: Int, art: Int, gap: Int, margin: Int, least: Int, row: Int): NewWorkPlaces {
+    val whole = (if (art > 0) art + gap else 0) + block
+    if (height >= whole + 2 * margin) {
+        val top = (height - whole) / 2
+        return NewWorkPlaces(art, top, top + whole - block, true)
+    }
+    val side = minOf(art, height - 2 * margin - gap - drawn)
+    if (art > 0 && side >= least) return NewWorkPlaces(side, margin, margin + side + gap, true)
+    return NewWorkPlaces(0, 0, (height - margin - drawn).coerceAtLeast(0), blockShown = height - margin >= row)
+}
+
+/**
  * New work's block, centred in the room between the bar and the composer
- * that this fills (happy-ios NewWorkLayout): [NewWorkSpec.blockWidth] wide,
- * with at least 12 left over and under it, under the kind's [art]. The
- * composer rides the keyboard and the room ends at it, so the block moves
- * with it, in the same frame. Short of room it stands 12 over the composer
- * and runs up under the bar, picture and all; it is never hidden for it.
- * Going ([shown] false) it fades out over 0.2 s, ease-out, and is gone.
+ * that this fills: [NewWorkSpec.blockWidth] wide, with at least 12 left over
+ * and under it, under the kind's [art]. The composer rides the keyboard and
+ * the room ends at it, so the block moves with it, in the same frame. Short
+ * of room it never runs under the bar or the composer: the picture gives way
+ * before the words do ([newWorkPlaces]), and words the room still can't hold
+ * are cut at their end, so the first row (a private thread's timer) stays in
+ * reach. Going ([shown] false) it fades out over 0.2 s, ease-out, and is gone.
  */
 @Composable
 fun NewWorkRoom(shown: Boolean, modifier: Modifier = Modifier, art: StateArt? = null, content: @Composable () -> Unit) {
@@ -198,24 +272,28 @@ fun NewWorkRoom(shown: Boolean, modifier: Modifier = Modifier, art: StateArt? = 
         label = "new work",
     )
     if (!shown && alpha == 0f) return
+    val drawnHeight = remember { mutableIntStateOf(0) }
     Layout({
-        Box { content() }
+        Box { CompositionLocalProvider(LocalDrawnHeight provides drawnHeight, content) }
         if (art != null) NewWorkArt(art)
     }, modifier.fillMaxSize()) { measurables, constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val blockWidth = NewWorkSpec.blockWidth(width.toDp()).roundToPx()
-        val block = measurables[0].measure(Constraints(minWidth = blockWidth, maxWidth = blockWidth))
         val margin = NewWorkSpec.margin.roundToPx()
-        val side = NewWorkSpec.art.roundToPx()
-        val picture = if (measurables.size > 1) measurables[1].measure(Constraints.fixed(side, side)) else null
-        val above = picture?.let { it.height + NewWorkSpec.artToKind.roundToPx() } ?: 0
-        val total = above + block.height
-        val fits = height >= total + 2 * margin
+        val row = NewWorkSpec.rowHeight.roundToPx()
+        val block = measurables[0].measure(Constraints(minWidth = blockWidth, maxWidth = blockWidth, maxHeight = (height - margin).coerceAtLeast(row)))
+        val drawn = drawnHeight.intValue.let { if (it == 0) block.height else minOf(it, block.height) }
+        val places = newWorkPlaces(
+            height, block.height, drawn,
+            art = if (measurables.size > 1) NewWorkSpec.art.roundToPx() else 0,
+            gap = NewWorkSpec.artToKind.roundToPx(), margin = margin, least = NewWorkSpec.artLeast.roundToPx(), row = row,
+        )
+        // Measured even when it has gone: it is loaded for when the keyboard goes again.
+        val picture = if (measurables.size > 1) measurables[1].measure(Constraints.fixed(places.art, places.art)) else null
         layout(width, height) {
-            val top = if (fits) (height - total) / 2 else height - margin - total
-            picture?.placeWithLayer((width - picture.width) / 2, top) { this.alpha = alpha }
-            block.placeWithLayer((width - blockWidth) / 2, top + above) { this.alpha = alpha }
+            if (places.art > 0) picture?.placeWithLayer((width - picture.width) / 2, places.artTop) { this.alpha = alpha }
+            if (places.blockShown) block.placeWithLayer((width - blockWidth) / 2, places.blockTop) { this.alpha = alpha }
         }
     }
 }
@@ -241,15 +319,9 @@ fun NewWorkChoicePanel(work: NewWork, onChange: (WorkChoice) -> Unit, onReturn: 
     // Typed here and handed on, so the field never waits on the chat to echo it.
     var name by rememberSaveable { mutableStateOf(work.choice.name) }
     if (!work.bots) {
-        // Nothing to choose: a task, said as its note.
+        // Nothing to choose: a task, said as its note, or made private, said so with its timer.
         Column(Modifier.fillMaxWidth().testTag(NewWorkTags.PANEL), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                stringResource(R.string.new_work_task_note),
-                style = NewWorkSpec.note,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().testTag(NewWorkTags.NOTE),
-            )
+            TaskNote(work, onChange)
         }
         return
     }
@@ -271,6 +343,7 @@ fun NewWorkChoicePanel(work: NewWork, onChange: (WorkChoice) -> Unit, onReturn: 
                 style = NewWorkSpec.note,
                 color = colors.textSecondary,
                 textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis,
                 modifier = modifier.fillMaxWidth(),
             )
         }
@@ -295,7 +368,76 @@ fun NewWorkChoicePanel(work: NewWork, onChange: (WorkChoice) -> Unit, onReturn: 
                     Spacer(Modifier.height(NewWorkSpec.rowHeight + NewWorkSpec.rowsToNote))
                     note(R.string.new_work_bot_note, Modifier)
                 }
-                note(R.string.new_work_task_note, Modifier.testTag(NewWorkTags.NOTE))
+                TaskNote(work, onChange)
+            }
+        }
+    }
+}
+
+/**
+ * What a task is (13/18 secondary, centred), or, made private, its
+ * self-destruct timer in the name's place ([NewWorkMenuRow], its timers a
+ * menu) over "Create a private thread" (15 semibold) and what that means:
+ * the private room is kept either way, so Private moves nothing.
+ */
+@Composable
+private fun TaskNote(work: NewWork, onChange: (WorkChoice) -> Unit) {
+    val colors = HappyTheme.colors
+    val secret = work.choice.privacy.private
+    val privateWords: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                stringResource(R.string.private_task_title),
+                style = happyTextStyle(fontSize = 15, lineHeight = 20, weight = FontWeight.SemiBold),
+                color = colors.text,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(stringResource(R.string.private_task_lede), style = NewWorkSpec.note, color = colors.textSecondary, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    Box(Modifier.fillMaxWidth()) {
+        if (work.privateTasks) {
+            Column(Modifier.reserved()) {
+                Spacer(Modifier.height(NewWorkSpec.rowHeight + NewWorkSpec.rowsToNote))
+                privateWords(Modifier)
+            }
+        }
+        if (!secret) {
+            Text(
+                stringResource(R.string.new_work_task_note),
+                style = NewWorkSpec.note,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
+                overflow = TextOverflow.Ellipsis,
+                // The private room under it is given up where there is no room to spare. Beside Task | Bot it is kept: that
+                // control is in the block, and must not move under the finger.
+                modifier = Modifier.fillMaxWidth().allThatIsDrawn(!work.bots).testTag(NewWorkTags.NOTE),
+            )
+        } else {
+            var menu by rememberSaveable { mutableStateOf(false) }
+            val timer = com.slopus.happy.ui.conversation.SelfDestructTimer.of(work.choice.selfDestructAfterMs)
+            Column(Modifier.fillMaxWidth()) {
+                NewWorkMenuRow(
+                    icon = Ionicon.TimerOutline,
+                    title = stringResource(timer.label),
+                    enabled = !work.locked,
+                    onClick = { menu = true },
+                    labelWidth = NewWorkSpec.rowIcon + NewWorkSpec.rowIconGap + 112.dp,
+                    label = stringResource(R.string.private_task_self_destruct),
+                    modifier = Modifier.testTag(com.slopus.happy.ui.conversation.PrivateTaskTags.TIMER),
+                ) {
+                    com.slopus.happy.ui.components.HappyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        com.slopus.happy.ui.conversation.SelfDestructTimer.entries.forEach { each ->
+                            com.slopus.happy.ui.components.HappyMenuItem(stringResource(each.label), onClick = {
+                                menu = false
+                                onChange(work.choice.copy(selfDestructAfterMs = each.afterMs))
+                            })
+                        }
+                    }
+                }
+                Spacer(Modifier.height(NewWorkSpec.rowsToNote))
+                privateWords(Modifier.testTag(com.slopus.happy.ui.conversation.PrivateTaskTags.NOTE))
             }
         }
     }
@@ -538,7 +680,7 @@ fun NewWorkNameField(
  * changes (Kirill): the block is laid out at its tallest, the picture's
  * room kept with [reserveArt] and [reserveRows] rows' room, so a kind with
  * no picture or fewer rows leaves that room empty rather than moving what
- * stands above it. As Happy Agent's new work ([NewWorkRoom]) it never
+ * stands above it. Unlike Happy Agent's new work ([NewWorkRoom]) it never
  * shrinks or drops anything: short of room (the keyboard up, the composer
  * grown) it stands 12 over the composer and runs up under the bar, picture
  * first. Going ([shown] false) it fades out over 0.2 s, ease-out.

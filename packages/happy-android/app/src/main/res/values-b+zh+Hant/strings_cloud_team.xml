@@ -6,6 +6,7 @@
         <item quantity="other">%1$d 人</item>
     </plurals>
     <string name="cloud_members_reading">正在讀取成員…</string>
+    <string name="cloud_members_agents">機器人和自動化</string>
     <string name="cloud_teams_reading">正在讀取團隊…</string>
     <string name="cloud_teams_built_in">內建</string>
     <string name="cloud_teams_everyone">伺服器上的所有人</string>
@@ -14,10 +15,9 @@
     <string name="cloud_teams_create">建立團隊</string>
     <string name="cloud_teams_read_only">只有所屬團隊可管理團隊的人才能變更團隊。</string>
     <string name="cloud_team_more">更多選項</string>
-    <string name="cloud_team_rename_title">重新命名團隊</string>
     <string name="cloud_team_delete">刪除團隊</string>
     <string name="cloud_team_delete_title">刪除 %1$s？</string>
-    <string name="cloud_team_delete_message">其成員將失去它所授予的權限。它會從列出它的每個團隊、安全區、保管庫和密鑰中移除。</string>
+    <string name="cloud_team_delete_message">其成員將失去它所授予的權限。它會從列出它的每個團隊、保管庫和密鑰中移除。</string>
     <string name="cloud_team_built_in_note">擁有者和成員跟隨伺服器上的人：無法在其中新增或移除任何人，名稱也維持不變。</string>
     <string name="cloud_team_people">人員</string>
     <string name="cloud_team_directly">直接</string>
@@ -27,7 +27,7 @@
     <string name="cloud_team_everyone_in">伺服器上的所有人都已在此團隊中。</string>
     <string name="cloud_team_remove">從團隊中移除</string>
     <string name="cloud_team_remove_title">將 %1$s 從 %2$s 移除？</string>
-    <string name="cloud_team_remove_message">他們會失去此團隊授予的權限，但仍留在伺服器上。</string>
+    <string name="cloud_team_remove_message">該成員會失去此團隊授予的權限，但仍會留在伺服器上。</string>
     <string name="cloud_team_remove_confirm">移除</string>
     <string name="cloud_team_nobody">此團隊還沒有任何人。</string>
     <string name="cloud_team_gone">此團隊已被刪除。</string>
@@ -56,10 +56,6 @@
     <string name="cloud_invites_reading">正在讀取邀請…</string>
     <string name="cloud_invites_link">連結</string>
     <string name="cloud_invites_resend">重新傳送</string>
-    <string name="cloud_invites_revoke">撤銷</string>
-    <string name="cloud_invites_revoke_title">撤銷此邀請？</string>
-    <string name="cloud_invites_revoke_message">%1$s 將失效。你稍後可以再次邀請。</string>
-    <string name="cloud_invites_the_link">該連結</string>
     <string name="cloud_invites_accepted">已接受</string>
     <string name="cloud_invites_expired">已過期</string>
     <string name="cloud_invites_revoked">已撤銷</string>

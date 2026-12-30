@@ -34,6 +34,8 @@ import OSLog
 ///   them, kinds it doesn't know included.
 /// - A `gen_ui` document past being an object, and a media `tree` past its
 ///   `root` being a list: their own readers check them.
+/// - A `sticker` past being there: one this app can't read is a picture
+///   (`StickerMark`).
 public enum MessageSchema {
     /// What kind of problem, as a fixed word a bug report may carry.
     public enum Code: String, Sendable {
@@ -87,8 +89,14 @@ public enum MessageSchema {
 
     /// Throws `Problems` for the message `decoder` reads, if it has any.
     public static func check(_ decoder: Decoder) throws {
+        _ = try checkAndFindSummaries(decoder)
+    }
+
+    /// Read the projection markers in the same pass that checks each block.
+    static func checkAndFindSummaries(_ decoder: Decoder) throws -> Set<String>? {
         let message = try Object(decoder, path: "")
         var found: [Problem] = []
+        var summaries: Set<String> = []
         func collect(_ step: () throws -> Void) {
             do { try step() } catch let problem as Problem { found.append(problem) } catch { found.append(Problem(path: "", problem: "\(error)", code: .malformed, safePath: "")) }
         }
@@ -98,7 +106,14 @@ public enum MessageSchema {
         collect { role = try message.oneOf("role", roles) }
         collect { try message.object("metadata", check: metadata) }
         collect {
-            try message.array("content") { block, _ in collect { try check(block: block) } }
+            try message.array("content") { block, _ in
+                collect {
+                    try check(block: block)
+                    if (try? block.optionalBool("detailsOmitted")) == true, try block.string("type") == "tool_call" {
+                        summaries.insert(try block.string("id"))
+                    }
+                }
+            }
         }
         switch role {
         case "user":
@@ -118,12 +133,13 @@ public enum MessageSchema {
             break
         }
         if !found.isEmpty { throw Problems(all: found) }
+        return summaries.isEmpty ? nil : summaries
     }
 
     /// The presentation types the schema has; any other is no presentation.
     static let knownPresentations: Set<String> = [
         "exploration", "exec_command", "background_terminal_interaction", "file_diff", "search", "agent_spawn",
-        "media", "gen_ui", "artifact", "page", "user_input", "ui", "quick_replies",
+        "media", "gen_ui", "artifact", "page", "user_input", "ui", "quick_replies", "link",
     ]
 
     static let roles: Set<String> = ["user", "agent", "system", "service"]
@@ -139,6 +155,7 @@ public enum MessageSchema {
         _ = try mode.string("modelId")
         _ = try mode.string("effort")
         _ = try mode.nullableString("serviceTier")
+        // History keeps the retired read_only and workspace_write: they read as Auto.
         _ = try mode.oneOf("permissionMode", ["read_only", "workspace_write", "auto", "full_access"])
     }
 
@@ -149,12 +166,14 @@ public enum MessageSchema {
         case "image":
             _ = try block.string("mimeType")
             _ = try block.optionalString("data")
+            _ = try block.optionalString("blob")
         case "file":
             _ = try block.string("attachment")
             _ = try block.string("name")
             for key in ["mimeType", "kind", "thumbhash"] { _ = try block.optionalString(key) }
             for key in ["size", "width", "height", "durationMs"] { _ = try block.optionalInteger(key) }
             _ = try block.optionalNumber("scale")
+            _ = try block.optionalBool("animated")
         case "tool_call_request":
             _ = try block.string("name")
             try block.optionalObject("arguments") { _ in }
@@ -286,7 +305,8 @@ public enum MessageSchema {
         case "artifact":
             _ = try presentation.string("artifactId")
             _ = try presentation.integer("version")
-            _ = try presentation.oneOf("artifactType", ["markdown", "html", "image", "image_series", "video", "document", "gen_ui"])
+            // A type this app doesn't know (a newer daemon's) is shown as an artifact all the same.
+            _ = try presentation.string("artifactType")
             _ = try presentation.string("title")
             // A `shows` this app doesn't know means "version".
             _ = try presentation.optionalString("shows")
@@ -331,6 +351,7 @@ public enum MessageSchema {
             _ = try item.optionalString("thumbhash")
         }
         _ = try item.optionalNumber("scale")
+        _ = try item.optionalBool("animated")
         try item.optionalObject("source") { source in
             _ = try source.string("path")
             _ = try source.string("absolutePath")
@@ -547,7 +568,8 @@ public enum MessageSchema {
         "trigger", "tokensBefore", "tokensAfter", "startedAt", "completedAt", "failureReason", "operations", "target", "path", "query", "command",
         "output", "terminalId", "input", "files", "added", "deleted", "hunks", "newStart", "oldStart", "lines", "language", "omittedLines", "omittedFiles",
         "sources", "title", "url", "model", "agentId", "items", "layout", "columns", "root", "document", "artifactId", "version", "artifactType", "shows",
-        "display", "questions", "header", "question", "multiSelect", "options", "label", "description", "answers", "source", "absolutePath",
+        "display", "form", "questions", "header", "question", "multiSelect", "options", "label", "description", "answers", "source", "absolutePath",
+        "animated", "sticker",
     ]
 
     /// `id` if a report may carry it: one the server gave (never

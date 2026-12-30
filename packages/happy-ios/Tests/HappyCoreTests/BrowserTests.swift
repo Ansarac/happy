@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 @testable import HappyCore
 import Network
@@ -14,6 +15,20 @@ final class BrowserTests: XCTestCase {
         XCTAssertEqual(BrowserPolicy.route(URL(string: "https://preview.example.com")!), .web)
         XCTAssertEqual(BrowserPolicy.route(URL(string: "mailto:steve@example.com")!), .system)
         XCTAssertEqual(BrowserPolicy.route(URL(string: "tel:1234")!), .system)
+    }
+
+    /// A web page opens in the phone's own browser; only a loopback address
+    /// names the agent's computer and opens through it.
+    func testWebPagesOpenLocallyButLoopback() throws {
+        for link in ["https://github.com/slopus/happy", "http://Mac.local:3000/", "http://192.168.1.2:5173/", "https://8.8.8.8/", "https://[2606:4700::1111]/"] {
+            XCTAssertTrue(BrowserPolicy.opensLocally(try XCTUnwrap(URL(string: link))), link)
+        }
+        for host in ["localhost", "a.localhost", "127.0.0.1", "127.1", "0x7f000001", "0.0.0.0", "[::1]", "[::]", "[::ffff:127.0.0.1]"] {
+            XCTAssertFalse(BrowserPolicy.opensLocally(try XCTUnwrap(URL(string: "http://\(host):5173/"))), host)
+        }
+        for link in ["mailto:steve@example.com", "tel:1234", "wss://example.com/socket"] {
+            XCTAssertFalse(BrowserPolicy.opensLocally(try XCTUnwrap(URL(string: link))), link)
+        }
     }
 
     /// A relay chat's or a signed-out screen's link has no agent connection
@@ -199,11 +214,15 @@ final class BrowserTests: XCTestCase {
 
     func testLiveArtifactProxyRefusalsMeanItsComputerIsUnavailable() async throws {
         let target = try XCTUnwrap(BrowserPolicy.Authority(url: XCTUnwrap(URL(string: "http://localhost:4191"))))
-        for status in [404, 501, 503] {
+        for status in [404, 501] {
             let client = AgentClient(transport: Transport(Bytes([Data("HTTP/1.1 \(status) Refused\r\n\r\n".utf8)])), token: "token")
             do { _ = try await client.browserTunnel(.artifact("gone1"), target: target); XCTFail() }
             catch { XCTAssertEqual(error as? BrowserError, .liveUnavailable, "\(status)") }
         }
+        // Its network's machine is away: it may be back any moment.
+        let away = AgentClient(transport: Transport(Bytes([Data("HTTP/1.1 503 Refused\r\n\r\n".utf8)])), token: "token")
+        do { _ = try await away.browserTunnel(.artifact("art1"), target: target); XCTFail() }
+        catch { XCTAssertEqual(error as? BrowserError, .upstream(503)) }
         // The same refusal from a workspace's proxy says only its status.
         let workspace = AgentClient(transport: Transport(Bytes([Data("HTTP/1.1 404 Not Found\r\n\r\n".utf8)])), token: "token")
         do { _ = try await workspace.browserTunnel(.workspace("work1"), target: target); XCTFail() }
@@ -392,4 +411,4 @@ final class BrowserTests: XCTestCase {
         }
         func close() async {}
     }
-}
+}#endif

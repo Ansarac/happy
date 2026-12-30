@@ -1,94 +1,48 @@
 #if canImport(UIKit)
 import HappyCore
+import HappyLayout
 import UIKit
 
 /// What a person does to an artifact beside opening it, from the Artifacts
-/// list's hold menu and from an editor's bar menu: renames it (kept and
-/// sent like any rename, docs/offline-first.md), and, where the computer
-/// keeps pictures (`artifactImages`), chooses or removes its picture. And
-/// the Artifacts list's "New": a todo list or a document, named, then open.
+/// list's hold menu and from an editor's bar menu: Edit, the picker where
+/// its name and, where the computer keeps pictures (`artifactImages`,
+/// `entityAvatars`), its icon change. And the Artifacts list's "New": a
+/// todo list or a document, named, then open.
 @MainActor
 final class ArtifactActions {
     private let session: Session
     private weak var controller: UIViewController?
-    private var picking: String?
-    private lazy var picker = ProfilePhotoPicker { [weak self] in self?.picked($0) }
+    private lazy var edits = controller.map { EntityIconActions(session: session, controller: $0) }
 
     init(session: Session, controller: UIViewController) {
         self.session = session
         self.controller = controller
     }
 
-    /// Rename and the picture's actions, read when the menu opens: the
-    /// picture's name and whether it has one now. `renamed` hears the name
-    /// as it is set, for a screen showing it.
+    /// Edit, read when the menu opens. `renamed` hears the name as it is
+    /// set, for a screen showing it.
     func menu(_ artifactId: String, renamed: ((String) -> Void)? = nil) -> UIMenuElement {
         UIDeferredMenuElement.uncached { [weak self] completion in
             guard let self else { return completion([]) }
-            Task { @MainActor in completion(await self.elements(artifactId, renamed: renamed)) }
+            Task { @MainActor in completion(await self.edit(artifactId, renamed: renamed)) }
         }
     }
 
-    private func elements(_ artifactId: String, renamed: ((String) -> Void)?) async -> [UIMenuElement] {
-        guard session.gate.allows(.contentWrite) else { return [] }
+    /// Edit, for its name and picture together: greyed where the person's
+    /// role may not write.
+    private func edit(_ artifactId: String, renamed: ((String) -> Void)?) async -> [UIMenuElement] {
         let artifact = await session.engine.artifacts.current.items.first { $0.id == artifactId }
-        var elements: [UIMenuElement] = [
-            UIAction(title: Strings.Artifacts.rename, image: UIImage(systemName: "pencil")) { [weak self] _ in
-                self?.rename(artifactId, title: artifact?.title ?? "", renamed: renamed)
-            },
-        ]
-        guard (try? await session.client.health())?.capabilities?.artifactImages == true else { return elements }
-        elements.append(UIAction(title: Strings.Artifacts.choosePicture, image: UIImage(systemName: "photo")) { [weak self] _ in
-            self?.choosePicture(artifactId)
-        })
-        if let image = artifact?.image, !image.isEmpty {
-            elements.append(UIAction(title: Strings.Artifacts.removePicture, image: UIImage(systemName: "photo.badge.minus"), attributes: .destructive) { [weak self] _ in
-                self?.removePicture(artifactId)
-            })
-        }
-        return elements
+        let editable = EntityIconActions.may(session, artifact?.canEdit, else: session.gate.allows(.contentWrite))
+        return [UIAction(title: Strings.EntityIcons.edit, image: Glyphs.image("create-outline", size: 20), identifier: .init("entity-edit"),
+                         attributes: editable ? [] : .disabled) { [weak self] _ in
+            Task { await self?.edits?.editArtifact(artifactId, renamed: renamed) }
+        }]
     }
 
-    func rename(_ artifactId: String, title: String, renamed: ((String) -> Void)?) {
-        guard let controller else { return }
-        Self.ask(Strings.Artifacts.renameTitle, text: title, confirm: Strings.Artifacts.save, on: controller) { [session] text in
-            guard text != title else { return }
-            renamed?(text)
-            let intents = session.engine.intents
-            Task { _ = try? await intents.enqueue(.rename, target: artifactId, value: .object(["title": .string(text), "kind": .string("artifact")])) }
-        }
-    }
-
-    func choosePicture(_ artifactId: String) {
-        guard let controller else { return }
-        picking = artifactId
-        picker.present(from: controller)
-    }
-
-    private func picked(_ image: UIImage) {
-        guard let artifactId = picking else { return }
-        picking = nil
-        change { client in
-            guard let jpeg = await ProfilePhotoPicker.jpeg(image) else { throw AgentClientError.invalidResponse }
-            return try await client.setArtifactImage(artifactId, data: jpeg)
-        }
-    }
-
-    func removePicture(_ artifactId: String) {
-        change { client in try await client.removeArtifactImage(artifactId) }
-    }
-
-    /// A picture's change, shown in the list at once from the computer's
-    /// answer, before its event comes.
-    private func change(_ work: @escaping @Sendable (AgentClient) async throws -> ArtifactSummary) {
-        Task { [session, weak self] in
-            do {
-                await session.engine.artifacts.add(try await work(session.client))
-            } catch {
-                guard let controller = self?.controller else { return }
-                Alerts.show(Strings.Artifacts.pictureFailedTitle, Strings.Artifacts.pictureFailed(Self.reason(error)), on: controller)
-            }
-        }
+    /// Whether the computer keeps artifacts' pictures.
+    static func iconsOffered(_ session: Session) async -> Bool {
+        let capabilities = (try? await session.client.health())?.capabilities
+        return capabilities?.artifactImages == true || capabilities?.entityAvatars == true
     }
 
     // MARK: New

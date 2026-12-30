@@ -1,3 +1,4 @@
+import HappyTestSupport
 import Foundation
 import XCTest
 @testable import HappyCore
@@ -110,7 +111,7 @@ final class SendRetryTests: XCTestCase {
     }
 
     private func open(_ server: ProviderComputer, newTask: Bool = false, agentId: String = "s", in folder: URL? = nil) async throws -> (Conversation, Shown, SyncEngine) {
-        let directory = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("send-retry-\(UUID().uuidString)")
+        let directory = folder ?? TestScratch.directory.appendingPathComponent("send-retry-\(UUID().uuidString)")
         if folder == nil { addTeardownBlock { try? FileManager.default.removeItem(at: directory) } }
         let client = AgentClient(transport: server, token: "t")
         let engine = SyncEngine(client: client, directory: directory)
@@ -181,7 +182,7 @@ final class SendRetryTests: XCTestCase {
     /// still sends it, and the one held behind it.
     func testARetryAfterARelaunchSendsTheRefusedMessage() async throws {
         let server = ProviderComputer()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("send-retry-\(UUID().uuidString)")
+        let folder = TestScratch.directory.appendingPathComponent("send-retry-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let (first, firstShown, firstEngine) = try await open(server, newTask: true, in: folder)
         _ = await first.send(id: "m1", text: "reply with OK")
@@ -254,5 +255,25 @@ final class SendRetryTests: XCTestCase {
         try await eventually("shown sent") { shown.delivery("m1") == .pending }
         await conversation.stop()
         await engine.stop()
+    }
+}
+
+extension SendRetryTests {
+    /// A message written here takes its chat's delivered notifications
+    /// away at once, before it has gone.
+    func testASendClearsItsChatsNotifications() async throws {
+        let directory = TestScratch.directory.appendingPathComponent("send-clear-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let client = AgentClient(transport: ProviderComputer(), token: "t")
+        let heard = CloudPushClearTests.Heard()
+        client.pushClears.listen { agent, ids in heard.add(agent, ids) }
+        let engine = SyncEngine(client: client, directory: directory)
+        await engine.start()
+        try await eventually("delivery allowed") { await engine.deliveryAllowed }
+        let conversation = Conversation(client: client, store: engine.spaces, agentId: "chat-1", mode: mode, persistence: engine)
+        await conversation.start()
+        XCTAssertEqual(heard.all, [])
+        _ = await conversation.send(id: "m1", text: "hello")
+        XCTAssertEqual(heard.all, [CloudPushClearTests.Heard.Clear(agent: "chat-1", ids: [])])
     }
 }

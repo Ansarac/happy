@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.conversation.AccountUsage
+import com.slopus.happy.conversation.HappyAgentPermission
 import com.slopus.happy.conversation.Mode
 import com.slopus.happy.conversation.ModeCatalog
 import com.slopus.happy.conversation.ModelMenus
@@ -53,8 +55,6 @@ internal enum class ModePicker { Permission }
 
 /** Each permission mode, least to most trusted, with its name and what it allows. */
 private val permissionText = mapOf(
-    "read_only" to (R.string.conversation_permission_read_only to R.string.conversation_permission_read_only_description),
-    "workspace_write" to (R.string.conversation_permission_workspace_write to R.string.conversation_permission_workspace_write_description),
     "auto" to (R.string.conversation_permission_auto to R.string.conversation_permission_auto_description),
     "full_access" to (R.string.conversation_permission_full_access to R.string.conversation_permission_full_access_description),
 )
@@ -88,7 +88,7 @@ internal fun ConversationModelChips(
     val current = mode ?: catalog?.defaults ?: return
     val menus = remember(catalog, current) { catalog?.let { ModelMenus.of(it, current) } }
     val labels = if (catalog == null) {
-        ChipLabels(current.modelId, ModeOptions.effortDisplayName(current.effort))
+        ChipLabels(current.modelId, ModeOptions.effortDisplayName(current.effort, LocalResources.current::getString))
     } else modelChipLabels(menus)
     val model = labels.model
     val modelLabel = stringResource(R.string.conversation_model_chip, model)
@@ -111,7 +111,8 @@ internal fun ConversationModelChips(
                 UsageRing(warning.left, warning.tone)
                 Spacer(Modifier.width(UsageRingSpec.gap))
             }
-            Text(model, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = HappyTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Quiet beside the words being written: the secondary ink, the name a little heavier than the effort.
+            Text(model, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium), color = HappyTheme.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val second = labels.second
         if (second != null) {
@@ -122,7 +123,7 @@ internal fun ConversationModelChips(
             Text(
                 second,
                 style = MaterialTheme.typography.labelLarge,
-                color = HappyTheme.colors.text,
+                color = HappyTheme.colors.textSecondary,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(MaterialTheme.shapes.small)
@@ -153,7 +154,7 @@ internal fun ConversationModePicker(open: ModePicker?, onClose: () -> Unit, cata
     }
     when (picker) {
         ModePicker.Permission -> ModePanel(expanded, stringResource(R.string.conversation_mode_permission), onClose, anchorCenterY, belowAnchor) {
-            ModeCatalog.PERMISSION_MODES.forEach { key ->
+            HappyAgentPermission.MODES.forEach { key ->
                 val (name, description) = permissionText.getValue(key)
                 item(key) {
                     ModeRow(stringResource(name), stringResource(description), selected = key == current.permissionMode) {

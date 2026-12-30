@@ -4,60 +4,7 @@ import HappyLayout
 import HappyWire
 import UIKit
 
-extension ChatWeight {
-    var uiWeight: UIFont.Weight {
-        switch self {
-        case .regular: .regular
-        case .medium: .medium
-        case .semibold: .semibold
-        case .bold: .bold
-        }
-    }
-
-    var figtree: Fonts.Weight {
-        switch self {
-        case .regular: .regular
-        case .medium: .medium
-        case .semibold: .semiBold
-        case .bold: .bold
-        }
-    }
-}
-
 extension ChatTextStyle {
-    var font: UIFont {
-        switch face {
-        case .plex(let face): LegacyFonts.font(face, size: size)
-        case .system(let weight): .systemFont(ofSize: size, weight: weight.uiWeight)
-        case .systemItalic: .italicSystemFont(ofSize: size)
-        case .menlo: UIFont(name: "Menlo-Regular", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-        case .menloBold: UIFont(name: "Menlo-Bold", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .semibold)
-        case .menloItalic: UIFont(name: "Menlo-Italic", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
-        case .figtree(let weight): Fonts.ui(weight.figtree, size: size)
-        case .figtreeOblique(let weight):
-            // A browser's synthetic oblique: a quarter of the height across.
-            UIFont(descriptor: Fonts.ui(weight.figtree, size: size).fontDescriptor.withMatrix(CGAffineTransform(a: 1, b: 0, c: 0.25, d: 1, tx: 0, ty: 0)), size: size)
-        }
-    }
-
-    /// The face `**strong**` swaps in: desktop's 700 in Figtree, IBM Plex
-    /// SemiBold everywhere else, as before.
-    var strongFace: ChatFace {
-        if case .figtree = face { return .figtree(.bold) }
-        return .plex(.semiBold)
-    }
-
-    /// The face `*em*` swaps in.
-    var emphasisFace: ChatFace {
-        if case .figtree(let weight) = face { return .figtreeOblique(weight) }
-        return .plex(.italic)
-    }
-
-    /// One line of this style.
-    var lineHeightValue: CGFloat {
-        lineHeight ?? font.lineHeight.rounded(.up)
-    }
-
     /// `font` where text is drawn in `environment`: at its text size, or
     /// as designed where there is none. Safe off main.
     func font(in environment: TextEnvironment?) -> UIFont {
@@ -109,7 +56,8 @@ extension ChatTextStyle {
 /// it only web addresses and settings and file links are links.
 enum ChatSpans {
     static func string(
-        _ spans: [MarkdownSpan], style: ChatTextStyle, color: ColorToken, in environment: TextEnvironment?, everyLink: Bool = false, links: References? = nil
+        _ spans: [MarkdownSpan], style: ChatTextStyle, color: ColorToken, in environment: TextEnvironment?, everyLink: Bool = false, links: References? = nil,
+        displayMath: Bool = false
     ) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let uiColor = UIColor(color)
@@ -123,8 +71,21 @@ enum ChatSpans {
             } else if span.styles.contains(.italic) {
                 spanStyle = style.with(style.emphasisFace)
             }
-            let base = style.attributes(color: uiColor, font: spanStyle.font(in: environment), in: environment)
-            result.append(NSAttributedString(string: span.text, attributes: link(span.url, base, style: style, in: environment, everyLink: everyLink, links: links)))
+            let font = spanStyle.font(in: environment)
+            let base = style.attributes(color: uiColor, font: font, alignment: displayMath ? .center : .natural, in: environment)
+            var attributes = link(span.url, base, style: style, in: environment, everyLink: everyLink, links: links)
+            if let math = span.math, let attachment = ChatMath.attachment(
+                math, display: displayMath, font: font, color: (attributes[.foregroundColor] as? UIColor) ?? uiColor,
+                scale: environment.map { min(3, max(1, $0.displayScale)) } ?? 2
+            ) {
+                attributes[.attachment] = attachment
+                attributes[.chatMathSource] = span.text
+                attributes.removeValue(forKey: .baselineOffset)
+                attributes.removeValue(forKey: .kern)
+                result.append(NSAttributedString(string: "\u{FFFC}", attributes: attributes))
+            } else {
+                result.append(NSAttributedString(string: span.text, attributes: attributes))
+            }
         }
         return result
     }
@@ -148,7 +109,8 @@ enum ChatSpans {
 
     /// `attributes` for words linking to `url`: underlined and carrying it
     /// where a tap goes somewhere, marked busy where its agent works; a
-    /// person in the strong face and the mention's ink, on a tint when it
+    /// person, a channel or anything else a `happy://` reference names in
+    /// the strong face and the mention's ink, a person on a tint when it
     /// is the reader. A team server's code is inert text: only the scanner
     /// takes one.
     private static func link(
@@ -166,12 +128,31 @@ enum ChatSpans {
             return everyLink || LegacyMarkdown.isHTTPLink(url) || ChatLinks.drawn(url) ? linked() : attributes
         }
         switch ChatLinks.kind(url, references: links) {
-        case .web, .elsewhere: return linked()
-        case .here(_, let busy): return linked(busy: busy)
+        case .web, .elsewhere, .contextFile: return linked()
+        case .here(let link, let busy):
+            // What a `happy://` reference names (a task, bot, automaton,
+            // chat, artifact, Space or Surface) reads as a mention does,
+            // under its live name, and opens on a tap; a file, settings or
+            // message link, and a share link written out, stay links.
+            guard case .reference = link.target, HappyLink.isHappyURL(url) else { return linked(busy: busy) }
+            attributes[.foregroundColor] = UIColor(Palette.mention)
+            attributes[.font] = style.with(style.strongFace).font(in: environment)
+            attributes[.chatMention] = true
+            attributes[.chatLink] = url
+            if busy { attributes[.chatBusy] = true }
+            return attributes
         case .mention(let me):
             attributes[.foregroundColor] = UIColor(Palette.mention)
             attributes[.font] = style.with(style.strongFace).font(in: environment)
+            attributes[.chatMention] = true
             if me { attributes[.backgroundColor] = UIColor(Palette.mentionMe) }
+            return attributes
+        case .channel:
+            // A channel reads as a mention does, and opens on a tap.
+            attributes[.foregroundColor] = UIColor(Palette.mention)
+            attributes[.font] = style.with(style.strongFace).font(in: environment)
+            attributes[.chatMention] = true
+            attributes[.chatLink] = url
             return attributes
         case .words: return everyLink ? linked() : attributes
         }
@@ -208,10 +189,67 @@ extension NSAttributedString.Key {
     /// A link to a conversation whose work runs now: its words carry the
     /// band (`ChatSheen`). TextKit ignores it.
     static let chatBusy = NSAttributedString.Key("HappyChatBusy")
+    /// A person or channel named in a message, in the mention's ink: a
+    /// filled bubble draws it in its own ink instead (`ChatPlanner.inked`).
+    /// TextKit ignores it.
+    static let chatMention = NSAttributedString.Key("HappyChatMention")
     /// The pixels per point of the screen text made at a text size is drawn
     /// on (`TextEnvironment.displayScale`), so `ChatTextLayout` rounds its
     /// box up to that screen's pixels. TextKit ignores it.
     static let chatDisplayScale = NSAttributedString.Key("HappyChatDisplayScale")
+    /// The TeX source of a single, atomic attachment, including delimiters.
+    static let chatMathSource = NSAttributedString.Key("HappyChatMathSource")
+}
+
+extension NSAttributedString {
+    var chatSelectionReplacements: [Int: String] {
+        var replacements: [Int: String] = [:]
+        enumerateAttribute(.chatMathSource, in: NSRange(location: 0, length: length)) { value, range, _ in
+            guard let source = value as? String else { return }
+            for offset in range.location..<NSMaxRange(range) { replacements[offset] = source }
+        }
+        return replacements
+    }
+
+    var chatPlainText: String {
+        let replacements = chatSelectionReplacements
+        guard !replacements.isEmpty else { return string }
+        let result = NSMutableString(string: string)
+        for offset in replacements.keys.sorted(by: >) {
+            if let source = replacements[offset] { result.replaceCharacters(in: NSRange(location: offset, length: 1), with: source) }
+        }
+        return result as String
+    }
+
+    /// Keep attachments within a narrow column and allow a formula to grow
+    /// its line. Copy the attributes instead of mutating a cached attachment.
+    fileprivate func fittingChatMath(width: CGFloat) -> NSAttributedString {
+        let replacements = chatSelectionReplacements
+        guard !replacements.isEmpty else { return self }
+        let result = NSMutableAttributedString(attributedString: self)
+        let ns = string as NSString
+        var paragraphs: Set<NSRange> = []
+        for offset in replacements.keys {
+            let range = NSRange(location: offset, length: 1)
+            paragraphs.insert(ns.paragraphRange(for: range))
+            guard let original = attribute(.attachment, at: offset, effectiveRange: nil) as? NSTextAttachment,
+                  original.bounds.width > width else { continue }
+            let fitted = NSTextAttachment()
+            fitted.image = original.image
+            let scale = max(width, 0) / original.bounds.width
+            fitted.bounds = original.bounds.applying(CGAffineTransform(scaleX: scale, y: scale))
+            result.addAttribute(.attachment, value: fitted, range: range)
+        }
+        for paragraph in paragraphs {
+            enumerateAttribute(.paragraphStyle, in: paragraph) { value, range, _ in
+                guard let style = value as? NSParagraphStyle, style.maximumLineHeight > 0,
+                      let mutable = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+                mutable.maximumLineHeight = 0
+                result.addAttribute(.paragraphStyle, value: mutable, range: range)
+            }
+        }
+        return result
+    }
 }
 
 /// Text laid out once at one width and then only drawn.
@@ -242,7 +280,7 @@ final class ChatTextLayout: @unchecked Sendable {
         self.string = string
         self.width = width
         self.maxLines = maxLines
-        storage = NSTextStorage(attributedString: string)
+        storage = NSTextStorage(attributedString: string.fittingChatMath(width: width))
         manager = NSLayoutManager()
         container = NSTextContainer(size: CGSize(width: max(0, width), height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -434,6 +472,29 @@ final class MeasuredText {
         Measurable { [self] width in CGSize(width: layout(width: width).trailingWidth, height: 0) }
     }
 
+    /// Its widest piece no line can break inside (a word, without the
+    /// spaces after it), on one line.
+    var widestWord: CGFloat {
+        let text = string.string as NSString
+        guard text.length > 0 else { return 0 }
+        let tokens = CFStringTokenizerCreate(nil, text as CFString, CFRange(location: 0, length: text.length), kCFStringTokenizerUnitLineBreak, nil)
+        var widest: CGFloat = 0
+        while !CFStringTokenizerAdvanceToNextToken(tokens).isEmpty {
+            let token = CFStringTokenizerGetCurrentTokenRange(tokens)
+            var range = NSRange(location: token.location, length: token.length)
+            while range.length > 0, let last = Unicode.Scalar(text.character(at: NSMaxRange(range) - 1)), CharacterSet.whitespacesAndNewlines.contains(last) { range.length -= 1 }
+            if range.length > 0 { widest = max(widest, string.attributedSubstring(from: range).size().width) }
+        }
+        return widest
+    }
+
+    /// How far its last line's glyphs are raised off the line's foot: the
+    /// `baselineOffset` a style with a line height sets.
+    var lift: CGFloat {
+        guard string.length > 0 else { return 0 }
+        return (string.attribute(.baselineOffset, at: string.length - 1, effectiveRange: nil) as? CGFloat) ?? 0
+    }
+
     func layout(width: CGFloat) -> ChatTextLayout {
         if let cached = layouts.first(where: { $0.width == width }) { return cached }
         let layout = ChatTextLayout(string, width: width, maxLines: maxLines)
@@ -461,7 +522,7 @@ class ChatTextView: UIView {
         didSet {
             guard layout !== oldValue, !Self.drawsAlike(layout, oldValue) else { return }
             setNeedsDisplay()
-            accessibilityLabel = layout?.string.string
+            accessibilityLabel = layout?.string.chatPlainText
         }
     }
 
@@ -486,7 +547,7 @@ class ChatTextView: UIView {
         isAccessibilityElement = true
         accessibilityTraits = .staticText
         // Dynamic colours resolve when drawn.
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.setNeedsDisplay()
         }
     }
@@ -535,7 +596,7 @@ final class ChatTiledTextView: ChatTextView {
         }
         layer.drawsAsynchronously = false
         drawn.traits = traitCollection
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self, UITraitDisplayScale.self]) { (self: Self, _) in
             self.drawn.traits = self.traitCollection
             self.retile()
         }
@@ -612,7 +673,7 @@ final class ChatOffMainTextView: ChatTextView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         // Another appearance: drawn again at once, with the rest of the screen.
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.forget()
         }
     }

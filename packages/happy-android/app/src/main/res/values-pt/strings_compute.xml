@@ -14,7 +14,7 @@
     <string name="compute_empty_manage">Adicione um computador para que os agentes tenham onde trabalhar.</string>
     <string name="compute_empty_use">Nenhum computador entrou neste servidor ainda. Você pode adicionar um privado seu.</string>
     <string name="compute_computers_title">Computadores</string>
-    <string name="compute_computers_footer_manage">Os agentes escolhem um computador e entram nele. Os agentes de qualquer membro podem usar um computador compartilhado; um privado, só os do dono.</string>
+    <string name="compute_computers_footer_manage">Os agentes escolhem um computador e entram nele. Os agentes de qualquer membro podem usar um computador compartilhado; um privado, só os agentes de quem o possui.</string>
     <string name="compute_computers_footer_use">Os agentes escolhem um computador e entram nele. Você pode adicionar um computador privado seu.</string>
     <string name="compute_no_computers">Nenhum computador entrou ainda.</string>
     <string name="compute_add">Adicionar computador</string>
@@ -37,6 +37,11 @@
         <item quantity="many">%1$d de %2$d agentes</item>
         <item quantity="other">%1$d de %2$d agentes</item>
     </plurals>
+    <plurals name="compute_agents_count_unlimited">
+        <item quantity="one">%1$d agente</item>
+        <item quantity="many">%1$d agentes</item>
+        <item quantity="other">%1$d agentes</item>
+    </plurals>
     <string name="compute_no_agents">Nenhum agente está trabalhando aqui.</string>
     <string name="compute_remove">Remover</string>
     <string name="compute_remove_confirm">Remover “%1$s”?</string>
@@ -45,6 +50,8 @@
     <string name="compute_boundary_footer">Neste computador só rodam comandos com acesso total.</string>
     <string name="compute_concurrency_title">Agentes ao mesmo tempo</string>
     <string name="compute_concurrency_footer">Quantos agentes podem trabalhar neste computador ao mesmo tempo, de 1 a %1$d.</string>
+    <string name="compute_concurrency_unlimited">Sem limite</string>
+    <string name="compute_concurrency_unlimited_footer">Este computador aceita qualquer número de agentes ao mesmo tempo.</string>
     <string name="compute_concurrency_fewer">Menos agentes</string>
     <string name="compute_concurrency_more">Mais agentes</string>
     <string name="compute_gone">Este computador não está mais na lista.</string>
@@ -52,7 +59,7 @@
     <string name="compute_create_failed">Sem comando de instalação</string>
     <string name="compute_no_command">O Happy Cloud não enviou um comando de instalação.</string>
     <string name="compute_create">Criar comando de instalação</string>
-    <string name="compute_install_shared">Execute isto como administrador no computador que os agentes do servidor vão usar. Instala o supervisor do Happy para todo o sistema e o computador entra como compartilhado.</string>
+    <string name="compute_install_shared">Execute isto com privilégios de administrador no computador que os agentes do servidor vão usar. Instala o supervisor do Happy para todo o sistema e o computador entra como compartilhado.</string>
     <string name="compute_install_private">Execute isto no seu próprio computador, com a sua conta. Instala o supervisor do Happy e o computador entra como seu.</string>
     <string name="compute_command_note">O comando funciona uma única vez e contém um segredo, então mantenha-o em sigilo.</string>
     <string name="compute_expires">Expira em %1$s</string>

@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
@@ -44,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.lerp
@@ -182,9 +184,9 @@ internal class TranscriptMotion(private val list: LazyListState) {
         return TranscriptMotionSpec.easing.transform(((elapsed - delay) / TranscriptMotionSpec.MILLIS).coerceIn(0f, 1f))
     }
 
-    /** How much lower the list is drawn this frame: the new rows' height, easing out. Read in the list's layer. */
+    /** How much lower the list is drawn this frame: the new rows' height, easing out. Read as the list is placed ([drawnLower]). */
     fun lift(): Float {
-        // Read first, always: the layer is drawn again as the clock runs.
+        // Read first, always: the list is placed again as the clock runs.
         val t = (elapsed() / TranscriptMotionSpec.MILLIS).coerceIn(0f, 1f)
         if (entering.isEmpty()) return 0f
         if (t >= 1f) return 0f
@@ -210,6 +212,23 @@ internal class TranscriptMotion(private val list: LazyListState) {
         flown.clear()
         // Drawn once more, at rest.
         clock.snapTo(total + 1f)
+    }
+}
+
+/**
+ * Drawn [by] pixels lower, with everything that asks where it is told so.
+ * [by] is read as this is placed, not in the layer: it reads the list's
+ * layout, which changes in the middle of a layout pass, and a layer's
+ * block that Compose runs again there (a derived state read while placing
+ * sends the changes, as the sticky day's does) can lose its reads, and
+ * leave the list drawn low for good. A placement is only asked for again.
+ * What is inside is neither measured nor placed again.
+ */
+internal fun Modifier.drawnLower(by: () -> Float): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) {
+        val lower = by()
+        placeable.placeWithLayer(0, 0) { translationY = lower }
     }
 }
 
@@ -328,11 +347,19 @@ fun Modifier.flying(flight: SendFlight, key: String): Modifier {
 
 /** Draws [flight]'s message on its way (see [SendFlight]) over this box, which fills the screen. */
 @Composable
-internal fun BoxScope.SendFlightOverlay(flight: SendFlight, bubble: BubblePalette, palette: ProsePalette) {
+internal fun BoxScope.SendFlightOverlay(
+    flight: SendFlight,
+    bubble: BubblePalette,
+    palette: ProsePalette,
+    /** The bubble the words land in: the agent chat's, unless the page's bubbles are their own ([com.slopus.happy.ui.chat.PeerSpec]). */
+    paddingHorizontal: Dp = MessageSpec.bubblePaddingHorizontal,
+    paddingVertical: Dp = MessageSpec.bubblePaddingVertical,
+    corner: Dp = MessageSpec.bubbleRadius,
+) {
     val current = flight.flight ?: return
     val density = LocalDensity.current
-    val padding = with(density) { Offset(MessageSpec.bubblePaddingHorizontal.toPx(), MessageSpec.bubblePaddingVertical.toPx()) }
-    val radius = with(density) { MessageSpec.bubbleRadius.toPx() }
+    val padding = with(density) { Offset(paddingHorizontal.toPx(), paddingVertical.toPx()) }
+    val radius = with(density) { corner.toPx() }
     LaunchedEffect(current) {
         val target = withTimeoutOrNull(TranscriptMotionSpec.FLIGHT_WAIT_MILLIS) { snapshotFlow { current.target }.first { it != null } }
         if (target != null) current.progress.animateTo(1f, tween(TranscriptMotionSpec.MILLIS, easing = TranscriptMotionSpec.easing))

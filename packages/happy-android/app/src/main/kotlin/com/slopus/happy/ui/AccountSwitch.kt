@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import com.slopus.happy.AppGraph
+import com.slopus.happy.LAND_MILLIS
 import com.slopus.happy.OpenAccount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -61,8 +62,11 @@ class Dissolve {
     /** Whether a picture of the old screens is showing, for tests. */
     val dissolving: Boolean get() = cover != null
 
-    /** Makes [change] under a picture of the screens as they are, then dissolves the picture away. */
-    suspend fun around(change: suspend () -> Unit) {
+    /**
+     * Makes [change] under a picture of the screens as they are, then dissolves the picture away;
+     * [until]: what the new screens must reach first, given at most [UNTIL_MILLIS].
+     */
+    suspend fun around(until: suspend () -> Unit = {}, change: suspend () -> Unit) {
         val shot = layer?.takeIf { it.size.width > 0 && it.size.height > 0 }?.let { layer ->
             try {
                 layer.toImageBitmap()
@@ -77,12 +81,17 @@ class Dissolve {
         cover = shot
         try {
             change()
+            withTimeoutOrNull(UNTIL_MILLIS) { until() }
             // The new screens draw their first frame, however long, under the picture.
             repeat(2) { withFrameNanos {} }
             alpha.animateTo(0f, tween(RootDissolveSpec.MILLIS, easing = RootDissolveSpec.easing))
         } finally {
             if (cover === shot) cover = null
         }
+    }
+
+    private companion object {
+        const val UNTIL_MILLIS = 1_500L
     }
 }
 
@@ -139,20 +148,42 @@ class AccountSwitcher internal constructor(
 
     /** Home's account menu: [id] opens, its home dissolving in over the old one's; one that can't be unlocked opens its page instead. */
     fun fromHome(id: String) {
-        if (graph.requestUnlock(id)) return
-        start(keep = false) { dissolve.around { open(id) } }
+        switch(id, keep = false)
+    }
+
+    /**
+     * Happy Cloud's connect flow: the server [id] just signed in to opens, the flow's last page dissolving
+     * straight into the new account's first screen once its onboarding has put its step in place ([until]).
+     */
+    fun fromCloud(id: String, until: suspend () -> Unit) {
+        start(keep = false) {
+            dissolve.around(until) {
+                graph.open(id).join()
+                withTimeoutOrNull(SETTLE_MILLIS) { graph.openAccount.first { it.id == id } }
+            }
+        }
     }
 
     /** Settings' accounts card or search: [id] opens under Settings, which stays and changes in place; one that can't be unlocked opens its page instead. */
     fun fromSettings(id: String) {
-        if (graph.requestUnlock(id)) return
-        fromSettingsOpening(id)
+        switch(id, keep = true)
     }
 
-    private fun fromSettingsOpening(id: String) = start(keep = true) {
-        val agent = graph.agentConnections.accounts.value.any { it.id == id }
-        val otherKind = agent != (graph.openAccount.value is OpenAccount.Agent)
-        if (otherKind) (settings ?: dissolve).around { open(id) } else open(id)
+    private fun switch(id: String, keep: Boolean) {
+        val attempt = graph.beginSwitch(id)
+        if (graph.requestUnlock(id)) {
+            attempt?.failed(com.slopus.happy.analytics.ConfigError.Unauthorized)
+            return
+        }
+        start(keep) {
+            val agent = graph.agentConnections.accounts.value.any { it.id == id }
+            val otherKind = agent != (graph.openAccount.value is OpenAccount.Agent)
+            when {
+                !keep -> dissolve.around { open(id, attempt) }
+                otherKind -> (settings ?: dissolve).around { open(id, attempt) }
+                else -> open(id, attempt)
+            }
+        }.invokeOnCompletion { if (it != null) attempt?.cancelled() }
     }
 
     /** Settings: [remove] signs out of or disconnects the open account; Settings stays over the next one's. */
@@ -160,17 +191,18 @@ class AccountSwitcher internal constructor(
         val before = graph.openAccount.value
         (settings ?: dissolve).around {
             remove()
-            withTimeoutOrNull(SETTLE_MILLIS) { graph.openAccount.first { it != before } }
+            // The last account closed: its screens stay until what comes next is read.
+            withTimeoutOrNull(SETTLE_MILLIS + LAND_MILLIS) { graph.openAccount.first { it != before } }
         }
     }
 
-    private suspend fun open(id: String) {
-        graph.open(id).join()
+    private suspend fun open(id: String, attempt: com.slopus.happy.analytics.ConfigAttempt?) {
+        graph.switchTo(id, attempt).join()
         // The screens follow once the switch has settled; a switch that fails moves on after a moment.
         withTimeoutOrNull(SETTLE_MILLIS) { graph.openAccount.first { it.id == id } }
     }
 
-    private fun start(keep: Boolean, block: suspend () -> Unit) {
+    private fun start(keep: Boolean, block: suspend () -> Unit): Job {
         // One switch at a time: only the last choice is still wanted.
         job?.cancel()
         keepsSettings = keep
@@ -185,6 +217,7 @@ class AccountSwitcher internal constructor(
         }
         job = mine
         mine.start()
+        return mine
     }
 
     private companion object {
@@ -199,7 +232,7 @@ val LocalAccountSwitcher = staticCompositionLocalOf<AccountSwitcher?> { null }
 @Composable
 fun rememberHomeAccountSwitch(graph: AppGraph): (String) -> Unit {
     val switcher = LocalAccountSwitcher.current
-    return remember(graph, switcher) { { id: String -> if (switcher != null) switcher.fromHome(id) else graph.open(id) } }
+    return remember(graph, switcher) { { id: String -> if (switcher != null) switcher.fromHome(id) else graph.switchTo(id) } }
 }
 
 /** Settings' scrolling part's [Dissolve] (AccountSettings); null elsewhere. */

@@ -30,9 +30,62 @@ sealed interface Suggestion {
         override val text get() = "@$fullPath"
     }
 
+    /**
+     * The reader's own @happy agent, in a channel's mention list first:
+     * picking it writes the plain `@happy ` that summons it, never a user's
+     * mention (docs/channel-agents.md §7).
+     */
+    data object Happy : Suggestion {
+        override val key get() = "agent-happy"
+        override val text get() = com.slopus.happy.messaging.HappyAgent.TOKEN
+    }
+
+    /**
+     * `@channel`, in a channel's mention list where the server takes it:
+     * picking it writes the plain `@channel ` that mentions every member.
+     */
+    data object Channel : Suggestion {
+        override val key get() = "channel-everyone"
+        override val text get() = com.slopus.happy.messaging.ChannelMention.TOKEN
+    }
+
     /** Someone on the team; picking them writes their mention ([mentionMarkdown]), which the composer shows as "@Name". */
     data class Person(val user: TeamUser, override val text: String) : Suggestion {
         override val key get() = "user-${user.id}"
+    }
+
+    /** One of Happy Cloud's vaults, offered by `@`; picking it writes its link, which the composer shows as "@Name". */
+    data class VaultPlace(val vault: MentionVault, override val text: String) : Suggestion {
+        override val key get() = "vault-${vault.id}"
+    }
+
+    /** One of the reader's Surfaces on a local daemon, offered by `@`; picking it writes its link, which the composer shows as "@Name". */
+    data class SurfacePlace(val surface: MentionSurface, override val text: String) : Suggestion {
+        override val key get() = "surface-${surface.id}"
+    }
+
+    /** One of the reader's artifacts, offered by `@`; picking it writes its link, which the composer shows as "@Title". */
+    data class ArtifactPlace(val artifact: MentionArtifact, override val text: String) : Suggestion {
+        override val key get() = "artifact-${artifact.id}"
+    }
+
+    /** One of the reader's Spaces, offered by `@`; picking it writes its link (`happy://spaces/<id>`), which the composer shows as "@Title". */
+    data class SpacePlace(val space: MentionSpace, override val text: String) : Suggestion {
+        override val key get() = "space-${space.id}"
+    }
+
+    /** One of the reader's bots, tasks, project chats or automata, offered by `@`; picking it writes its link, which the composer shows as "@Name". */
+    data class AgentPlace(val agent: MentionAgent, override val text: String) : Suggestion {
+        override val key get() = "agent-${agent.agentId}"
+    }
+
+    /**
+     * A channel `#` names ([MentionChannel]); picking it writes its link
+     * (`[name](happy://channels/<id>)`), which the composer shows as "#name".
+     * Not [Channel], which is the `@channel` that notifies everyone.
+     */
+    data class ChannelReference(val channel: MentionChannel, override val text: String) : Suggestion {
+        override val key get() = "channel-${channel.id}"
     }
 }
 
@@ -40,8 +93,11 @@ sealed interface Suggestion {
 fun interface SuggestionSource {
     suspend fun suggestions(query: String): List<Suggestion>
 
-    /** The query [text] asks about with the cursor at [selection]: the `@` or `/` word there, by default. */
-    fun query(text: String, selection: TextSelection): String? = findActiveWord(text, selection, COMPOSER_PREFIXES)?.activeWord
+    /** The query [text] asks about with the cursor at [selection]: the `@`, `/` or `#` word there, by default ([channelWord] for `#`). */
+    fun query(text: String, selection: TextSelection): String? = findActiveWord(text, selection, COMPOSER_PREFIXES)?.activeWord?.let(::channelWord)
+
+    /** What a list showing for one query follows: each value asks again, as what it offers loads. Null asks once. */
+    val updates: kotlinx.coroutines.flow.Flow<*>? get() = null
 
     /** A row was picked; true when this took it (ran it), so the draft is cleared rather than completed. */
     fun pick(suggestion: Suggestion): Boolean = false
@@ -62,10 +118,12 @@ class SessionSuggestions(
     private val sessionId: String,
     private val metadata: () -> SessionMetadata?,
     private val files: FileSearchCache,
+    /** A command description's resource in the person's language. */
+    private val describe: (Int) -> String,
 ) : SuggestionSource {
     override suspend fun suggestions(query: String): List<Suggestion> = try {
         when {
-            query.startsWith("/") -> searchCommands(metadata(), query.substring(1), SUGGESTION_LIMIT)
+            query.startsWith("/") -> searchCommands(metadata(), query.substring(1), describe, SUGGESTION_LIMIT)
                 .map { Suggestion.Command(it.command, it.description) }
             query.startsWith("@") -> files.search(sessionId, query.substring(1), SUGGESTION_LIMIT)
                 .map { Suggestion.FileMention(it.fileName, it.filePath, it.fullPath, it.fileType) }

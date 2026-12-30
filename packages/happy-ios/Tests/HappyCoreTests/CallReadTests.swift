@@ -1,3 +1,4 @@
+import HappyTestSupport
 import Foundation
 import XCTest
 @testable import HappyCore
@@ -182,7 +183,7 @@ final class CallReadTests: XCTestCase {
             run("r6", user: "Now the docs", ended: nil, ["Writing"]),
         ])
         let client = AgentClient(transport: server, token: "t")
-        let engine = SyncEngine(client: client, directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let engine = SyncEngine(client: client, directory: TestScratch.directory.appendingPathComponent(UUID().uuidString))
         let conversation = Conversation(client: client, store: engine.spaces, agentId: "a")
         var updates = conversation.updates.makeAsyncIterator()
         await conversation.start()
@@ -355,7 +356,7 @@ final class CallReadTests: XCTestCase {
         var state = CallTargetState(target: target, turns: eight())
         state.fresh = false
         let (_, targets) = await context(state)
-        await targets.setRefresh("a", .after(.milliseconds(400)))
+        await targets.setRefresh("a", .held)
         let context = CallContext(targets: targets, refresh: .seconds(2), freshWait: .milliseconds(50))
         let lines = LineBox()
         await context.onReading { line in lines.add(line) }
@@ -368,6 +369,8 @@ final class CallReadTests: XCTestCase {
         XCTAssertTrue(refused.isError)
         let long = (1...100).map { "w\($0)" }.joined(separator: " ")
         await targets.set("a", CallTargetState(target: target, turns: eight() + [CallTurn(id: "run-99", user: "more", reply: long)]))
+        // The refresh finds the newer turn only once it is there, however slow the machine.
+        await targets.releaseRefreshes()
         for _ in 0..<100 where lines.all.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(lines.all.count, 1)

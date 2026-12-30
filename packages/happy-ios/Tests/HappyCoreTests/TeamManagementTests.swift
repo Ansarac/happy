@@ -204,6 +204,21 @@ final class TeamManagementTests: XCTestCase {
 
     // MARK: The directory
 
+    /// Shared bots and automata beside the members wear their union
+    /// avatar, by user ID and by their own; a shared bot is on its team's page.
+    func testSharedBotsAndAutomataWearTheirFaces() async throws {
+        let server = Server()
+        await server.answer("GET /v0/members", 200, ##"{"members":[{"accountId":"acc-ada","userId":"ada","name":"Ada"}],"bots":[{"botId":"b1","userId":"u-b1","name":"Scout","avatar":{"kind":"emoji","emoji":"🚀"}}],"automata":[{"automatonId":"a1","userId":"u-a1","name":"Digest","avatar":{"kind":"icon","source":"catalog","name":"rocket","color":"#1a73e8","darkColor":"#8ab4f8"}},{"automatonId":"a2","userId":"u-a2","name":"Plain","avatar":null}]}"##)
+        let client = AgentClient(transport: server, token: "t")
+        let read = try await client.membersAndFaces()
+        XCTAssertEqual(read.members.map(\.accountId), ["acc-ada"])
+        XCTAssertEqual(read.faces["u-b1"], .icon(path: "/v0/bots/b1/avatar", face: EntityFace(emoji: "🚀")))
+        XCTAssertEqual(read.faces["a1"], .icon(path: "/v0/automata/a1/avatar", face: EntityFace(color: "#1a73e8", darkColor: "#8ab4f8")))
+        XCTAssertEqual(read.faces["u-a2"], .placeholder(seed: "a2"))
+        let page = try JSONDecoder().decode(TeamPage.self, from: Data(#"{"team":{"id":"shared_bots","kind":"shared_bots","name":"Shared bots"},"members":[{"botId":"b1","userId":"u-b1","name":"Scout"}]}"#.utf8))
+        XCTAssertEqual(page.members.map(\.accountId), ["b1"])
+    }
+
     @MainActor
     func testTheMembersPageReadsTeamsAndFacesAndInvitesWhenAsked() async throws {
         let server = Server()
@@ -303,16 +318,16 @@ final class TeamManagementTests: XCTestCase {
             Team(id: "owners", kind: .owners, name: "Owners", permissions: ["config.manage"]),
             Team(id: "members", kind: .members, name: "Members", permissions: ["compute.use"]),
             Team(id: "studio", name: "Studio", teams: ["design", "owners"], permissions: ["pools.manage"]),
-            Team(id: "design", name: "Design", teams: ["contractors"], permissions: ["content.write", "zones.manage"]),
+            Team(id: "design", name: "Design", teams: ["contractors"], permissions: ["content.write", "secrets.manage"]),
             Team(id: "contractors", name: "Contractors", permissions: ["content.write", "retired.permission"]),
         ]
-        XCTAssertEqual(Team.gives("contractors", in: teams), ["content.write", "retired.permission", "zones.manage", "pools.manage"],
+        XCTAssertEqual(Team.gives("contractors", in: teams), ["content.write", "retired.permission", "secrets.manage", "pools.manage"],
                        "Design holds it, and Studio holds Design")
         XCTAssertNil(Team.gives("owners", in: teams), "everything, whatever holds it")
         XCTAssertEqual(Team.gives("members", in: teams), ["compute.use"], "built in, held by nothing")
-        let known: Set<String> = ["content.write", "zones.manage", "pools.manage", "compute.use", "config.manage"]
-        XCTAssertFalse(Permissions(granted: ["content.write", "zones.manage"], known: known).mayGive("contractors", in: teams), "not pools.manage")
-        XCTAssertTrue(Permissions(granted: ["content.write", "zones.manage", "pools.manage"], known: known).mayGive("contractors", in: teams),
+        let known: Set<String> = ["content.write", "secrets.manage", "pools.manage", "compute.use", "config.manage"]
+        XCTAssertFalse(Permissions(granted: ["content.write", "secrets.manage"], known: known).mayGive("contractors", in: teams), "not pools.manage")
+        XCTAssertTrue(Permissions(granted: ["content.write", "secrets.manage", "pools.manage"], known: known).mayGive("contractors", in: teams),
                       "a permission the server no longer has isn't asked for")
         XCTAssertFalse(Permissions(granted: Set(known)).mayGive("owners", in: teams))
         XCTAssertTrue(Permissions(owner: true, granted: []).mayGive("owners", in: teams))

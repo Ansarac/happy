@@ -23,9 +23,12 @@ protocol ChatMediaSource: AnyObject {
     func download(_ key: String) -> ChatDownload?
     /// Puts where the download is on the board, read off the main thread.
     func publishDownload(_ key: String)
+    /// An item's whole file, for what plays its frames; nil when it can't be read now.
+    func fileBytes(_ key: String) async -> Data?
 }
 
 extension ChatMediaSource {
+    func fileBytes(_ key: String) async -> Data? { nil }
     func download(_ key: String) -> ChatDownload? { nil }
     func publishDownload(_ key: String) {}
 }
@@ -108,7 +111,7 @@ final class ChatMediaView: UIView, UploadRingTile, DownloadShowing {
         outline.layer.cornerCurve = .continuous
         outline.layer.borderWidth = 1
         addSubview(outline)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in self.updateOutline() }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in self.updateOutline() }
         updateOutline()
     }
 
@@ -147,6 +150,20 @@ final class ChatMediaView: UIView, UploadRingTile, DownloadShowing {
         let covers = fills || media?.covers == true
         placeholder.contentMode = covers ? .scaleAspectFill : .scaleToFill
         picture.contentMode = covers ? .scaleAspectFill : .scaleAspectFit
+        // One shape with what is over it: no round corners at its top.
+        let corners: CACornerMask = media?.squareTop == true ? .bottom : .all
+        layer.maskedCorners = corners
+        outline.layer.maskedCorners = corners
+        // A channel's picture is rounded corner by corner as its run's
+        // bubbles are, with no hairline.
+        if media?.corners != nil {
+            if layer.mask == nil { layer.mask = CAShapeLayer() }
+            outline.isHidden = true
+        } else if layer.mask != nil {
+            layer.mask = nil
+            outline.isHidden = fills
+        }
+        shapeCorners()
         loadedPixels = 0
         setFailed(false)
         // Now, not once it is on screen: its first frame shows it.
@@ -154,6 +171,7 @@ final class ChatMediaView: UIView, UploadRingTile, DownloadShowing {
         picture.layer.removeAllAnimations()
         picture.alpha = 1
         picture.image = nil
+        isAccessibilityElement = media?.thumbnail != true
         accessibilityLabel = media?.label
         accessibilityTraits = media?.isVideo == true ? .button : .image
         accessibilityValue = Strings.mediaLoading
@@ -233,7 +251,7 @@ final class ChatMediaView: UIView, UploadRingTile, DownloadShowing {
 
     /// Follows the download behind the tile, once its source can be found.
     private func followDownload() {
-        let found = media.flatMap { $0.upload == nil ? source()?.download($0.key) : nil }
+        let found = media.flatMap { $0.upload == nil && !$0.thumbnail ? source()?.download($0.key) : nil }
         if let old = download?.boardKey, old != found?.boardKey { DownloadRings.shared.forget(self, key: old) }
         download = found
         guard let found else {
@@ -311,6 +329,7 @@ final class ChatMediaView: UIView, UploadRingTile, DownloadShowing {
         placeholder.frame = bounds
         picture.frame = bounds
         outline.frame = bounds
+        shapeCorners()
         failure.frame = MediaFlow.playButton(in: bounds.size)
         dim.frame = bounds
         ring?.frame = UploadRingLayout.disc(in: bounds.size)
@@ -318,6 +337,15 @@ final class ChatMediaView: UIView, UploadRingTile, DownloadShowing {
             badge.apply(MediaStatusLayout.badge(in: bounds.size, lines: badge.lineSizes()))
         }
         loadIfNeeded()
+    }
+
+    private func shapeCorners() {
+        guard let corners = media?.corners, let mask = layer.mask as? CAShapeLayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.frame = bounds
+        mask.path = corners.path(in: bounds)
+        CATransaction.commit()
     }
 
     private func updateOutline() {

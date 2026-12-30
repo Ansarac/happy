@@ -1,6 +1,7 @@
 package com.slopus.happy.chat
 
 import androidx.compose.runtime.Immutable
+import com.slopus.happy.conversation.HappyAgentPermission
 import com.slopus.happy.model.SessionMetadata
 import com.slopus.happy.model.isPi
 import com.slopus.happy.model.isRig
@@ -78,11 +79,14 @@ object ComposerModeResolver {
             defaults.modelMode
         }
         val models = ModeOptions.availableModels(flavor, metadata, translate, sessionModel ?: if (rig) null else unpickedModel)
-        val modes = ModeOptions.availablePermissionModes(flavor, metadata, translate, mirror.permissionMode)
+        // A Happy Agent session's retired permission mode is Auto.
+        val pickedPermission = if (rig) mirror.permissionMode?.let(HappyAgentPermission::normalized) else mirror.permissionMode
+        val modes = ModeOptions.availablePermissionModes(flavor, metadata, translate, pickedPermission)
         val permission = ModeOptions.resolveCurrentOption(
             modes,
             if (rig) {
-                listOf(mirror.permissionMode, metadata?.currentOperatingModeCode, metadata?.permissionMode, metadata?.session?.permissionMode)
+                listOf(pickedPermission, metadata?.currentOperatingModeCode, metadata?.permissionMode, metadata?.session?.permissionMode)
+                    .map { it?.let(HappyAgentPermission::normalized) }
             } else {
                 listOf(mirror.permissionMode, defaults.permissionMode, metadata?.currentOperatingModeCode)
             },
@@ -93,7 +97,7 @@ object ComposerModeResolver {
             listOf(sessionModel, if (rig) rigModelKey else unpickedModel, if (rig) null else metadata?.currentModelCode),
         )
         val modelKey = model?.key ?: "default"
-        val efforts = ModeOptions.effortLevelsForModel(flavor, modelKey, metadata)
+        val efforts = ModeOptions.effortLevelsForModel(flavor, modelKey, metadata, translate)
         val effort = ModeOptions.resolveCurrentOption(
             efforts,
             listOf(mirror.effortLevel, if (rig) rigReasoningSelection(metadata, modelKey, efforts) else defaults.effortLevel),
@@ -121,7 +125,7 @@ object ComposerModeResolver {
         val modes = ModeOptions.availablePermissionModes(metadata.flavor, metadata, translate, mirror.permissionMode)
         val models = ModeOptions.availableModels(metadata.flavor, metadata, translate, mirror.modelMode)
         val model = ModeOptions.resolveCurrentOption(models, listOf(mirror.modelMode, metadata.currentModelCode))
-        val efforts = ModeOptions.effortLevelsForModel(metadata.flavor, model?.key ?: metadata.currentModelCode, metadata)
+        val efforts = ModeOptions.effortLevelsForModel(metadata.flavor, model?.key ?: metadata.currentModelCode, metadata, translate)
         return ComposerModes(
             availableModes = modes,
             permissionMode = ModeOptions.resolveCurrentOption(modes, listOf(mirror.permissionMode, metadata.currentOperatingModeCode)),
@@ -152,7 +156,7 @@ object ComposerModeResolver {
     fun patch(field: AgentModeField, option: ModeOption, metadata: SessionMetadata?, mirror: ComposerMirror): Map<AgentModeField, String?> {
         if (field != AgentModeField.MODEL_MODE) return mapOf(field to option.key)
         val effort = mirror.effortLevel ?: return mapOf(field to option.key)
-        val levels = ModeOptions.effortLevelsForModel(metadata?.flavor, option.key, metadata)
+        val levels = ModeOptions.effortLevelsForModel(metadata?.flavor, option.key, metadata) { "" }
         if (levels.any { it.key == effort }) return mapOf(field to option.key)
         // Only a default the composer offers for the new model; else the pick is cleared.
         val default = option.defaultThinkingLevel?.takeIf { d -> levels.any { it.key == d } }

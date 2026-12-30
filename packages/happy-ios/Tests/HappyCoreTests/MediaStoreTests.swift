@@ -1,3 +1,4 @@
+import HappyTestSupport
 import Foundation
 import HappyCrypto
 import XCTest
@@ -24,6 +25,8 @@ final class FakeMediaServer: @unchecked Sendable {
     func source(length: Int? = nil, seal: MediaSeal? = nil) -> MediaSource {
         MediaSource(length: length, seal: seal) { [self] range in
             if let gate { await gate() }
+            // A request cancelled while it waited is never answered.
+            try Task.checkCancellation()
             if let failing { throw failing }
             if ignoresRanges {
                 lock.withLock { asked.append(0..<bytes.count) }
@@ -44,11 +47,75 @@ final class MediaStoreTests: XCTestCase {
     private var directory: URL!
 
     override func setUp() {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("MediaStoreTests-\(UUID().uuidString)", isDirectory: true)
+        directory = TestScratch.directory.appendingPathComponent("MediaStoreTests-\(UUID().uuidString)", isDirectory: true)
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    // MARK: Whose files
+
+    func testOwners() {
+        XCTAssertEqual(MediaStore.Owner("vault/v1/e1/2/folder/cat.png"), .vault("v1"))
+        XCTAssertEqual(MediaStore.Owner(Media.attachmentResource(agentId: "a1", id: "x")), .conversation("a1"))
+        XCTAssertEqual(MediaStore.Owner("image/a1/call/blob"), .conversation("a1"))
+        XCTAssertEqual(MediaStore.Owner("tool/a1/call/0"), .conversation("a1"))
+        for id in ["artifact/x/1/cat.png", "messaging/c1/digest/original/", "ref", "vault/v1", "vault//e1/1/cat.png"] { XCTAssertNil(MediaStore.Owner(id), id) }
+    }
+
+    /// What one vault left goes whole, after a relaunch too, and nothing else does.
+    func testRemovingAnOwnersFilesLeavesTheRest() throws {
+        let gone = ["vault/v1/e1/1/a.png", "vault/v1/e2/1/b.mp4"], stays = ["vault/v10/e1/1/a.png", "attachment/v1/a.png", "artifact/v1/1/a.png"]
+        do {
+            let store = MediaStore(directory: directory)
+            for id in [gone[0]] + stays { try store.keep(id, data: Data("cat".utf8)) }
+            try store.partial(gone[1]).setTotal(6)
+            try store.partial(gone[1]).write(Data("cat".utf8), at: 0)
+        }
+        let store = MediaStore(directory: directory)
+        XCTAssertEqual(store.vaults(), ["v1", "v10"])
+        store.remove(.vault("v1"))
+        XCTAssertEqual(store.vaults(), ["v10"])
+        XCTAssertFalse(store.isComplete(gone[0]))
+        XCTAssertFalse(store.hasPartial(gone[1]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.completeURL(gone[1]).path + ".part"))
+        for id in stays { XCTAssertTrue(store.isComplete(id), id) }
+    }
+
+    /// One kept by an earlier version, which said nothing of whose it is.
+    func testAFileKeptBeforeOwnersIsNotedOnceLookedAt() throws {
+        let id = "vault/v1/e1/1/a.png", store = MediaStore(directory: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("cat".utf8).write(to: store.completeURL(id))
+        XCTAssertEqual(store.vaults(), [])
+        XCTAssertEqual(store.completeLength(id), 3)
+        store.remove(.vault("v1"))
+        XCTAssertFalse(store.isComplete(id))
+    }
+
+    /// Lost while it is being read: the answer on its way isn't written.
+    func testAReadOnItsWayIsNotKeptOnceItsOwnerIsGone() async throws {
+        let id = "vault/v1/e1/1/a.mp4", server = FakeMediaServer(mediaBytes(100)), board = DownloadBoard()
+        let (asked, ask) = AsyncStream.makeStream(of: Void.self), (answered, answer) = AsyncStream.makeStream(of: Void.self)
+        server.gate = {
+            ask.yield()
+            for await _ in answered { break }
+        }
+        let library = MediaLibrary(namespace: "n", directory: directory, board: board)
+        let reading = Task { try await library.downloads.data(id, source: server.source(length: 100)) }
+        for await _ in asked { break }
+        XCTAssertNotNil(board.phase(library.key(id)))
+        await library.downloads.remove(.vault("v1"))
+        answer.yield()
+        do {
+            _ = try await reading.value
+            XCTFail("it was read")
+        } catch { XCTAssertEqual(error as? MediaError, .stopped) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(board.phase(library.key(id)))
+        XCTAssertFalse(library.store.isComplete(id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: library.store.completeURL(id).path + ".part"))
     }
 
     // MARK: Partial file
@@ -238,7 +305,7 @@ final class MediaDownloadsTests: XCTestCase {
     private var directory: URL!
 
     override func setUp() {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("MediaDownloadsTests-\(UUID().uuidString)", isDirectory: true)
+        directory = TestScratch.directory.appendingPathComponent("MediaDownloadsTests-\(UUID().uuidString)", isDirectory: true)
     }
 
     override func tearDown() {
@@ -339,6 +406,47 @@ final class MediaDownloadsTests: XCTestCase {
         XCTAssertEqual(board.phase("f"), .paused(done: MediaDownloads.chunk, total: bytes.count))
         let running = await downloads.isRunning("f")
         XCTAssertFalse(running)
+    }
+
+    /// A pause that lands after the server answered a range, while the
+    /// answer is still on its way: what came is kept, and the resume asks
+    /// only for what is missing, so no byte is read twice.
+    func testAnAnswerOnItsWayAsAPauseLandsIsKeptAndNotReadAgain() async throws {
+        let bytes = mediaBytes(3 * MediaDownloads.chunk)
+        let server = FakeMediaServer(bytes)
+        let answered = AsyncStream<Void>.makeStream()
+        let delivery = MediaGate()
+        let count = Counter()
+        let served = server.source()
+        // The second range is answered, then held on the wire, where a
+        // cancel no longer reaches it.
+        let source = MediaSource { range in
+            let piece = try await served.fetch(range)
+            if count.next() == 1 {
+                answered.continuation.yield()
+                await delivery.wait()
+            }
+            return piece
+        }
+        let board = DownloadBoard()
+        let downloads = MediaDownloads(store: MediaStore(directory: directory), board: board)
+        let kept = expectation(description: "the answer on its way is kept")
+        let watch = board.observe {
+            if board.phase("f") == .paused(done: 2 * MediaDownloads.chunk, total: bytes.count) { kept.fulfill() }
+        }
+        defer { board.stopObserving(watch) }
+        await downloads.download("f", source: source, priority: .user)
+        for await _ in answered.stream { break }
+        await downloads.pause("f")
+        XCTAssertEqual(board.phase("f"), .paused(done: MediaDownloads.chunk, total: bytes.count))
+        _ = board.drain()
+        await delivery.open()
+        await fulfillment(of: [kept], timeout: 10)
+
+        let data = try await downloads.data("f", source: source)
+        XCTAssertEqual(data, bytes)
+        XCTAssertEqual(server.served, bytes.count, "a range was read twice: \(server.requests)")
+        XCTAssertEqual(server.requests.map(\.lowerBound), [0, MediaDownloads.chunk, 2 * MediaDownloads.chunk])
     }
 
     func testAFailingServerIsGivenUpOnUntilATap() async throws {

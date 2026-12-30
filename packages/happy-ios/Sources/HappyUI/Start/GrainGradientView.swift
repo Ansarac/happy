@@ -44,7 +44,7 @@ struct GrainPalette: Equatable {
 }
 
 /// Paper's Grain Gradient, "corners" shape, filling the view. It moves at
-/// Paper's default speed, at the display's rate (120 frames a second on
+/// half Paper's default speed, at the display's rate (120 frames a second on
 /// ProMotion, 60 elsewhere), while on screen and the app is active, and holds
 /// still on Paper's frame 0 where `ShaderMotion` says (Reduce Motion, Low
 /// Power Mode, a hot phone). The first frame is drawn as the view goes on
@@ -74,6 +74,17 @@ final class GrainGradientView: UIView {
     private let field = GrainField()
     /// A frame is in the layer: later ones may come a frame late.
     private var shown = false
+    /// Held still where it is (a finger scrolling what lies over it: blur
+    /// and glass over a moving gradient redraw every frame, and a phone
+    /// gets hot); it goes on from there once let go.
+    var paused = false {
+        didSet { if paused != oldValue { updateLink() } }
+    }
+    /// The most frames a second it moves at; nil: the display's rate.
+    /// A screen with blur over it asks for fewer, as it moves slowly.
+    var maximumRate: Float? {
+        didSet { if maximumRate != oldValue { link?.invalidate(); link = nil; last = nil; updateLink() } }
+    }
 
     override class var layerClass: AnyClass { GrainRenderer.shared == nil ? CALayer.self : CAMetalLayer.self }
 
@@ -136,7 +147,7 @@ final class GrainGradientView: UIView {
     }
 
     private var moves: Bool {
-        window != nil && renderer != nil && ShaderMotion.allowed
+        window != nil && renderer != nil && ShaderMotion.allowed && !paused
             && UIApplication.shared.applicationState != .background
     }
 
@@ -149,15 +160,19 @@ final class GrainGradientView: UIView {
         guard link == nil else { return }
         let link = CADisplayLink(target: GrainTick(self), selector: #selector(GrainTick.tick(_:)))
         // The screen's own rate: 120 on ProMotion, 60 elsewhere.
-        let rate = Float((window?.windowScene?.screen.maximumFramesPerSecond ?? 60) >= 120 ? 120 : 60)
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: rate, preferred: rate)
+        let screen = Float((window?.windowScene?.screen.maximumFramesPerSecond ?? 60) >= 120 ? 120 : 60)
+        let rate = min(screen, maximumRate ?? screen)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(rate, 60), maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         self.link = link
     }
 
+    /// Half of Paper's: calm behind words (Kirill).
+    private static let speed = 0.5
+
     fileprivate func tick(_ link: CADisplayLink) {
         // Time stands still while paused; it picks up where it stopped.
-        if let last { time += link.timestamp - last }
+        if let last { time += (link.timestamp - last) * Self.speed }
         last = link.timestamp
         render(skippable: true)
     }

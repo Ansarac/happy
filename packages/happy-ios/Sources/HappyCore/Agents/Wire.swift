@@ -120,9 +120,14 @@ extension AgentWire {
     public struct Health: Equatable, Sendable, Codable {
         public struct Capabilities: Equatable, Sendable, Codable {
             public var sidebarProposals: Bool?
+            /// Shared HTML apps (`/v0/spaces`). Absent on older servers.
+            public var spaces: Bool?
             public var sidebarAttachments: Bool?
             /// `PUT /v0/environment` and `deviceId` on sends (API.md, "User environment").
             public var userEnvironment: Bool?
+            /// The person's last active device and where it is
+            /// (`UserLocation`); missing is none, and nothing of it is sent.
+            public var userLocation: Bool?
             /// The plugin routes (`/v0/plugins`); missing is none.
             public var plugins: Bool?
             /// The pipeline routes (`/v0/pipelines`, `/v0/pipeline-runs`); missing is none.
@@ -137,17 +142,65 @@ extension AgentWire {
             /// and what each submission came to carried by the message the
             /// origin agent is told with (`metadata.genUiAction`); missing is none.
             public var artifactActionResults: Bool?
+            /// Saves the inline card a tool call showed and the server
+            /// recorded (`request_secret`'s), through
+            /// `POST /v0/agents/:agentId/tool-calls/:callId/actions`; missing is none.
+            public var inlineSecretActions: Bool?
+            /// Takes a `gen_ui` form's answer
+            /// (`POST /v0/agents/:agentId/tool-calls/:callId/form`); missing is none.
+            public var forms: Bool?
             /// Todo lists, rich documents and calendars made as artifacts
             /// (`POST /v0/artifacts` with no files); missing is none.
             public var collaborativeArtifacts: Bool?
             /// An artifact's picture (`/v0/artifacts/:id/image`); missing is none.
             public var artifactImages: Bool?
+            /// Icons of their own on tasks, Spaces and channels
+            /// (`PUT`/`DELETE …/avatar`), which people may change; missing is none.
+            public var entityAvatars: Bool?
+            /// The server's built-in icons for them, in a colour
+            /// (`GET /v0/entity-icons`, a JSON `PUT …/avatar`); missing is none.
+            public var entityIcons: Bool?
+            /// Pictures and icons for bots too (`/v0/bots/:id/avatar` takes
+            /// the same bodies), and a Space renamed (`PATCH /v0/spaces/:id`);
+            /// missing is none.
+            public var entityPictures: Bool?
+            /// The server's colour art (`{"kind":"art"}`); missing is none.
+            public var entityArt: Bool?
+            /// Emoji as avatars (`{"kind":"emoji"}`); missing is none.
+            public var entityEmoji: Bool?
+            /// Automata, artifacts, repositories and the server itself take
+            /// every avatar kind too; missing is none.
+            public var entityAvatarsEverywhere: Bool?
+            /// Every entity says whether the reader may change it
+            /// (`canEdit`, a bot's and automaton's `canRename`); missing is none.
+            public var entityCanEdit: Bool?
             /// The computer's own System Monitor (`GET /v0/system-monitor`);
             /// missing is read from a `system_monitor` Surface, if any.
             public var hostSystemMonitor: Bool?
             /// `message.partial` while text streams, at most every 5 s;
             /// missing is none, and a missed delta is read for at once.
             public var messagePartials: Bool?
+            /// The push registration routes (`/v0/cloud/push`); missing is none.
+            public var pushRegistrations: Bool?
+            /// Draft tasks (`POST /v0/tasks` with `draft: true`); missing is none.
+            public var taskDrafts: Bool?
+            /// Private tasks (`POST /v0/tasks` with `private`, `PATCH` and
+            /// `DELETE /v0/tasks/:id`); missing is none.
+            public var privateTasks: Bool?
+            /// GenUI Forms (`/v0/forms`, `form.*` events, a tool call's
+            /// `formRef`): the tray over the composer; missing is none, and
+            /// the inline cards stay as they are.
+            public var genuiForms: Bool?
+            /// Stickers (`/v0/stickers`, `sticker` blocks); missing is none.
+            public var stickers: Bool?
+            /// Links to the server's own things (and `happy://` links) are
+            /// previewed for the reader (`kind: "happy"`); missing is none,
+            /// and the phone fills their cards from what it holds.
+            public var happyLinkPreviews: Bool?
+            /// A cluster's vaults (`Vaults.capability`); missing is none.
+            public var vaultsApi: Bool?
+            /// Its clients open `happy://vaults/<id>` (`Vaults.linksCapability`).
+            public var vaultLinks: Bool?
         }
         public var ready: Bool
         public var capabilities: Capabilities?
@@ -199,9 +252,48 @@ extension AgentWire {
         public var running: Int?
     }
 
+    /// The content a task has, a document or a todo list:
+    /// `{ kind, id: <its agent's>, format }`. The kinds are an open set, and
+    /// this app meets ones made after it: whatever stands here, it never
+    /// fails the task it is in, which is then a plain task.
+    public struct About: Equatable, Sendable, Codable {
+        public var kind: String?
+        public var id: String?
+        /// The version its content is written in.
+        public var format: Int?
+
+        public init(kind: String?, id: String?, format: Int?) { self.kind = kind; self.id = id; self.format = format }
+
+        enum CodingKeys: String, CodingKey { case kind, id, format }
+
+        public init(from decoder: Decoder) throws {
+            let container = try? decoder.container(keyedBy: CodingKeys.self)
+            kind = (try? container?.decodeIfPresent(String.self, forKey: .kind)) ?? nil
+            id = (try? container?.decodeIfPresent(String.self, forKey: .id)) ?? nil
+            format = (try? container?.decodeIfPresent(Int.self, forKey: .format)) ?? nil
+        }
+
+        /// `json`'s `about`; nil where it has none.
+        public init?(of json: JSONValue?) {
+            guard let about = json?["about"], about != .null else { return nil }
+            self.init(kind: about["kind"]?.stringValue, id: about["id"]?.stringValue, format: about["format"]?.numberValue.flatMap(Int.init(exactly:)))
+        }
+
+        /// What this app can open of it: nil for a kind it doesn't know, or
+        /// a format newer than its own, which its editor could damage.
+        public var document: ServerDocument.Ref? {
+            guard let id, !id.isEmpty, let kind = ServerDocument.Kind(wire: kind, format: format) else { return nil }
+            return .init(kind, id)
+        }
+    }
+
     public final class Agent: Equatable, Sendable, Codable {
         public let id: String
-        public let workspaceId: String
+        /// Nil from a Happy Cloud server, which has no workspaces.
+        public let workspaceId: String?
+        /// The root agent of its conversation (Happy Cloud), which its bot
+        /// or task carries as `agent`; nil from a daemon.
+        public let rootAgentId: String?
         public let parentAgentId: String?
         public let title: String?
         public let status: String
@@ -211,6 +303,10 @@ extension AgentWire {
         public let unread: AgentUnread?
         public let canSendMessages: Bool?
         public let archivedAt: Double?
+        /// When its archive began on Happy Cloud, while it cleans up after
+        /// itself before `archivedAt` is set; nil once archived, or from a
+        /// server without that cleanup (API.md).
+        public let archivingAt: Double?
         public let version: String?
         public let retrying: AgentRetrying?
         public let subagents: AgentSubagents?
@@ -219,10 +315,14 @@ extension AgentWire {
         /// about (current daemons); older ones send only `updatedAt`.
         public let lastActivityAt: Double?
         public let updatedAt: Double?
+        /// The content its task has; nil for any other.
+        public let about: About?
 
-        public init(id: String, workspaceId: String, parentAgentId: String? = nil, title: String? = nil, status: String = "idle", wait: AgentWait? = nil, subtasks: [Agent]? = nil, pendingQuestionId: String? = nil, unread: AgentUnread? = nil, canSendMessages: Bool? = nil, archivedAt: Double? = nil, version: String? = nil, retrying: AgentRetrying? = nil, subagents: AgentSubagents? = nil, statusLine: AgentStatusLine? = nil, lastActivityAt: Double? = nil, updatedAt: Double? = nil) {
+        public init(id: String, workspaceId: String?, parentAgentId: String? = nil, title: String? = nil, status: String = "idle", wait: AgentWait? = nil, subtasks: [Agent]? = nil, pendingQuestionId: String? = nil, unread: AgentUnread? = nil, canSendMessages: Bool? = nil, archivedAt: Double? = nil, version: String? = nil, retrying: AgentRetrying? = nil, subagents: AgentSubagents? = nil, statusLine: AgentStatusLine? = nil, lastActivityAt: Double? = nil, updatedAt: Double? = nil, rootAgentId: String? = nil, archivingAt: Double? = nil, about: About? = nil) {
             self.id = id
+            self.about = about
             self.workspaceId = workspaceId
+            self.rootAgentId = rootAgentId
             self.parentAgentId = parentAgentId
             self.title = title
             self.status = status
@@ -232,6 +332,7 @@ extension AgentWire {
             self.unread = unread
             self.canSendMessages = canSendMessages
             self.archivedAt = archivedAt
+            self.archivingAt = archivingAt
             self.version = version
             self.retrying = retrying
             self.subagents = subagents
@@ -244,9 +345,9 @@ extension AgentWire {
             lhs.id == rhs.id && lhs.workspaceId == rhs.workspaceId && lhs.title == rhs.title && lhs.status == rhs.status
                 && lhs.wait == rhs.wait && lhs.subtasks == rhs.subtasks && lhs.pendingQuestionId == rhs.pendingQuestionId
                 && lhs.unread == rhs.unread && lhs.canSendMessages == rhs.canSendMessages && lhs.archivedAt == rhs.archivedAt
-                && lhs.parentAgentId == rhs.parentAgentId && lhs.version == rhs.version
+                && lhs.archivingAt == rhs.archivingAt && lhs.parentAgentId == rhs.parentAgentId && lhs.version == rhs.version
                 && lhs.retrying == rhs.retrying && lhs.subagents == rhs.subagents && lhs.statusLine == rhs.statusLine
-                && lhs.lastActivityAt == rhs.lastActivityAt && lhs.updatedAt == rhs.updatedAt
+                && lhs.lastActivityAt == rhs.lastActivityAt && lhs.updatedAt == rhs.updatedAt && lhs.rootAgentId == rhs.rootAgentId && lhs.about == rhs.about
         }
 
         /// When its row's time counts from: the daemon's last activity, else
@@ -259,10 +360,85 @@ extension AgentWire {
         }
 
         public var isWorking: Bool { status != "idle" }
+
+        /// Archived, or on Happy Cloud cleaning up before it is: either
+        /// way it is off every list and the subtask tree, and its cleanup
+        /// run never brings it back.
+        public var isArchived: Bool { archivedAt != nil || archivingAt != nil }
     }
 
     public struct Avatar: Equatable, Sendable, Codable {
         public var thumbhash: String?
+        /// A task's, Space's or channel's: `image` for a picture of its own
+        /// (`capabilities.entityAvatars`), `icon` for one of the server's
+        /// built-in icons in a colour (`capabilities.entityIcons`); a
+        /// bot's the same (`capabilities.entityPictures`), an older one's
+        /// none, read as a picture.
+        public var kind: String?
+        /// Where an `icon` came from: `catalog`, one of the server's,
+        /// named; `custom`, artwork of its own, in a colour. An `image`'s
+        /// says who set it.
+        public var source: String?
+        /// An `icon`'s name (a catalog one's) and colour (`#rrggbb`), as
+        /// the server keeps them: the picker starts from them. The server
+        /// renders it at its avatar route.
+        /// An `art`'s name too.
+        public var name: String?
+        public var color: String?
+        /// An icon's lighter tone for dark mode, where the server has one.
+        public var darkColor: String?
+        /// An `emoji`'s character.
+        public var emoji: String?
+
+        public init(thumbhash: String? = nil, kind: String? = nil, source: String? = nil, name: String? = nil, color: String? = nil,
+                    darkColor: String? = nil, emoji: String? = nil) {
+            self.thumbhash = thumbhash
+            self.kind = kind
+            self.source = source
+            self.name = name
+            self.color = color
+            self.darkColor = darkColor
+            self.emoji = emoji
+        }
+
+        /// A picture, an icon, art or an emoji a person set, which Remove Icon takes away.
+        public var isOwn: Bool { kind == "image" || kind == "icon" || kind == "art" || kind == "emoji" }
+
+        /// The art or emoji it is, as the picker picks it.
+        public var pick: EntityPick? {
+            if let builtIn { return .icon(builtIn) }
+            if kind == "art", let name { return .art(name) }
+            if kind == "emoji", let emoji { return .emoji(emoji) }
+            return nil
+        }
+
+        /// How it stands on its tile, where it is an icon, art or an emoji.
+        public var face: EntityFace? {
+            if let color = iconColor { return EntityFace(color: color, darkColor: darkColor) }
+            if kind == "emoji", let emoji, !emoji.isEmpty { return EntityFace(emoji: emoji) }
+            return kind == "art" || kind == "emoji" ? .neutral : nil
+        }
+
+        /// The catalog icon it is, if it is one.
+        public var builtIn: EntityIcon? {
+            guard kind == "icon", source != "custom", let name, let color else { return nil }
+            return EntityIcon(name: name, color: color)
+        }
+
+        /// An icon's colour, a catalog one's or a custom one's.
+        public var iconColor: String? { kind == "icon" ? color?.lowercased() : nil }
+
+        /// Artwork of its own in a colour: the picker re-tints it.
+        public var isCustomIcon: Bool { kind == "icon" && source == "custom" }
+
+        /// A task's, Space's, channel's or bot's icon as the row draws it,
+        /// read from `path`: a picture over its ThumbHash, an icon on its
+        /// tinted tile, art or an emoji on a neutral one. Nil for anything else.
+        public static func icon(_ avatar: Avatar?, path: String) -> Row.Mark? {
+            guard let avatar else { return nil }
+            if let face = avatar.face { return .icon(path: path, face: face) }
+            return avatar.kind == "image" ? .image(path: path, thumbhash: avatar.thumbhash) : nil
+        }
     }
 
     public struct Bot: Equatable, Sendable, Codable {
@@ -273,8 +449,8 @@ extension AgentWire {
         public var avatar: Avatar?
         public var version: String?
         public var agent: Agent?
-        /// A Happy Cloud bot's: `shared` or `personal` (`BotKind`), nil
-        /// from a daemon. Independent of `isAdmin`: any kind may be admin.
+        /// A Happy Cloud bot's: always `personal`, its `agent` the reader's
+        /// own conversation; nil from a daemon.
         public var kind: String?
         public var isAdmin: Bool?
         /// The reader may change its name, picture and instructions.
@@ -283,8 +459,14 @@ extension AgentWire {
         public var instructions: String?
         /// A personal bot's deployed definition, counting from 1.
         public var revision: Int?
+        /// The reader may rename it and change or remove its picture
+        /// (sidebar-folders-mentions-presence 7): an admin bot's too, while
+        /// its onboarding name isn't settled.
+        public var canRename: Bool?
+        /// The reader may change its picture (`capabilities.entityCanEdit`).
+        public var canEdit: Bool?
 
-        enum CodingKeys: String, CodingKey { case id, name, systemKey, status, avatar, version, agent, kind, isAdmin, editable, instructions, revision }
+        enum CodingKeys: String, CodingKey { case id, name, systemKey, status, avatar, version, agent, kind, isAdmin, editable, instructions, revision, canRename, canEdit }
     }
 
     public struct Task: Equatable, Sendable, Codable {
@@ -341,23 +523,21 @@ extension AgentWire {
         public var name: String
         public var version: String?
         /// A vault's on a Happy Cloud server: what the person may do in it
-        /// (`none`, `read`, `write`), and whether it is the Policy vault.
+        /// (`none`, `read`, `write`).
         public var access: String?
-        public var policyVault: Bool?
         /// When it last changed (ms since 1970): what breaks search's ties.
         public var updatedAt: Double?
 
-        public init(id: String, type: String, name: String, version: String? = nil, access: String? = nil, policyVault: Bool? = nil, updatedAt: Double? = nil) {
+        public init(id: String, type: String, name: String, version: String? = nil, access: String? = nil, updatedAt: Double? = nil) {
             self.id = id
             self.type = type
             self.name = name
             self.version = version
             self.access = access
-            self.policyVault = policyVault
             self.updatedAt = updatedAt
         }
 
-        public var vaultAccess: VaultAccess { VaultAccess(access: access, policyVault: policyVault) }
+        public var vaultAccess: VaultAccess { VaultAccess(access: access) }
     }
 
     public struct Mode: Equatable, Sendable, Codable {
@@ -373,6 +553,18 @@ extension AgentWire {
             self.effort = effort
             self.serviceTier = serviceTier
             self.permissionMode = permissionMode
+        }
+
+        enum CodingKeys: String, CodingKey { case providerId, modelId, effort, serviceTier, permissionMode }
+
+        /// Any permission mode but Full access, a retired one included, reads as Auto.
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            providerId = try container.decode(String.self, forKey: .providerId)
+            modelId = try container.decode(String.self, forKey: .modelId)
+            effort = try container.decode(String.self, forKey: .effort)
+            serviceTier = try container.decodeIfPresent(String.self, forKey: .serviceTier)
+            permissionMode = HappyAgentPermission.read(try container.decode(String.self, forKey: .permissionMode))
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -402,15 +594,37 @@ extension AgentWire {
         public var thumbhash: String?
         public var scale: Double?
         public var source: Source?
+        /// An image that moves; absent for a still one.
+        public var animated: Bool?
+        /// What makes the image a sticker (`isSticker`).
+        public var sticker: StickerMark?
+
+        public init(kind: String, name: String, mimeType: String, size: Double? = nil, width: Double? = nil, height: Double? = nil, thumbhash: String? = nil,
+                    scale: Double? = nil, source: Source? = nil, animated: Bool? = nil, sticker: StickerMark? = nil) {
+            self.kind = kind
+            self.name = name
+            self.mimeType = mimeType
+            self.size = size
+            self.width = width
+            self.height = height
+            self.thumbhash = thumbhash
+            self.scale = scale
+            self.source = source
+            self.animated = animated
+            self.sticker = sticker
+        }
     }
 
     public struct Presentation: Equatable, Sendable, Codable {
+        public var read: Bool?
         public var type: String
         public var items: [MediaItem]?
         /// `columns` or a `tree`, kept as sent; `MediaLayout` reads it.
         public var layout: JSONValue?
         /// A direct `gen_ui` result: the compiled document, not an artifact reference.
         public var document: JSONValue?
+        /// The pictures a `gen_ui` card showed, kept as sent: `GenUIPicture.list` reads them.
+        public var images: JSONValue?
         public var artifactId: String?
         public var artifactType: String?
         public var title: String?
@@ -442,9 +656,45 @@ extension AgentWire {
         /// the service message's compaction block.
         public var tokensBefore: Double?
         public var tokensAfter: Double?
+        /// A `gen_ui` form's state. The server sends it on the call, beside
+        /// its presentation (`Block`'s decoder moves it here); kept here so
+        /// a stored copy holds it too.
+        public var form: GenUIFormState?
+        /// The GenUI Forms request the call raised. The server sends it on
+        /// the call, beside its presentation (`Block`'s decoder moves it
+        /// here); kept here so a stored copy holds it too.
+        public var formRef: FormRef?
+        /// A `gen_ui` card that is a presented widget (`widget_present`):
+        /// which, and its name when presented. Where the server keeps
+        /// widgets, it is drawn live; `document` is its snapshot.
+        public var widget: PresentedWidget?
+        /// A `link`'s, kept as sent: `PlaceLink` reads it. `computerName`
+        /// is its computer's name when it was shown.
+        public var link: JSONValue?
+        public var computerName: String?
         private enum CodingKeys: String, CodingKey {
-            case type, items, layout, document, artifactId, artifactType, title, version, shows, command, input, query, operations, files, model, output
-            case target, sources, omittedFiles, agentId, tokensBefore, tokensAfter
+            case type, read, items, layout, document, images, artifactId, artifactType, title, version, shows, command, input, query, operations, files, model, output
+            case target, sources, omittedFiles, agentId, tokensBefore, tokensAfter, form, formRef, widget, link, computerName
+        }
+
+        /// A presentation's `widget`; one that can't be read is none, never
+        /// a failure of the card.
+        public struct PresentedWidget: Equatable, Sendable, Codable {
+            public var id: String
+            public var name: String
+
+            public init(id: String, name: String = "") {
+                self.id = id
+                self.name = name
+            }
+
+            /// Never throws, so nothing in it can cost the card its presentation:
+            /// one without an ID is read as "" and is no widget (`Conversation`).
+            public init(from decoder: any Decoder) throws {
+                let value = try? JSONValue(from: decoder)
+                id = value?["id"]?.stringValue ?? ""
+                name = value?["name"]?.stringValue ?? ""
+            }
         }
 
         /// One `exploration` step: `list` a `target`, `read` a `name`, or
@@ -525,9 +775,9 @@ extension AgentWire {
         public init(type: String, items: [MediaItem]? = nil, layout: JSONValue? = nil, artifactId: String? = nil, artifactType: String? = nil, title: String? = nil, version: Int? = nil, shows: String? = nil,
                     command: String? = nil, input: String? = nil, query: String? = nil, operations: [Operation]? = nil, files: [DiffFile]? = nil, model: SpawnModel? = nil,
                     tokensBefore: Double? = nil, tokensAfter: Double? = nil,
-                    output: String? = nil, target: String? = nil, sources: [Source]? = nil, omittedFiles: Int? = nil, agentId: String? = nil, document: JSONValue? = nil) {
+                    output: String? = nil, target: String? = nil, sources: [Source]? = nil, omittedFiles: Int? = nil, agentId: String? = nil, document: JSONValue? = nil, images: JSONValue? = nil) {
             self.type = type; self.items = items; self.layout = layout; self.artifactId = artifactId; self.artifactType = artifactType
-            self.document = document
+            self.document = document; self.images = images
             self.title = title; self.version = version; self.shows = shows
             self.command = command; self.input = input; self.query = query; self.operations = operations; self.files = files; self.model = model
             self.tokensBefore = tokensBefore; self.tokensAfter = tokensAfter
@@ -539,6 +789,7 @@ extension AgentWire {
         case text(String)
         case reasoning(String)
         case image(mimeType: String, data: String)
+        case imageBlob(mimeType: String, blob: String)
         /// A file a person attached, by its attachment; never its bytes.
         case file(FileBlock)
         /// A tool call: its row, and what it showed the person. A question
@@ -549,9 +800,12 @@ extension AgentWire {
         case toolCall(id: String, name: String, status: String, presentation: Presentation?, arguments: JSONValue? = nil, output: String? = nil, result: JSONValue? = nil, review: ToolReview? = nil)
         /// One context compaction, inside a service message.
         case compaction(Compaction)
+        /// A run's model, provider, effort, speed or permissions changing,
+        /// inside a service message.
+        case configuration(Configuration)
         case unknown(String)
 
-        enum CodingKeys: String, CodingKey { case type, text, mimeType, data, id, name, status, presentation, arguments, result, elevated, review }
+        enum CodingKeys: String, CodingKey { case type, text, mimeType, data, blob, id, name, status, presentation, arguments, result, elevated, review, form, formRef }
         enum ResultKeys: String, CodingKey { case output }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -560,9 +814,11 @@ extension AgentWire {
             case "text": self = .text(try container.decode(String.self, forKey: .text))
             case "reasoning": self = .reasoning(try container.decodeIfPresent(String.self, forKey: .text) ?? "")
             case "image":
-                // History may leave a large picture's bytes out; it is then not shown.
-                if let mimeType = try? container.decode(String.self, forKey: .mimeType), let data = try? container.decode(String.self, forKey: .data) {
+                guard let mimeType = try? container.decode(String.self, forKey: .mimeType) else { self = .unknown(type); return }
+                if let data = try? container.decode(String.self, forKey: .data) {
                     self = .image(mimeType: mimeType, data: data)
+                } else if let blob = try? container.decode(String.self, forKey: .blob), blob.wholeMatch(of: /[0-9a-f]{64}/) != nil {
+                    self = .imageBlob(mimeType: mimeType, blob: blob)
                 } else { self = .unknown(type) }
             case "file": self = (try? FileBlock(from: decoder)).map(Block.file) ?? .unknown(type)
             case "tool_call":
@@ -573,6 +829,14 @@ extension AgentWire {
                 if let type = presentation?.type, !MessageSchema.knownPresentations.contains(type) {
                     MessageSchema.report(unknownPresentation: type)
                     presentation = nil
+                }
+                // A form's state rides beside its card (FORMS.md); an unreadable one is none.
+                if presentation?.type == "gen_ui", let form = (try? container.decodeIfPresent(GenUIFormState.self, forKey: .form)) ?? nil {
+                    presentation?.form = form
+                }
+                // The GenUI Forms request it raised (v1.2); an unreadable one is none.
+                if let formRef = (try? container.decodeIfPresent(FormRef.self, forKey: .formRef)) ?? nil {
+                    presentation?.formRef = formRef
                 }
                 let keepsRaw = ToolRaw.keeps(name: name, presentation: presentation?.type)
                 let result = asks ? try? container.nestedContainer(keyedBy: ResultKeys.self, forKey: .result) : nil
@@ -592,6 +856,7 @@ extension AgentWire {
                     review: review ?? nil
                 )
             case "compaction": self = .compaction(try Compaction(from: decoder))
+            case "configuration": self = (try? Configuration(from: decoder)).map(Block.configuration) ?? .unknown(type)
             default: self = .unknown(type)
             }
         }
@@ -602,6 +867,8 @@ extension AgentWire {
             case .reasoning(let text): try container.encode("reasoning", forKey: .type); try container.encode(text, forKey: .text)
             case .image(let mimeType, let data):
                 try container.encode("image", forKey: .type); try container.encode(mimeType, forKey: .mimeType); try container.encode(data, forKey: .data)
+            case .imageBlob(let mimeType, let blob):
+                try container.encode("image", forKey: .type); try container.encode(mimeType, forKey: .mimeType); try container.encode(blob, forKey: .blob)
             case .file(let file):
                 try container.encode("file", forKey: .type)
                 try file.encode(to: encoder)
@@ -622,6 +889,9 @@ extension AgentWire {
             case .compaction(let compaction):
                 try container.encode("compaction", forKey: .type)
                 try compaction.encode(to: encoder)
+            case .configuration(let configuration):
+                try container.encode("configuration", forKey: .type)
+                try configuration.encode(to: encoder)
             case .unknown(let type): try container.encode(type, forKey: .type)
             }
         }
@@ -639,6 +909,39 @@ extension AgentWire {
         public init(status: String, trigger: String? = nil, tokensBefore: Double? = nil, tokensAfter: Double? = nil, failureReason: String? = nil) {
             self.status = status; self.trigger = trigger; self.tokensBefore = tokensBefore; self.tokensAfter = tokensAfter; self.failureReason = failureReason
         }
+    }
+
+    /// A `configuration` block: the run's setup before and after a change.
+    /// `before` is nil on the first, the baseline, which shows nothing.
+    /// `beforeMessageId` is not read: the change shows where it was written.
+    public struct Configuration: Equatable, Sendable, Codable {
+        public struct Setup: Equatable, Sendable, Codable {
+            public struct Account: Equatable, Sendable, Codable {
+                public var id: String
+                public var label: String?
+
+                public init(id: String, label: String? = nil) { self.id = id; self.label = label }
+            }
+
+            public var providerId: String
+            /// The service the provider is an account of; the cluster omits it.
+            public var providerType: String?
+            public var account: Account?
+            public var modelId: String
+            public var effort: String?
+            public var serviceTier: String?
+            public var permissionMode: String?
+
+            public init(providerId: String, providerType: String? = nil, account: Account? = nil, modelId: String, effort: String? = nil, serviceTier: String? = nil, permissionMode: String? = nil) {
+                self.providerId = providerId; self.providerType = providerType; self.account = account; self.modelId = modelId
+                self.effort = effort; self.serviceTier = serviceTier; self.permissionMode = permissionMode
+            }
+        }
+
+        public var before: Setup?
+        public var after: Setup?
+
+        public init(before: Setup?, after: Setup?) { self.before = before; self.after = after }
     }
 
     /// What the automatic reviewer decided about a call (`review`), with
@@ -723,6 +1026,9 @@ extension AgentWire {
         public var role: String
         public var createdAt: Double
         public var content: [Block]
+        /// Call IDs whose full presentation or raw fields are available
+        /// separately. Kept with this message, never across replacements.
+        var summarizedCalls: Set<String>?
         public var status: String?
         public var runId: String?
         public var metadata: MessageMetadata?
@@ -734,6 +1040,10 @@ extension AgentWire {
         /// (`MessageSchema`) can't be shown; it then has no content and is
         /// one placeholder row. The payload itself is never kept.
         public var unreadable: String?
+        /// Emoji reactions, on a message ever reacted to (none without).
+        public var reactions: [MessageReactions.Reaction]?
+        public var myReactions: [String]?
+        public var reactionsRevision: Int?
         public init(id: String, role: String, createdAt: Double, content: [Block], status: String? = nil, runId: String? = nil, metadata: MessageMetadata? = nil, error: JSONValue? = nil, failure: JSONValue? = nil, unreadable: String? = nil) {
             self.id = id
             self.role = role
@@ -747,7 +1057,10 @@ extension AgentWire {
             self.unreadable = unreadable
         }
 
-        enum CodingKeys: String, CodingKey { case id, role, createdAt, content, status, runId, metadata, error, failure, unreadable }
+        enum CodingKeys: String, CodingKey { case id, role, createdAt, content, status, runId, metadata, error, failure, unreadable, reactions, myReactions, reactionsRevision, summarizedCalls }
+
+        /// Its reactions as held, nil without any.
+        public var heldReactions: MessageReactions? { MessageReactions(reactions: reactions, mine: myReactions, revision: reactionsRevision) }
 
         /// What decodes messages the phone kept itself (`userInfo`): read as
         /// they were written, a placeholder staying one, never checked
@@ -783,8 +1096,9 @@ extension AgentWire {
         public init(from decoder: Decoder) throws {
             let stored = decoder.userInfo[Self.stored] as? Bool == true
             do {
-                if !stored { try MessageSchema.check(decoder) }
+                if !stored { summarizedCalls = try MessageSchema.checkAndFindSummaries(decoder) }
                 let container = try decoder.container(keyedBy: CodingKeys.self)
+                if stored { summarizedCalls = try container.decodeIfPresent(Set<String>.self, forKey: .summarizedCalls) }
                 id = try container.decode(String.self, forKey: .id)
                 role = try container.decode(String.self, forKey: .role)
                 createdAt = try container.decode(Double.self, forKey: .createdAt)
@@ -795,6 +1109,10 @@ extension AgentWire {
                 metadata = try container.decodeIfPresent(MessageMetadata.self, forKey: .metadata)
                 error = try container.decodeIfPresent(JSONValue.self, forKey: .error)
                 failure = try container.decodeIfPresent(JSONValue.self, forKey: .failure)
+                // Read leniently: a list it can't read is none.
+                reactions = (try? container.decodeIfPresent([MessageReactions.Reaction].self, forKey: .reactions)) ?? nil
+                myReactions = (try? container.decodeIfPresent([String].self, forKey: .myReactions)) ?? nil
+                reactionsRevision = (try? container.decodeIfPresent(Int.self, forKey: .reactionsRevision)) ?? nil
             } catch {
                 let container = try? decoder.container(keyedBy: CodingKeys.self)
                 // Named where it came from (`localIds`) when it has no ID of its own.
@@ -803,6 +1121,7 @@ extension AgentWire {
                 self.role = MessageSchema.roles.contains(role) ? role : "agent"
                 createdAt = ((try? container?.decodeIfPresent(Double.self, forKey: .createdAt)) ?? nil) ?? 0
                 content = []
+                summarizedCalls = nil
                 status = nil
                 runId = nil
                 metadata = nil
@@ -829,6 +1148,22 @@ extension AgentWire {
         /// What a Gen UI element the person acted on came to, on the
         /// message the origin agent was told with.
         public var genUiAction: GenUIActionResult?
+        /// The person's answer to a non-blocking Gen UI form, on the
+        /// message the agent hears it in.
+        public var genUiForm: GenUIFormAnswer?
+        /// The channel message a person forwarded here, which the message's
+        /// first blocks hold.
+        public var forwarded: ForwardedMessage?
+        public var replyTo: AgentReply?
+        public var quotedBlocks: Int?
+        /// Even if a future snapshot cannot be read, never expose the
+        /// server's instructions to the model as a person's own words.
+        private var unreadableQuote: Bool?
+        var hiddenBlocks: Int {
+            // Channel mentions also have quotedBlocks. Their context is visible.
+            guard replyTo != nil || forwarded != nil || unreadableQuote == true else { return 0 }
+            return max(0, quotedBlocks ?? 0, replyTo?.blocks ?? 0, forwarded?.blocks ?? 0)
+        }
 
         public init(senderAgentId: String? = nil, senderAgentExplanation: String? = nil, userId: String? = nil, pipelineRun: PipelineRunNotice? = nil) {
             self.senderAgentId = senderAgentId
@@ -838,7 +1173,7 @@ extension AgentWire {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case senderAgentId, senderAgentExplanation, userId, pipelineRun, genUiAction
+            case senderAgentId, senderAgentExplanation, userId, pipelineRun, genUiAction, genUiForm, forwarded, replyTo, quotedBlocks, unreadableQuote
         }
 
         /// A `pipelineRun` this app can't read leaves the message as it
@@ -850,7 +1185,50 @@ extension AgentWire {
             userId = try container.decodeIfPresent(String.self, forKey: .userId)
             pipelineRun = (try? container.decodeIfPresent(PipelineRunNotice.self, forKey: .pipelineRun)) ?? nil
             genUiAction = (try? container.decodeIfPresent(GenUIActionResult.self, forKey: .genUiAction)) ?? nil
+            genUiForm = (try? container.decodeIfPresent(GenUIFormAnswer.self, forKey: .genUiForm)) ?? nil
+            replyTo = try? container.decodeIfPresent(AgentReply.self, forKey: .replyTo)
+            quotedBlocks = try? container.decodeIfPresent(Int.self, forKey: .quotedBlocks)
+            forwarded = (try? container.decodeIfPresent(ForwardedMessage.self, forKey: .forwarded)) ?? nil
+            if (replyTo == nil && container.contains(.replyTo) && (try? container.decodeNil(forKey: .replyTo)) != true)
+                || (forwarded == nil && container.contains(.forwarded) && (try? container.decodeNil(forKey: .forwarded)) != true) {
+                unreadableQuote = true
+            } else if decoder.userInfo[Message.stored] as? Bool == true {
+                unreadableQuote = try? container.decodeIfPresent(Bool.self, forKey: .unreadableQuote)
+            }
         }
+    }
+
+    /// A Happy Messaging message forwarded into an agent's conversation
+    /// (`metadata.forwarded`): whose it is, its words, and how many of the
+    /// message's first blocks hold it. Of those only the files are shown;
+    /// their text is the server's to the model.
+    public struct ForwardedMessage: Equatable, Sendable, Codable {
+        private struct Snapshot: Equatable, Sendable, Codable {
+            var from: MessagingWire.Message.ForwardedFrom
+            var text: String
+            var blocks: Int
+            var embeds: [MessagingWire.Message.Embed]?
+        }
+        private var boxed: Boxed<Snapshot>
+        public var from: MessagingWire.Message.ForwardedFrom { boxed.value.from }
+        public var text: String { boxed.value.text }
+        public var blocks: Int { boxed.value.blocks }
+        public var embeds: [MessagingWire.Message.Embed] { boxed.value.embeds ?? [] }
+
+        public init(from: MessagingWire.Message.ForwardedFrom, text: String, blocks: Int, embeds: [MessagingWire.Message.Embed] = []) {
+            boxed = .value(Snapshot(from: from, text: text, blocks: blocks, embeds: embeds.isEmpty ? nil : embeds))
+        }
+
+        private enum CodingKeys: String, CodingKey { case from, text, blocks, embeds }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let cards = (try? c.decode([Lossy<MessagingWire.Message.Embed>].self, forKey: .embeds)) ?? []
+            self.init(from: try c.decode(MessagingWire.Message.ForwardedFrom.self, forKey: .from), text: try c.decode(String.self, forKey: .text),
+                      blocks: try c.decode(Int.self, forKey: .blocks), embeds: cards.compactMap(\.value))
+        }
+
+        public func encode(to encoder: Encoder) throws { try boxed.encode(to: encoder) }
     }
 
     /// The run a pipeline result notice tells of (`metadata.pipelineRun`):
@@ -953,6 +1331,14 @@ extension AgentWire {
         public var runs: [Run]
         public var hasMore: Bool
         public var cursor: String?
+        /// A window around one message (`?around=`): runs left out before
+        /// and after it, and whether the message is still pending, its
+        /// window then the newest runs.
+        public var hasMoreBefore: Bool?
+        public var hasMoreAfter: Bool?
+        public var anchorPending: Bool?
+        /// The previews of the page's links, as the server wrote them.
+        public var linkPreviews: [JSONValue]?
     }
 
     /// One version of an artifact (`GET /v0/artifacts/:id/versions/:number`).
@@ -1049,6 +1435,19 @@ extension AgentWire {
         }
 
         public var mode: Mode { Mode(providerId: providerId, modelId: modelId, effort: effort, serviceTier: serviceTier, permissionMode: permissionMode) }
+
+        enum CodingKeys: String, CodingKey { case text, providerId, modelId, effort, serviceTier, permissionMode }
+
+        /// Any permission mode but Full access, a retired one included, reads as Auto.
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            text = try container.decode(String.self, forKey: .text)
+            providerId = try container.decode(String.self, forKey: .providerId)
+            modelId = try container.decode(String.self, forKey: .modelId)
+            effort = try container.decode(String.self, forKey: .effort)
+            serviceTier = try container.decodeIfPresent(String.self, forKey: .serviceTier)
+            permissionMode = HappyAgentPermission.read(try container.decode(String.self, forKey: .permissionMode))
+        }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)

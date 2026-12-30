@@ -60,7 +60,7 @@ class GenUiActionsTest {
         assertFalse(GenUiActions.enabled(action("plugin"), GenUiHostKind.HappyAgent, true, GenUiCapabilities(secretActions = true)))
         assertTrue(GenUiActions.enabled(action("plugin"), GenUiHostKind.HappyAgent, true, GenUiCapabilities(plugins = true)))
         // The rest don't depend on them.
-        for (key in listOf("message", "open", "copy")) assertTrue(key, GenUiActions.enabled(action(key), GenUiHostKind.HappyAgent, true, none))
+        for (key in listOf("message", "open", "copy", "billing", "press-billing")) assertTrue(key, GenUiActions.enabled(action(key), GenUiHostKind.HappyAgent, true, none))
     }
 
     @Test
@@ -74,8 +74,18 @@ class GenUiActionsTest {
         val secret = action("secret") as Action.Secret
         assertEquals(SecretPrefill("stripe", "Stripe test-mode keys", listOf(SecretVariable("STRIPE_SECRET_KEY", "Secret key, starts with sk_test_"))), secret.secret)
         assertEquals(Action.Plugin("linear"), action("plugin"))
+        assertEquals(Action.Plugin("mcp", "i2"), action("plugin-installation"))
         assertEquals(ClusterSecretKind.Endpoint, (action("cluster-secret") as Action.ClusterSecret).kind)
         assertEquals(ClusterSecretKind.SshKey, (action("cluster-ssh-key") as Action.ClusterSecret).kind)
+    }
+
+    @Test
+    fun billingHasNoFields() {
+        assertEquals(Action.Billing, action("billing"))
+        assertEquals(Action.Billing, action("press-billing"))
+        // One with a field breaks the closed object.
+        assertEquals(Action.Unsupported("billing"), action("billing-with-field"))
+        assertTrue(GenUiMessage.enables(Action.Billing))
     }
 
     private fun secret(body: String): Action {
@@ -103,5 +113,77 @@ class GenUiActionsTest {
         // Wrong types.
         assertTrue(secret("""{"id":7,"variables":$one}""") is Action.Unsupported)
         assertTrue(secret("""{"variables":[{"name":"KEY","description":null}]}""") is Action.Unsupported)
+    }
+
+    private fun handbook(action: String): Action {
+        val d = GenUi.parse("""{"genuiRender":1,"root":"b","elements":{"b":{"type":"button","props":{"label":"Approve & Apply","action":$action}}}}""")
+        return (d.elements.getValue("b") as Element.Button).action
+    }
+
+    private val page = """{"itemId":"hb1","seq":3,"title":"Releasing","description":"How we ship","alwaysInContext":false}"""
+
+    @Test
+    fun aHandbookApprovalNamesEveryPageAsTheServerWritesIt() {
+        val full = """{"itemId":"hb2","seq":7,"baseRevision":2,"title":"Keys","description":"","alwaysInContext":true,"private":true,"security":true}"""
+        val action = handbook("""{"type":"handbook_apply","pages":[$page,$full]}""") as Action.HandbookApply
+        assertEquals(
+            listOf(
+                HandbookPage("hb1", 3, null, "Releasing", "How we ship", false, false, false),
+                HandbookPage("hb2", 7, 2, "Keys", "", true, true, true),
+            ),
+            action.pages,
+        )
+        // A card from before reviews names its one page in `handbook`.
+        assertEquals(1, (handbook("""{"type":"handbook_apply","handbook":$page}""") as Action.HandbookApply).pages.size)
+        // Origin-bound, like `secret`; the reader's rights decide the rest.
+        assertTrue(GenUiActions.enabled(action, GenUiHostKind.Cluster, true, GenUiCapabilities()))
+        assertFalse(GenUiActions.enabled(action, GenUiHostKind.Cluster, false, GenUiCapabilities()))
+        assertFalse(GenUiMessage.enables(action))
+    }
+
+    @Test
+    fun aHandbookPageOffIsNoAction() {
+        assertTrue(handbook("""{"type":"handbook_apply","pages":[]}""") is Action.Unsupported)
+        assertTrue(handbook("""{"type":"handbook_apply"}""") is Action.Unsupported)
+        for (off in listOf(
+            page.replace("\"seq\":3", "\"seq\":0"),
+            page.replace("\"seq\":3", "\"seq\":\"3\""),
+            page.replace("\"itemId\":\"hb1\"", "\"itemId\":\"\""),
+            page.replace(",\"alwaysInContext\":false", ""),
+            page.replace("}", ",\"baseRevision\":0}"),
+            page.replace("}", ",\"private\":\"yes\"}"),
+        )) {
+            assertTrue(off, handbook("""{"type":"handbook_apply","pages":[$page,$off]}""") is Action.Unsupported)
+        }
+    }
+
+    @Test
+    fun onlyWhoMayApplyEveryPageApprovesIt() {
+        val team = HandbookPage("a", 1, null, "A", "", false, false, false)
+        val security = team.copy(itemId = "b", security = true)
+        val mine = team.copy(itemId = "c", private = true)
+        // Private pages are their owner's: no rights needed.
+        assertEquals(true, GenUiActions.mayApply(listOf(mine), null))
+        // Unknown until read.
+        assertEquals(null, GenUiActions.mayApply(listOf(team, mine), null))
+        assertEquals(true, GenUiActions.mayApply(listOf(team, mine), HandbookRights(apply = true, security = false)))
+        assertEquals(false, GenUiActions.mayApply(listOf(team), HandbookRights(apply = false, security = true)))
+        assertEquals(false, GenUiActions.mayApply(listOf(team, security), HandbookRights(apply = true, security = false)))
+        assertEquals(true, GenUiActions.mayApply(listOf(team, security), HandbookRights(apply = true, security = true)))
+    }
+
+    @Test
+    fun aReaderWhoMayNotApplyLosesTheButtonAndItsEmptyFooter() {
+        val d = GenUi.parse(
+            """{"genuiRender":1,"root":"card","elements":{
+              "card":{"type":"box","props":{"role":"card"},"children":["preview","actions"]},
+              "preview":{"type":"code","props":{"text":"+ a line","language":"diff"}},
+              "actions":{"type":"box","props":{"role":"actions","direction":"row"},"children":["approve"]},
+              "approve":{"type":"button","props":{"label":"Approve & Apply","action":{"type":"handbook_apply","pages":[$page]}}}}}""",
+        )
+        val shown = GenUiActions.withoutHandbookApproval(d)
+        assertEquals(setOf("card", "preview"), shown.elements.keys)
+        assertEquals(listOf("preview"), shown.elements.getValue("card").children)
+        assertTrue(shown.drawable)
     }
 }

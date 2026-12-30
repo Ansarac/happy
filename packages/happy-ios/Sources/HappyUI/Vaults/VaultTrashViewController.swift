@@ -16,6 +16,8 @@ struct VaultTrashInput: Sendable {
     var scale: CGFloat = 1
     var displayScale: CGFloat = 2
     var dark = false
+    /// The custom theme, so a change of it lays the list out again.
+    var theme: CustomTheme? = nil
     var words: Strings.Artifacts.DateWords
     var now = Date()
     var calendar = Calendar.current
@@ -103,7 +105,7 @@ final class VaultTrashViewController: UIViewController {
                 return true
             }
         })
-        registerForTraitChanges(UIView.textSizeTraits + [UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (self: Self, _) in
+        registerForTraitChanges(UIView.textSizeTraits + [UITraitUserInterfaceStyle.self, ThemeTrait.self, UITraitDisplayScale.self]) { (self: Self, _) in
             self.updateInput()
         }
     }
@@ -124,6 +126,7 @@ final class VaultTrashViewController: UIViewController {
         input.scale = traitCollection.textEnvironment?.scale.multiplier ?? 1
         input.displayScale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
         input.dark = traitCollection.userInterfaceStyle == .dark
+        input.theme = traitCollection.theme
         input.now = Date()
         return input
     }
@@ -136,6 +139,7 @@ final class VaultTrashViewController: UIViewController {
             input.scale = next.scale
             input.displayScale = next.displayScale
             input.dark = next.dark
+            input.theme = next.theme
             input.words = next.words
             input.now = next.now
         }
@@ -260,11 +264,11 @@ final class VaultTrashViewController: UIViewController {
                 guard let self else { return }
                 let free = await library.freeName(surfaceId, parentId: parent?.id ?? item.entry.parentId, for: name ?? item.entry.name)
                 let app = item.entry.kind == .artifact
-                self.actions.askName(title: Strings.Vaults.nameTaken(VaultEntry.shownName(name ?? item.entry.name)), current: VaultEntry.shownName(free),
+                self.actions.askName(title: Strings.Vaults.nameTaken(self.actions.shownName(name ?? item.entry.name)), current: self.actions.shownName(free),
                                      action: Strings.Vaults.restore) { [weak self] next in
                     guard let self else { return }
                     // An app keeps its `.artifact`; nothing else may take it.
-                    if !app, VaultEntry.kind(named: next) == .artifact { return self.actions.refuse(Strings.Vaults.artifactSuffixRefused) }
+                    if !app, self.actions.isAppName(next) { return self.actions.refuse(Strings.Vaults.artifactSuffixRefused) }
                     self.restore(item, to: parent, name: app ? VaultEntry.appName(next) : next)
                 }
             } catch {

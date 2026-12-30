@@ -251,6 +251,10 @@
                           "description": {
                             "type": "string",
                             "description": "What the value is or where to find it, at most 2,000 characters."
+                          },
+                          "file": {
+                            "type": "boolean",
+                            "description": "True when the value is the contents of a file, such as a service account JSON key, a PEM certificate or a kubeconfig: the form invites the person to drop the file onto the field, and its text becomes the value."
                           }
                         }
                       },
@@ -689,6 +693,14 @@
                           }
                         },
                         "description": "Suggested public metadata of an environment secret."
+                      },
+                      "files": {
+                        "type": {
+                          "array": "string",
+                          "min": 1,
+                          "max": 256
+                        },
+                        "description": "Names from `public.variables` whose value is the contents of a file, such as a service account JSON key, a PEM certificate or a kubeconfig: the form invites the person to drop the file onto that field, and its text becomes the value."
                       }
                     }
                   }
@@ -715,10 +727,97 @@
                     "type": "string",
                     "description": "The plugin's ID.",
                     "required": true
+                  },
+                  "installationId": {
+                    "type": "string",
+                    "description": "The one installation to set up, by its ID, for a plugin installed more than once. Without it the host opens the plugin's page. An app from before this field may show the button disabled."
                   }
                 }
               },
               "description": "The plugin whose page the host opens. Installing happens there; the tap installs nothing.",
+              "required": true
+            }
+          }
+        },
+        {
+          "object": {
+            "type": {
+              "type": {
+                "const": "billing"
+              },
+              "description": "Opens the host's Billing settings page, where a person who may manage payments adds credit. It takes no other fields.",
+              "required": true
+            }
+          }
+        },
+        {
+          "object": {
+            "type": {
+              "type": {
+                "const": "team_computers"
+              },
+              "description": "Shows the host's explanation of private and team computers, and a way to ask for a team computer. It takes no other fields.",
+              "required": true
+            }
+          }
+        },
+        {
+          "object": {
+            "type": {
+              "type": {
+                "const": "compute_approval"
+              },
+              "description": "Approves or denies the agent's request to join a private computer. Only a computer approval card a tool call recorded carries it; the computer and the agent are the card's, never the document's.",
+              "required": true
+            },
+            "approve": {
+              "type": "boolean",
+              "description": "`true` approves, `false` denies.",
+              "required": true
+            }
+          }
+        },
+        {
+          "object": {
+            "type": {
+              "type": {
+                "const": "submit"
+              },
+              "description": "Sends every `input` of the document, once, as the form's answer (FORMS.md). Only in a tool call's card on a server that reports `capabilities.forms`.",
+              "required": true
+            },
+            "values": {
+              "type": {
+                "map": {
+                  "oneOf": [
+                    "string",
+                    "number",
+                    "boolean",
+                    {
+                      "array": "string"
+                    }
+                  ]
+                }
+              },
+              "description": "Fixed answers this element adds, by name. The server reads them from the recorded card; a client never sends them."
+            }
+          }
+        },
+        {
+          "object": {
+            "type": { "type": { "const": "handbook_apply" }, "required": true },
+            "pages": {
+              "type": { "array": { "object": {
+                "itemId": { "type": "string", "required": true },
+                "seq": { "type": "number", "required": true },
+                "baseRevision": { "type": "number" },
+                "title": { "type": "string", "required": true },
+                "description": { "type": "string", "required": true },
+                "alwaysInContext": { "type": "boolean", "required": true },
+                "private": { "type": "boolean" },
+                "security": { "type": "boolean" }
+              } }, "min": 1, "max": 50 },
+              "description": "Server-minted handbook review: every page the card shows, each bound to its reviewed draft and metadata. One press publishes them all together, or none; only someone who may apply every page can.",
               "required": true
             }
           }
@@ -903,6 +1002,16 @@
         "grow": {
           "type": "boolean",
           "description": "Take the remaining space in a parent row."
+        },
+        "maxHeight": {
+          "type": {
+            "enum": [
+              "short",
+              "medium",
+              "tall"
+            ]
+          },
+          "description": "The tallest it is drawn, as a step the platform sizes: about 120, 200 or 360pt. Only for a `mosaic`, which narrows to keep its tiles' shape."
         }
       }
     },
@@ -977,6 +1086,16 @@
           },
           "description": "Shape of the cards' images. The platform decides card width, how many are visible, peeking and edge bleed from it.",
           "default": "landscape"
+        },
+        "maxHeight": {
+          "type": {
+            "enum": [
+              "short",
+              "medium",
+              "tall"
+            ]
+          },
+          "description": "The tallest it is drawn, as a step the platform sizes: about 120, 200 or 360pt. Caps the cards' images; the cards narrow with them."
         }
       }
     },
@@ -1224,6 +1343,16 @@
             }
           },
           "description": "Tapping opens the host image viewer at this index of the group."
+        },
+        "maxHeight": {
+          "type": {
+            "enum": [
+              "short",
+              "medium",
+              "tall"
+            ]
+          },
+          "description": "The tallest it is drawn, as a step the platform sizes: about 120, 200 or 360pt. Only for a `figure`, which narrows to keep its shape."
         }
       }
     },
@@ -1712,6 +1841,190 @@
           "type": "string",
           "description": "Text alternative for screen readers.",
           "required": true
+        },
+        "maxHeight": {
+          "type": {
+            "enum": [
+              "short",
+              "medium",
+              "tall"
+            ]
+          },
+          "description": "The tallest it is drawn, as a step the platform sizes: about 120, 200 or 360pt. Caps the plot with its axis labels, or a donut's ring. Where it makes the plot noticeably shorter, the client offers to expand it in place."
+        }
+      }
+    },
+    "input": {
+      "summary": "One field of the document's form: a text field, a toggle or a select, with its label. A client that does not know it skips it. The document holds one form: a client collects every `input` in it, and a `submit` action sends them all (FORMS.md).",
+      "children": false,
+      "slots": {},
+      "props": {
+        "name": {
+          "type": "string",
+          "description": "The answer's key.",
+          "required": true
+        },
+        "kind": {
+          "type": {
+            "enum": [
+              "text",
+              "multiline",
+              "email",
+              "url",
+              "number",
+              "date",
+              "toggle",
+              "select"
+            ]
+          },
+          "description": "What the field is: one of the text kinds, `toggle` or `select`.",
+          "required": true
+        },
+        "label": {
+          "type": "string",
+          "description": "",
+          "required": true
+        },
+        "help": {
+          "type": "string",
+          "description": "A muted line under the field."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "A text field must not be empty, a toggle must be on, a select needs an answer.",
+          "required": true
+        },
+        "placeholder": {
+          "type": "string",
+          "description": "Text kinds, and the text field of `other`."
+        },
+        "default": {
+          "type": {
+            "oneOf": [
+              "string",
+              "boolean",
+              {
+                "array": "string"
+              }
+            ]
+          },
+          "description": "The value at first: a string for a text kind, a boolean for `toggle` (always present), the picked option values for `select`."
+        },
+        "minLength": {
+          "type": "number",
+          "description": "Text kinds but `number` and `date`: fewest characters."
+        },
+        "maxLength": {
+          "type": "number",
+          "description": "Text kinds but `number` and `date`: most characters, always present for them."
+        },
+        "min": {
+          "type": "number",
+          "description": "`number`: smallest value. `select` with `multiple`: fewest answers."
+        },
+        "max": {
+          "type": "number",
+          "description": "`number`: largest value. `select` with `multiple`: most answers."
+        },
+        "description": {
+          "type": "string",
+          "description": "`toggle`: a second line beside the control."
+        },
+        "options": {
+          "type": {
+            "array": {
+              "object": {
+                "value": {
+                  "type": "string",
+                  "description": "",
+                  "required": true
+                },
+                "label": {
+                  "type": "string",
+                  "description": "",
+                  "required": true
+                },
+                "description": {
+                  "type": "string",
+                  "description": ""
+                },
+                "icon": {
+                  "type": "icon",
+                  "description": ""
+                },
+                "image": {
+                  "type": {
+                    "object": {
+                      "file": {
+                        "type": "string",
+                        "description": "",
+                        "required": true
+                      },
+                      "width": {
+                        "type": "number",
+                        "description": "",
+                        "required": true
+                      },
+                      "height": {
+                        "type": "number",
+                        "description": "",
+                        "required": true
+                      },
+                      "thumbhash": {
+                        "type": "string",
+                        "description": "",
+                        "required": true
+                      },
+                      "alt": {
+                        "type": "string",
+                        "description": "",
+                        "required": true
+                      }
+                    }
+                  },
+                  "description": "A `cards` tile's picture, as an `image` primitive's."
+                }
+              }
+            },
+            "min": 1,
+            "max": 50
+          },
+          "description": "`select` only, always present for it."
+        },
+        "multiple": {
+          "type": "boolean",
+          "description": "`select` only, always present for it."
+        },
+        "layout": {
+          "type": {
+            "enum": [
+              "list",
+              "chips",
+              "dropdown",
+              "cards"
+            ]
+          },
+          "description": "`select` only, always present for it. An unknown value draws as `list`."
+        },
+        "other": {
+          "type": {
+            "object": {
+              "label": {
+                "type": "string",
+                "description": "",
+                "required": true
+              },
+              "placeholder": {
+                "type": "string",
+                "description": ""
+              }
+            }
+          },
+          "description": "`select` only: a last option that opens a text field for a free-form answer."
+        },
+        "submitOnPick": {
+          "type": "boolean",
+          "description": "`select` only: picking an option submits the form at once, as a `submit` with this element's key."
         }
       }
     },

@@ -5,6 +5,12 @@ enum AgentIdentity {
     /// A serialized config+image read. ETag, not ThumbHash, identifies bytes.
     static func refresh(_ account: AgentConnection, transport: any AgentTransport, token: String) async throws -> AgentConnection {
         func check(_ response: HTTP1Response) throws {
+            // Happy Cloud's waitlist or ban (`403 server_waitlisted`) says the
+            // server isn't open to the account yet: never that it is gone.
+            // Read as revoked, it ended a waitlisted server's session at the
+            // next launch, its refresh token deleted, so it could never be
+            // asked again or let in.
+            if CloudServer.Access(status: response.status, body: response.body) != nil { throw PairingError.unavailable }
             if response.status == 401 || response.status == 403 { throw PairingError.revoked }
             guard response.status == 200 else { throw PairingError.unavailable }
         }
@@ -26,7 +32,7 @@ enum AgentIdentity {
         try check(response)
         struct Configuration: Decodable {
             struct Config: Decodable {
-                struct Node: Decodable { struct Avatar: Decodable { let thumbhash: String }; let name: String; let avatar: Avatar? }
+                struct Node: Decodable { struct Avatar: Decodable { let thumbhash: String? }; let name: String; let avatar: Avatar? }
                 let node: Node?
             }
             let config: Config
@@ -34,7 +40,8 @@ enum AgentIdentity {
         let config = try JSONDecoder().decode(Configuration.self, from: response.body)
         if let node = config.config.node {
             try take(name: node.name, thumbhash: node.avatar?.thumbhash, into: &updated)
-            if node.avatar != nil { updated = try await avatar(updated, transport: transport, token: token) }
+            // An emoji has no thumbhash, and no bytes to read.
+            if node.avatar?.thumbhash != nil { updated = try await avatar(updated, transport: transport, token: token) }
         }
         updated.status = .connected
         return updated
@@ -50,19 +57,31 @@ enum AgentIdentity {
             guard (health["version"]?["protocol"]?.numberValue ?? 0) >= 27 else { throw PairingError.updateRequired }
             updated.instanceId = health["instanceId"]?.stringValue.flatMap { HappyLink.isInstanceID($0) ? $0 : nil }
         }
+        // Null is a computer outside a team; a bootstrap without it says nothing.
+        if let owner = computer.owner {
+            updated.member = owner.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+            updated.memberKnown = true
+        }
         var readsAvatar = false
         if let node = computer.node {
             guard let name = node["name"]?.stringValue else { throw PairingError.invalidResponse }
             let thumbhash = node["avatar"]?["thumbhash"]?.stringValue
             try take(name: name, thumbhash: thumbhash, into: &updated)
-            readsAvatar = thumbhash != nil && (thumbhash != account.thumbhash || account.avatar == nil)
+            let union = node["avatar"].flatMap { try? JSONDecoder().decode(AgentWire.Avatar.self, from: JSONEncoder().encode($0)) }
+            updated.face = union?.face
+            updated.pick = union?.pick
+            updated.canEdit = node["canEdit"]?.boolValue
+            // An icon's or art's bytes again when it changed, as a picture's.
+            readsAvatar = thumbhash != nil && (thumbhash != account.thumbhash || account.avatar == nil || updated.face != account.face)
         }
         updated.status = .connected
         return (updated, readsAvatar)
     }
 
     private static func take(name: String, thumbhash: String?, into account: inout AgentConnection) throws {
-        guard !name.isEmpty, name.count <= 128, !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw PairingError.invalidResponse }
+        // `CharacterSet.controlCharacters` also holds the invisible joiner of
+        // emoji such as 👩‍💻, which the server takes in a name.
+        guard !name.isEmpty, name.count <= 128, !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { throw PairingError.invalidResponse }
         account.name = AgentName.friendly(name)
         account.thumbhash = thumbhash
         if thumbhash == nil { account.avatar = nil; account.avatarETag = nil }

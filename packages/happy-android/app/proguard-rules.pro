@@ -1,3 +1,7 @@
+# RaTeX exports its JNI functions by their Kotlin class and method names.
+-keepclasseswithmembernames class io.ratex.RaTeXEngine {
+    native <methods>;
+}
 # kotlinx.serialization: keep generated serializers for @Serializable classes.
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.**
@@ -25,3 +29,14 @@
 -keep class androidx.credentials.playservices.** {
   *;
 }
+
+# Happy Calls' core (packages/happy-calls-core): UniFFI's Kotlin binds the library's functions
+# through JNA, which finds them, its structures and the listener's callbacks by reflection.
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-keep class uniffi.happy_calls_core.** { *; }
+# The widget core's bindings (widget-core/kotlin), the same way.
+-keep class uniffi.happy_widget_core.** { *; }
+# Rustls resolves these certificate verifier classes through JNI during the call handshake.
+-keep,includedescriptorclasses class org.rustls.platformverifier.** { *; }
+-dontwarn java.awt.**

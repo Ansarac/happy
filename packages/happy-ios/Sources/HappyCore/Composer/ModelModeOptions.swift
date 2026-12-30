@@ -193,12 +193,12 @@ public enum ModelModeOptions {
         else { return models }
         // Claude takes `--model default` (its account default) and its CLI reports it as such.
         if key == "default" {
-            return isClaude ? models + [ModeOption(key: key, name: "Default", description: "Claude's default")] : models
+            return isClaude ? models + [ModeOption(key: key, name: L.native_modelModeOptions_default, description: L.native_modelModeOptions_claudesDefault)] : models
         }
         return models + [ModeOption(
             key: key,
             name: (isClaude ? unlistedClaudeModelNames[key] : nil) ?? key,
-            description: flavor == "codex" ? "custom model" : "saved model"
+            description: flavor == "codex" ? L.native_modelModeOptions_customModel : L.native_modelModeOptions_savedModel
         )]
     }
 
@@ -292,7 +292,7 @@ public enum ModelModeOptions {
         let metadataModels = mapMetadataOptions(metadata?["models"])
         if !metadataModels.isEmpty {
             if flavor == "codex", !metadataModels.contains(where: { $0.key == "default" }) {
-                return [ModeOption(key: "default", name: "default model")] + metadataModels
+                return [ModeOption(key: "default", name: L.native_modelModeOptions_defaultModel)] + metadataModels
             }
             return metadataModels
         }
@@ -310,8 +310,10 @@ public enum ModelModeOptions {
     /// the session's CLI (`metadata.version`).
     public static func availablePermissionModes(flavor: String?, metadata: JSONValue?, selectedKey: String? = nil) -> [ModeOption] {
         if RigCatalog.isRigV1(metadata) {
+            // An older computer still lists the retired modes, and a session
+            // may still be on one: it is Auto, and they are not offered.
             var modes = PermissionModeLabels.sorted((metadata?["operatingModes"]?.arrayValue ?? []).compactMap { mode in
-                guard let code = mode["code"]?.stringValue else { return nil }
+                guard let code = mode["code"]?.stringValue, !HappyAgentPermission.isRetired(code) else { return nil }
                 return ModeOption(
                     key: code,
                     name: mode["value"]?.stringValue ?? code,
@@ -319,15 +321,15 @@ public enum ModelModeOptions {
                     semanticKind: mode["kind"]?.stringValue
                 )
             })
-            let current = selectedKey
+            let current = HappyAgentPermission.normalized(selectedKey
                 ?? metadata?["currentOperatingModeCode"]?.stringValue
                 ?? metadata?["permissionMode"]?.stringValue
-                ?? metadata?["session"]?["permissionMode"]?.stringValue
+                ?? metadata?["session"]?["permissionMode"]?.stringValue)
             if let current, !current.isEmpty, !modes.contains(where: { $0.key == current }) {
                 modes.insert(ModeOption(
                     key: current,
                     name: current,
-                    description: "Unavailable in the current Happy mode catalog",
+                    description: L.native_modelModeOptions_unavailableInTheCurrent,
                     isDisabled: true
                 ), at: 0)
             }
@@ -489,7 +491,11 @@ public enum ModelModeOptions {
     static let permissionModeSinceCliVersion = ["auto": AgentDefaults.cliVersionWithAuto]
 
     /// The Claude model keys a CLI version gates.
-    static let claudeModelSinceCliVersion = ["claude-fable-5-2": AgentDefaults.cliVersionWithFable52]
+    static let claudeModelSinceCliVersion = [
+        "claude-fable-5-2": AgentDefaults.cliVersionWithFable52,
+        "claude-opus-5-6": AgentDefaults.cliVersionWithClaude56,
+        "claude-sonnet-5-6": AgentDefaults.cliVersionWithClaude56,
+    ]
 
     /// Names for Claude models that left the list but can still be saved.
     static let unlistedClaudeModelNames = ["claude-sonnet-5": "Sonnet 5"]

@@ -6,6 +6,7 @@ import com.slopus.happy.chat.str
 import com.slopus.happy.connection.AgentConnectionException
 import com.slopus.happy.connection.RequestCategory
 import com.slopus.happy.connection.TransportResponse
+import com.slopus.happy.references.HappyReferences
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -37,6 +38,7 @@ typealias AgentFileRequest = suspend (method: String, path: String, body: ByteAr
  * The client-chosen ids of new work made on first send (`POST /v0/tasks` or
  * `/v0/bots`); the same ids again are the same task or bot.
  */
+@kotlinx.serialization.Serializable
 data class NewTask(val taskId: String, val workspaceId: String, val agentId: String, val mutationId: String) {
     companion object {
         fun make() = NewTask(ConversationApi.clientId(), ConversationApi.clientId(), ConversationApi.clientId(), ConversationApi.clientId())
@@ -44,6 +46,7 @@ data class NewTask(val taskId: String, val workspaceId: String, val agentId: Str
 }
 
 /** A tool the agent runs before it reads the message that asks for it (`tool_call_request`). */
+@kotlinx.serialization.Serializable
 data class ToolRequest(val name: String, val arguments: Map<String, String>)
 
 /** What a slash command's invocation answered: the agent, and its commands as they now are. */
@@ -55,11 +58,30 @@ enum class WorkKind { Task, Bot }
 /**
  * New work as chosen before its first send (iOS's `NewTask.Choice`): a task
  * unless a bot was picked, and the name given, blank for the computer to
- * name it from its first message.
+ * name it from its first message. A task may be [private] (health's
+ * `capabilities.privateTasks`): its owner's alone for good, deleted
+ * [selfDestructAfterMs] after it is made when that is set.
  */
-data class WorkChoice(val kind: WorkKind = WorkKind.Task, val name: String = "")
+@kotlinx.serialization.Serializable
+data class WorkChoice(
+    val kind: WorkKind = WorkKind.Task,
+    val name: String = "",
+    val private: Boolean = false,
+    val selfDestructAfterMs: Long? = null,
+) {
+    /** Private and its timer as the computer is to have them: a timer only on a private task. */
+    val privacy: TaskPrivacy
+        get() = if (kind == WorkKind.Task && private) TaskPrivacy(true, selfDestructAfterMs) else TaskPrivacy(false, null)
+}
 
-/** New work left before its first message, as it was left: compose again opens it. */
+/** A task's Private and its self-destruct timer (ms after it is set; null for none). */
+data class TaskPrivacy(val private: Boolean, val selfDestructAfterMs: Long?)
+
+/**
+ * New work left before its first message, as it was left: compose again
+ * opens it. Where the server keeps draft tasks it is only a draft not made
+ * yet (offline): once made, the draft task in Recent is the one kept.
+ */
 data class UnsentWork(val task: NewTask, val choice: WorkChoice, val draft: String)
 
 /**
@@ -80,7 +102,9 @@ open class ConversationApi(
      * device's environment ([com.slopus.happy.agent.UserEnvironmentReports.sendingDeviceId]):
      * an older one refuses the whole send.
      */
-    private val sendingDevice: () -> String? = { null },
+    internal val sendingDevice: () -> String? = { null },
+    /** Whether a send names whom it mentions (`mentions`, health's `conversationMentions`). */
+    private val mentions: () -> Boolean = { false },
 ) {
     constructor(request: AgentRequest) : this(null, request)
 
@@ -91,18 +115,51 @@ open class ConversationApi(
      * A new chat: a task (`{task, membership}`) or a bot (`{bot}`), its folder
      * and its one agent, made together under [task]'s ids, as desktop's
      * `createTask` and `createBot` make them. A blank name is left out rather
-     * than sent, which the computer would refuse.
+     * than sent, which the computer would refuse. A [draft] task is made
+     * private and its agent unstarted (happy-cluster's `draft: true`): it is
+     * the person's alone until its first message publishes it.
      */
-    open suspend fun createWork(task: NewTask, choice: WorkChoice = WorkChoice()): JsonObject {
+    open suspend fun createWork(task: NewTask, choice: WorkChoice = WorkChoice(), draft: Boolean = false): JsonObject {
         val owner = if (choice.kind == WorkKind.Bot) "bot" else "task"
         val body = buildJsonObject {
             put("id", task.taskId)
-            put("workspaceId", task.workspaceId)
+            if (draft && owner == "task") put("draft", true)
+            if (owner == "task" && choice.privacy.private) {
+                put("private", true)
+                choice.privacy.selfDestructAfterMs?.let { put("selfDestructAfterMs", it) }
+            }
+            // Happy Cloud has no workspaces: the bot or task is keyed by its own id.
+            if (!cloud) put("workspaceId", task.workspaceId)
             put("agentId", task.agentId)
             put("mutationId", task.mutationId)
             choice.name.trim().takeIf { it.isNotEmpty() }?.let { put("name", it) }
         }
         return call("POST", "/v0/${owner}s", body).takeIf { it[owner].obj != null } ?: throw invalid()
+    }
+
+    /**
+     * Makes [taskId] private (`PATCH /v0/tasks/:id`), its owner's alone for
+     * good. Back to shared only while it is an unpublished draft: a
+     * published one answers `409 private_is_final`.
+     */
+    open suspend fun setTaskPrivate(taskId: String, private: Boolean) {
+        call("PATCH", "/v0/tasks/${escape(taskId)}", buildJsonObject { put("private", private) })
+    }
+
+    /** Sets a private task's self-destruct timer to [afterMs] from now, or clears it with null; when it now goes (ms), as the computer answers. */
+    open suspend fun setTaskSelfDestruct(taskId: String, afterMs: Long?): Long? {
+        val answer = call("PATCH", "/v0/tasks/${escape(taskId)}", buildJsonObject { put("selfDestructAfterMs", afterMs?.let { JsonPrimitive(it) } ?: JsonNull) })
+        val at = (answer["task"].obj ?: answer)["selfDestructAt"] as? JsonPrimitive
+        return at?.content?.toDoubleOrNull()?.toLong()
+    }
+
+    /** Deletes a private task for good, and everything of it (`DELETE /v0/tasks/:id`); one already gone is gone. */
+    open suspend fun deleteTask(taskId: String) {
+        try {
+            call("DELETE", "/v0/tasks/${escape(taskId)}")
+        } catch (e: ConversationApiException) {
+            if (e.status != 404) throw e
+        }
     }
 
     /**
@@ -116,19 +173,37 @@ open class ConversationApi(
             .firstOrNull { it["systemKey"].str == "chief_of_staff" && it["status"].str == "active" }
             ?.get("agent").obj?.get("id").str
 
-    /**
-     * The agent of the person's own Joy, which Happy Cloud shows as "Your
-     * Joy": the active bot whose `systemKey` is `joy`, where onboarding
-     * ends for someone who joined a server. Null when there is none yet.
-     */
-    open suspend fun joyAgentId(): String? =
-        call("GET", "/v0/bots")["bots"].arr.orEmpty()
-            .mapNotNull { it.obj }
-            .firstOrNull { it["systemKey"].str == "joy" && (it["status"].str ?: "active") == "active" }
-            ?.get("agent").obj?.get("id").str
+    /** Chat needs no process history. The agent page shows only running terminals, even on old servers. */
+    private suspend fun readBootstrap(agentId: String): JsonObject {
+        val path = "/v0/agents/${escape(agentId)}/bootstrap"
+        if (cloud) {
+            try {
+                return call("GET", "$path?processView=running")
+            } catch (e: ConversationApiException) {
+                if (e.status != 400 && e.status != 404 && e.status != 422) throw e
+            }
+        }
+        return call("GET", path)
+    }
 
-    open suspend fun bootstrap(agentId: String): Bootstrap =
-        Bootstrap.parse(call("GET", "/v0/agents/${escape(agentId)}/bootstrap")) ?: throw invalid()
+    open suspend fun bootstrap(agentId: String): Bootstrap = Bootstrap.parse(readBootstrap(agentId)) ?: throw invalid()
+
+    internal suspend fun agentDetail(agentId: String): AgentDetail = AgentDetail.parse(readBootstrap(agentId)) ?: throw invalid()
+
+    /** Only advertised by the sidebar snapshot. A server ignoring the option still supplied the agent. */
+    internal suspend fun bootstrapWithHistory(agentId: String, requireBundled: Boolean = false): Pair<Bootstrap, MessagesPage>? {
+        if (!cloud) return null
+        val response = try {
+            call("GET", "/v0/agents/${escape(agentId)}/bootstrap?history=true&toolView=labels&processView=running")
+        } catch (e: ConversationApiException) {
+            if (e.status == 400 || e.status == 404 || e.status == 422) return null
+            throw e
+        }
+        val bootstrap = Bootstrap.parse(response) ?: throw invalid()
+        if (bootstrap.agent.id != agentId) throw invalid()
+        val page = MessagesPage.parse(response["history"]) ?: if (requireBundled) return null else messages(agentId)
+        return bootstrap to page
+    }
 
     /**
      * The newest runs, the runs before the run [before], or the messages
@@ -140,8 +215,37 @@ open class ConversationApi(
         val query = StringBuilder("limit=$limit&omitToolData=$omitToolData")
         before?.let { query.append("&before=").append(escape(it)) }
         after?.let { query.append("&after=").append(escape(it)) }
-        return MessagesPage.parse(call("GET", "/v0/agents/${escape(agentId)}/messages?$query")) ?: throw invalid()
+        return MessagesPage.parse(messagePage(agentId, query.toString(), omitToolData)) ?: throw invalid()
     }
+
+    /** Older servers ignore the summary option and still honor omitToolData. A strict one gets the original query. */
+    private suspend fun messagePage(agentId: String, query: String, summaries: Boolean): JsonObject {
+        val path = "/v0/agents/${escape(agentId)}/messages?$query"
+        if (cloud && summaries) {
+            try {
+                return call("GET", "$path&toolData=summary&toolView=labels")
+            } catch (e: ConversationApiException) {
+                if (e.status != 400 && e.status != 404 && e.status != 422) throw e
+            }
+        }
+        return call("GET", path)
+    }
+
+    /** One current, visible call. An absent call is never looked up in another message. */
+    internal suspend fun tool(agentId: String, messageId: String, callId: String): Block.ToolCall {
+        val path = "/v0/agents/${escape(agentId)}/messages/${escape(messageId)}/tools/${escape(callId)}"
+        val tool = call("GET", path)["tool"].obj ?: throw invalid()
+        if (tool["type"].str != "tool_call" || tool["id"].str != callId) throw invalid()
+        return Block.toolCall(tool, whole = true).takeUnless { it.detailsOmitted } ?: throw invalid()
+    }
+
+    /** The runs around [messageId] ([MessageWindow]); 404 where it is no message of this conversation. */
+    open suspend fun messagesAround(agentId: String, messageId: String, limit: Int = 60): MessageWindow =
+        MessageWindow.parse(messagePage(agentId, "around=${escape(messageId)}&limit=$limit&omitToolData=true", summaries = true)) ?: throw invalid()
+
+    /** Adds ([on]) or takes back the caller's [emoji] on [messageId]: the message's reactions after, `{reactions, myReactions}`. */
+    open suspend fun react(agentId: String, messageId: String, emoji: String, on: Boolean): JsonObject =
+        call(if (on) "PUT" else "DELETE", "/v0/agents/${escape(agentId)}/messages/${escape(messageId)}/reactions/${escape(emoji)}", if (on) JsonObject(emptyMap()) else null)
 
     /** The models a message can run with, and the mode new work is sent with when nothing was picked. */
     open suspend fun catalog(): ModeCatalog {
@@ -154,16 +258,21 @@ open class ConversationApi(
     /**
      * Sends [text] (and pictures) under the client's [id]: the same id again
      * is the same message. Always steering, as desktop sends: mid-turn it is
-     * taken at the next boundary; idle, it starts a run.
+     * taken at the next boundary; idle, it starts a run. [forward] goes in
+     * the same message, [text] its comment, which may be empty; [replyToId] is
+     * the message of this conversation it answers, never with a forward.
      */
     open suspend fun send(
         agentId: String,
         id: String,
         text: String,
         images: List<Block.Image>,
-        mode: Mode,
+        /** Null only to an automaton, whose agent runs on the automaton's own model: the send route takes no other without one. */
+        mode: Mode?,
         toolRequest: ToolRequest? = null,
         attachments: List<SentAttachment> = emptyList(),
+        forward: com.slopus.happy.messaging.PendingForward? = null,
+        replyToId: String? = null,
     ): Message? {
         val body = buildJsonObject {
             put("id", id)
@@ -173,12 +282,14 @@ open class ConversationApi(
             put(
                 "text",
                 when {
-                    text.isNotEmpty() -> text
-                    pictures > 0 && files == 0 -> if (pictures == 1) "Attached image." else "Attached images."
-                    files > 0 -> if (pictures + files == 1) "Attached file." else "Attached files."
+                    text.isNotEmpty() || forward != null -> text
+                    pictures > 0 && files == 0 -> if (pictures == 1) "Attached image." else "Attached images." // i18n-ignore: message text the agent reads
+                    files > 0 -> if (pictures + files == 1) "Attached file." else "Attached files." // i18n-ignore: message text the agent reads
                     else -> text
                 },
             )
+            forward?.let { put("forward", it.source.toJson()) }
+            if (forward == null) replyToId?.let { put("replyToId", it) }
             put("delivery", "steer")
             put("clientMetadata", buildJsonObject { put("composer", "mobile") })
             sendingDevice()?.let { put("deviceId", it) }
@@ -196,11 +307,31 @@ open class ConversationApi(
                     )
                 }
             })
-            put("mode", mode.json())
+            mode?.let { put("mode", it.json()) }
+            if (mentions()) HappyReferences.mentioned(text).takeIf { it.isNotEmpty() }?.let { ids -> put("mentions", JsonArray(ids.map(::JsonPrimitive))) }
         }
         // Pictures make it a file's size: a file's client and deadline.
         val category = if (images.isEmpty()) RequestCategory.Query else RequestCategory.File
         return call("POST", "/v0/agents/${escape(agentId)}/send", body, category)["message"]?.let { Message.decode(it, id) }
+    }
+
+    /**
+     * Sends the sticker [stickerId] under the client's [id], alone, as a
+     * sticker always goes: the server fills in its picture, description and
+     * emoji, so nothing here states them (docs/stickers.md §2). [mode] is
+     * null only to an automaton, as [send]'s is.
+     */
+    open suspend fun sendSticker(agentId: String, id: String, stickerId: String, mode: Mode?, replyToId: String? = null): Message? {
+        val body = buildJsonObject {
+            put("id", id)
+            put("delivery", "steer")
+            put("clientMetadata", buildJsonObject { put("composer", "mobile") })
+            sendingDevice()?.let { put("deviceId", it) }
+            put("content", buildJsonArray { add(buildJsonObject { put("type", "sticker"); put("stickerId", stickerId) }) })
+            replyToId?.let { put("replyToId", it) }
+            mode?.let { put("mode", it.json()) }
+        }
+        return call("POST", "/v0/agents/${escape(agentId)}/send", body)["message"]?.let { Message.decode(it, id) }
     }
 
     /**
@@ -324,8 +455,9 @@ open class ConversationApi(
         call("POST", "/v0/agents/${escape(agentId)}/abort", JsonObject(emptyMap()))
     }
 
-    open suspend fun markRead(agentId: String) {
-        call("POST", "/v0/agents/${escape(agentId)}/read", JsonObject(emptyMap()))
+    /** Reads the chat, as far as [messageId] where given (happy-cluster's §5). */
+    open suspend fun markRead(agentId: String, messageId: String? = null) {
+        call("POST", "/v0/agents/${escape(agentId)}/read", buildJsonObject { messageId?.let { put("messageId", it) } })
     }
 
     /** A failed turn run again: the failure's message, now carrying its resolution. */
@@ -357,7 +489,7 @@ open class ConversationApi(
 
     /** The bytes of one item a tool call presented (`media` presentation), or of a message's attachment. */
     open suspend fun media(agentId: String, ref: MediaRef): ByteArray {
-        val response = request("GET", mediaPath(agentId, ref), null, RequestCategory.File)
+        val response = request("GET", mediaPath(agentId, ref), null, ref.category)
         if (response.status !in 200..299) decode(response)
         return response.body
     }
@@ -398,9 +530,14 @@ open class ConversationApi(
         fun mediaPath(agentId: String, toolCallId: String, index: Int): String =
             "/v0/agents/${escape(agentId)}/tool-calls/${escape(toolCallId)}/media/$index"
 
-        /** Where [ref]'s bytes are: its attachment's, else its tool call's media item; both answer a `Range`. */
-        fun mediaPath(agentId: String, ref: MediaRef): String =
-            ref.attachment?.let { AttachmentUploads.path(agentId, it) } ?: mediaPath(agentId, ref.toolCallId, ref.index)
+        /** A message image is read whole. Attachments and tool media also support ranges. [agentId]'s, unless [ref] is another conversation's. */
+        fun mediaPath(agentId: String, ref: MediaRef): String = when {
+            ref.channelFile != null -> "/v0/messaging/channels/${escape(ref.channelFile.channelId)}/files/${escape(ref.channelFile.digest)}"
+            ref.agentId != null -> mediaPath(ref.agentId, ref.copy(agentId = null))
+            ref.imageBlob != null -> "/v0/agents/${escape(agentId)}/messages/${escape(ref.toolCallId)}/images/${escape(ref.imageBlob)}"
+            ref.attachment != null -> AttachmentUploads.path(agentId, ref.attachment)
+            else -> mediaPath(agentId, ref.toolCallId, ref.index)
+        }
 
         /** A CUID2-shaped id the daemon accepts from a client (`^[a-z][a-z0-9]+$`, 24 long). */
         fun clientId(): String = buildString {
@@ -426,7 +563,7 @@ open class ConversationApi(
             val providerId = defaults["providerId"].str ?: return null
             val modelId = defaults["modelId"].str ?: return null
             val effort = defaults["effort"].str ?: root["models"].obj?.get(modelId).obj?.get("defaultEffort").str ?: "medium"
-            return Mode(providerId, modelId, effort, defaults["serviceTier"].str, defaults["permissionMode"].str ?: "auto")
+            return Mode(providerId, modelId, effort, defaults["serviceTier"].str, HappyAgentPermission.read(defaults["permissionMode"].str))
         }
 
         private fun invalid() = AgentConnectionException(AgentConnectionException.Reason.InvalidResponse)

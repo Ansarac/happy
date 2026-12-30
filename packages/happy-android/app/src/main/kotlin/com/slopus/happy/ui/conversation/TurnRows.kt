@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,14 +19,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.ClipEntry
@@ -45,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,14 +52,13 @@ import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
 import com.slopus.happy.conversation.ConversationRow
 import com.slopus.happy.conversation.ToolUse
+import com.slopus.happy.ui.automata.rememberElapsedSeconds
 import com.slopus.happy.ui.components.Icon
-import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.home.gitAddedColor
 import com.slopus.happy.ui.home.gitRemovedColor
 import com.slopus.happy.ui.theme.HappyColors
 import com.slopus.happy.ui.theme.HappyTheme
 import com.slopus.happy.ui.theme.happyTextStyle
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 object TurnRowTags {
@@ -70,9 +68,9 @@ object TurnRowTags {
     const val TOOL_GLYPH = "conversation.tool.glyph"
     const val TOOL_ADDED = "conversation.tool.added"
     const val TOOL_DELETED = "conversation.tool.deleted"
+    const val TOOL_CLOCK = "conversation.tool.clock"
     const val TURN_END = "conversation.turnEnd"
     const val TURN_END_LABEL = "conversation.turnEnd.label"
-    const val TURN_END_COPY = "conversation.turnEnd.copy"
     const val TRACE = "conversation.trace"
     const val TRACE_TITLE = "conversation.trace.title"
 }
@@ -90,10 +88,10 @@ object TurnRowTags {
  *
  * What a call showed (media, an artifact) goes [resultGap] under its line.
  *
- * How the turn ended (`TurnSummary`): a 24 line of 16 type, centred in a
- * row 32 tall (36 with 4 above it after a step); the copy button leads it,
- * a 20 square 2 out from the column so its 16 glyph sits on it, 8 before
- * the words, and turns into a check for 2 s once copied.
+ * How the turn ended (`TurnSummary`): an aside, a 16 line of light 12
+ * italics ([endInk]), centred in a row 32 tall (36 with 4 above it after a
+ * step). With Always use bubbles the answer's bubble says it at its foot
+ * instead ([AgentBubbles]).
  *
  * The fold control (`agent-trace-row`): 11/16 mono "View traces" /
  * "Hide traces", a 2 dot and the tool count 6 apart, 8 under what is
@@ -114,13 +112,7 @@ object TurnRowSpec {
 
     val endHeight = 32.dp
     val endAfterStep = 4.dp
-    val endLine = 24.dp
-    val endButton = 20.dp
-    val endButtonOutset = 2.dp
-    val endGlyph = 16.dp
-    val endGap = 8.dp
-    val endLabel = happyTextStyle(fontSize = 16, lineHeight = 24)
-    const val COPIED_MILLIS = 2_000L
+    val endLabel = happyTextStyle(fontSize = 12, lineHeight = 16).copy(fontStyle = FontStyle.Italic)
 
     val traceTop = 8.dp
     val traceLine = 16.dp
@@ -130,6 +122,9 @@ object TurnRowSpec {
 
     /** `--activity-failed-line`: 40% `--status-error` into `--text`. */
     fun failedInk(colors: HappyColors) = if (colors.dark) Color(0xFFFFB5B0) else Color(0xFF661812)
+
+    /** How a turn ended, lighter than the words it closes (iOS `Palette.turnEndedInk`). */
+    fun endInk(colors: HappyColors) = if (colors.dark) Color(0xFFEBEBF5).copy(alpha = 0.45f) else Color(0xFF3C3C43).copy(alpha = 0.5f)
 
     /** `--input-placeholder`, the trace's dot. */
     fun dot(colors: HappyColors) = colors.input.placeholder
@@ -142,7 +137,8 @@ object TurnRowSpec {
  * own screen), running or done; a long press copies the subject, unless
  * it isn't [interactive]. As a tool section's line ([motion],
  * [ToolSectionRow]) it is all textSecondary, a failure and its counts too,
- * and its glyph and characters arrive and leave as the motion says.
+ * and its glyph and characters arrive and leave as the motion says. While
+ * the call runs, its clock ([ToolClock]) keeps the line's far right.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -157,7 +153,7 @@ internal fun ToolLine(
     val colors = HappyTheme.colors
     val res = LocalContext.current.resources
     val words = remember(tool, res) { ToolWords.of(tool, res) }
-    val ink = if (tool.failed && motion == null) TurnRowSpec.failedInk(colors) else colors.textSecondary
+    val ink = if (tool.failed && motion == null) TurnRowSpec.failedInk(colors) else workInk()
     val spoken = if (tool.running) {
         stringResource(R.string.turn_is_running, ToolWords.humanize(tool.name, res)) + ", " + words.subject
     } else if (words.verb.isEmpty()) {
@@ -172,7 +168,7 @@ internal fun ToolLine(
     val openLabel = stringResource(R.string.tool_open)
     Row(
         modifier
-            .fillMaxWidth()
+            .workWidth()
             .then(
                 // A long press copies what scrolled out of the line.
                 if (interactive && (copies || onOpen != null)) {
@@ -208,7 +204,7 @@ internal fun ToolLine(
         ) {
             if (tool.running) {
                 // Desktop's 12 circle spinner in the glyph's lane.
-                CircularProgressIndicator(Modifier.size(TurnRowSpec.glyph), color = colors.textSecondary, strokeWidth = 1.5.dp)
+                CircularProgressIndicator(Modifier.size(TurnRowSpec.glyph), color = workInk(), strokeWidth = 1.5.dp)
             } else {
                 when (val glyph = words.glyph) {
                     is ToolGlyph.Ion -> Icon(glyph.icon, TurnRowSpec.glyph, ink)
@@ -217,94 +213,92 @@ internal fun ToolLine(
             }
         }
         Spacer(Modifier.width(TurnRowSpec.gap))
-        // As one line arriving, the verb, its subject and the counts are one run of characters.
-        if (words.verb.isNotEmpty()) {
-            ArrivingWords(words.verb, 0, motion, Modifier.testTag(TurnRowTags.TOOL_VERB)) { text, layout, arriving ->
-                Text(text, style = TurnRowSpec.verb, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, onTextLayout = { layout[0] = it }, modifier = arriving)
+        val hugs = LocalWorkBubble.current?.hugs == true
+        // The words' own row, so what an edit's name leaves goes before the clock.
+        Row(Modifier.weight(1f, fill = !hugs), verticalAlignment = Alignment.CenterVertically) {
+            // As one line arriving, the verb, its subject and the counts are one run of characters.
+            if (words.verb.isNotEmpty()) {
+                ArrivingWords(words.verb, 0, motion, Modifier.testTag(TurnRowTags.TOOL_VERB)) { text, layout, arriving ->
+                    Text(text, style = TurnRowSpec.verb, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, onTextLayout = { layout[0] = it }, modifier = arriving)
+                }
+                Spacer(Modifier.width(TurnRowSpec.gap))
             }
-            Spacer(Modifier.width(TurnRowSpec.gap))
-        }
-        val counted = words.added != null || words.deleted != null
-        var lead = words.verb.length
-        ArrivingWords(words.subject, lead, motion, Modifier.weight(1f, fill = !counted).testTag(TurnRowTags.TOOL_SUBJECT)) { text, layout, arriving ->
-            Text(
-                text,
-                style = if (words.mono) TurnRowSpec.subjectMono else TurnRowSpec.subject,
-                color = ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                onTextLayout = { layout[0] = it },
-                modifier = arriving,
-            )
-        }
-        lead += words.subject.length
-        words.added?.let {
-            Spacer(Modifier.width(TurnRowSpec.gap))
-            val added = "+${ToolWords.compact(it)}"
-            ArrivingWords(added, lead, motion, Modifier.testTag(TurnRowTags.TOOL_ADDED)) { text, layout, arriving ->
-                Text(text, style = TurnRowSpec.count, color = if (motion != null) ink else gitAddedColor(colors), maxLines = 1, onTextLayout = { layout[0] = it }, modifier = arriving)
+            val counted = words.added != null || words.deleted != null
+            var lead = words.verb.length
+            ArrivingWords(words.subject, lead, motion, Modifier.weight(1f, fill = !counted && !hugs).testTag(TurnRowTags.TOOL_SUBJECT)) { text, layout, arriving ->
+                Text(
+                    text,
+                    style = if (words.mono) TurnRowSpec.subjectMono else TurnRowSpec.subject,
+                    color = ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { layout[0] = it },
+                    modifier = arriving,
+                )
             }
-            lead += added.length
-        }
-        words.deleted?.let {
-            Spacer(Modifier.width(TurnRowSpec.gap))
-            ArrivingWords("\u2212${ToolWords.compact(it)}", lead, motion, Modifier.testTag(TurnRowTags.TOOL_DELETED)) { text, layout, arriving ->
-                Text(text, style = TurnRowSpec.count, color = if (motion != null) ink else gitRemovedColor(colors), maxLines = 1, onTextLayout = { layout[0] = it }, modifier = arriving)
+            lead += words.subject.length
+            words.added?.let {
+                Spacer(Modifier.width(TurnRowSpec.gap))
+                val added = "+${ToolWords.compact(it)}"
+                ArrivingWords(added, lead, motion, Modifier.testTag(TurnRowTags.TOOL_ADDED)) { text, layout, arriving ->
+                    Text(text, style = TurnRowSpec.count, color = if (motion != null) ink else gitAddedColor(colors), maxLines = 1, onTextLayout = { layout[0] = it }, modifier = arriving)
+                }
+                lead += added.length
             }
+            words.deleted?.let {
+                Spacer(Modifier.width(TurnRowSpec.gap))
+                ArrivingWords("\u2212${ToolWords.compact(it)}", lead, motion, Modifier.testTag(TurnRowTags.TOOL_DELETED)) { text, layout, arriving ->
+                    Text(text, style = TurnRowSpec.count, color = if (motion != null) ink else gitRemovedColor(colors), maxLines = 1, onTextLayout = { layout[0] = it }, modifier = arriving)
+                }
+            }
+        }
+        val since = tool.startedAt
+        if (tool.running && since != null && motion?.leave == null) {
+            Spacer(Modifier.width(TurnRowSpec.gap))
+            ToolClock(since, ink, Modifier.testTag(TurnRowTags.TOOL_CLOCK))
         }
     }
 }
 
-/** How a finished turn ended: "Completed in 12s", led by a copy of its final answer when it completed. */
+/** The longest a clock's words are for hours, 59m 59s: the room it keeps, so the words beside it hold still as it counts. */
+private const val CLOCK_ROOM_MILLIS = 3_599_000L
+
+/** How long a call has run, at its line's far right: nothing in its first second, as most are over by then. */
+@Composable
+internal fun ToolClock(since: Long, ink: Color, modifier: Modifier = Modifier) {
+    val seconds = rememberElapsedSeconds(since)
+    Box(modifier.clearAndSetSemantics {}, contentAlignment = Alignment.CenterEnd) {
+        Text(turnDuration(CLOCK_ROOM_MILLIS), style = TurnRowSpec.count, maxLines = 1, softWrap = false, modifier = Modifier.alpha(0f))
+        if (seconds > 0) Text(turnDuration(seconds * 1_000), style = TurnRowSpec.count, color = ink, maxLines = 1, softWrap = false)
+    }
+}
+
+/** How a finished turn ended: "Completed in 12s". */
 @Composable
 fun TurnEndRow(row: ConversationRow.TurnEnd, modifier: Modifier = Modifier) {
-    val colors = HappyTheme.colors
-    val res = LocalContext.current.resources
-    val label = remember(row, res) { turnLabel(row, res) }
-    val copyText = row.copyText?.takeIf { row.complete }
-    var copied by remember(row.key) { mutableStateOf(false) }
-    if (copied) LaunchedEffect(Unit) {
-        delay(TurnRowSpec.COPIED_MILLIS)
-        copied = false
-    }
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    val copyLabel = stringResource(if (copied) R.string.turn_final_copied else R.string.turn_copy_final)
     Row(
         modifier
-            .fillMaxWidth()
-            .padding(top = if (row.afterStep) TurnRowSpec.endAfterStep else 0.dp)
+            .workWidth()
+            .padding(top = if (row.afterStep && LocalWorkBubble.current == null) TurnRowSpec.endAfterStep else 0.dp)
             .height(TurnRowSpec.endHeight)
-            .padding(start = TurnRowSpec.margin - if (copyText != null) TurnRowSpec.endButtonOutset else 0.dp, end = TurnRowSpec.margin)
+            .padding(horizontal = TurnRowSpec.margin)
             .testTag(TurnRowTags.TURN_END),
         verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (copyText != null) {
-            Box(
-                Modifier
-                    .size(TurnRowSpec.endButton)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                        onClickLabel = copyLabel,
-                    ) {
-                        scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(copyText, copyText))) }
-                        copied = true
-                    }
-                    .clearAndSetSemantics {
-                        contentDescription = copyLabel
-                        role = Role.Button
-                        testTag = TurnRowTags.TURN_END_COPY
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(if (copied) Ionicon.CheckmarkOutline else Ionicon.CopyOutline, TurnRowSpec.endGlyph, if (copied) colors.success else colors.textSecondary)
-            }
-            Spacer(Modifier.width(TurnRowSpec.endGap))
-        }
-        Text(label, style = TurnRowSpec.endLabel, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag(TurnRowTags.TURN_END_LABEL))
-    }
+    ) { TurnEndLabel(row) }
+}
+
+/** "Completed in 12s", the line itself: a row's, or an answer's bubble's at its foot. */
+@Composable
+internal fun TurnEndLabel(row: ConversationRow.TurnEnd, modifier: Modifier = Modifier) {
+    val res = LocalContext.current.resources
+    Text(
+        remember(row, res) { turnLabel(row, res) },
+        style = TurnRowSpec.endLabel,
+        color = TurnRowSpec.endInk(HappyTheme.colors),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.testTag(TurnRowTags.TURN_END_LABEL),
+    )
 }
 
 /** A finished turn's fold control: "View traces · 3 tools", or "Hide traces" once open. */
@@ -312,8 +306,9 @@ fun TurnEndRow(row: ConversationRow.TurnEnd, modifier: Modifier = Modifier) {
 fun TraceRow(row: ConversationRow.Trace, onToggle: (String) -> Unit, modifier: Modifier = Modifier) {
     val colors = HappyTheme.colors
     val title = stringResource(if (row.open) R.string.turn_hide_traces else R.string.turn_view_traces)
+    val ink = workInk()
     val stats = if (row.tools > 0) pluralStringResource(R.plurals.turn_tools, row.tools, row.tools) else null
-    Box(modifier.fillMaxWidth().testTag(TurnRowTags.TRACE).padding(top = TurnRowSpec.traceTop)) {
+    Box(modifier.workWidth().testTag(TurnRowTags.TRACE).padding(top = TurnRowSpec.traceTop, bottom = if (LocalWorkBubble.current != null) TurnRowSpec.traceTop else 0.dp)) {
         Row(
             Modifier
                 .padding(start = TurnRowSpec.margin, end = TurnRowSpec.margin)
@@ -334,10 +329,10 @@ fun TraceRow(row: ConversationRow.Trace, onToggle: (String) -> Unit, modifier: M
             horizontalArrangement = Arrangement.spacedBy(TurnRowSpec.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(title, style = TurnRowSpec.traceMeta, color = colors.textSecondary, maxLines = 1, modifier = Modifier.testTag(TurnRowTags.TRACE_TITLE))
+            Text(title, style = TurnRowSpec.traceMeta, color = ink, maxLines = 1, modifier = Modifier.testTag(TurnRowTags.TRACE_TITLE))
             if (stats != null) {
                 Box(Modifier.size(TurnRowSpec.traceDot).background(TurnRowSpec.dot(colors), CircleShape))
-                Text(stats, style = TurnRowSpec.traceMeta, color = colors.textSecondary, maxLines = 1)
+                Text(stats, style = TurnRowSpec.traceMeta, color = ink, maxLines = 1)
             }
         }
     }

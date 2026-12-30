@@ -31,7 +31,7 @@ final class GenUIActionsTests: XCTestCase {
     func testEveryHostEnablesWhatTheConformanceCasesSay() throws {
         let (document, cases) = try conformance()
         let drawn = actions(try XCTUnwrap(document.tree()))
-        XCTAssertEqual(cases.count, 14)
+        XCTAssertEqual(cases.count, 18)
         XCTAssertEqual(drawn.count, cases.count, "nothing is dropped")
         for item in cases {
             let element = try XCTUnwrap(item["element"]?.stringValue)
@@ -50,6 +50,7 @@ final class GenUIActionsTests: XCTestCase {
         XCTAssertFalse(quiet.enables(try XCTUnwrap(drawn["secret"] ?? nil)))
         XCTAssertFalse(quiet.enables(try XCTUnwrap(drawn["plugin"] ?? nil)))
         XCTAssertTrue(quiet.enables(try XCTUnwrap(drawn["message"] ?? nil)))
+        XCTAssertTrue(quiet.enables(try XCTUnwrap(drawn["billing"] ?? nil)), "billing needs no capability")
     }
 
     func testPrefillsAreReadAsTheFormStartsWithThem() throws {
@@ -67,7 +68,10 @@ final class GenUIActionsTests: XCTestCase {
         XCTAssertEqual(key.kind, .sshKey)
         XCTAssertNil(key.owner)
         XCTAssertEqual(drawn["plugin"], .plugin(id: "linear"))
-        for broken in ["unknown", "secret-without-variables", "secret-with-value", "cluster-secret-with-value", "press-unknown"] {
+        XCTAssertEqual(drawn["plugin-installation"], .plugin(id: "mcp", installationId: "i2"))
+        XCTAssertEqual(drawn["billing"], .billing)
+        XCTAssertEqual(drawn["press-billing"], .billing)
+        for broken in ["unknown", "secret-without-variables", "secret-with-value", "cluster-secret-with-value", "billing-with-field", "press-unknown"] {
             XCTAssertEqual(drawn[broken], .unsupported, broken)
         }
     }
@@ -131,11 +135,11 @@ final class GenUIActionsTests: XCTestCase {
     /// What VoiceOver says of the controls, in every language, in its own words.
     func testEveryLanguageSaysTheControlsWords() async {
         for language in AppLanguage.supported.map(\.code) { _ = await TranslationCatalog.load(language) }
-        let english = TranslationCatalog.genUISources["en"] ?? [:]
-        XCTAssertEqual(Set(TranslationCatalog.genUISources.keys), Set(AppLanguage.supported.map(\.code)))
-        XCTAssertEqual(english.count, 8)
+        let english = LocalizationSources.native(prefix: "native.genui.")["en"] ?? [:]
+        XCTAssertEqual(Set(LocalizationSources.native(prefix: "native.genui.").keys), Set(AppLanguage.supported.map(\.code)))
+        XCTAssertEqual(english.count, 12)
         for language in AppLanguage.supported.map(\.code) {
-            let words = TranslationCatalog.genUISources[language] ?? [:]
+            let words = LocalizationSources.native(prefix: "native.genui.")[language] ?? [:]
             let catalog = TranslationCatalog.catalog(for: language)
             XCTAssertEqual(Set(words.keys), Set(english.keys), language)
             for (key, text) in words {
@@ -152,13 +156,19 @@ final class GenUIActionsTests: XCTestCase {
     func testEveryLanguageSaysTheSecretFormsWords() async {
         for language in AppLanguage.supported.map(\.code) { _ = await TranslationCatalog.load(language) }
         let alike: Set<String> = [
-            "native.genuiSecret.variables", "native.genuiClusterSecret.use.ssh", "native.genuiClusterSecret.use.git", "native.genuiClusterSecret.team",
+            "native.genuiSecret.variables", "native.genuiClusterSecret.use.ssh", "native.genuiClusterSecret.use.git", "native.genuiClusterSecret.team", "native.genuiClusterSecret.me",
             "native.genuiClusterSecret.server", "native.genuiClusterSecret.sshHosts", "native.genuiClusterSecret.method.password",
             "native.genuiClusterSecret.method.token", "native.genuiClusterSecret.portLabel", "native.genuiClusterSecret.portsLabel",
             "native.genuiClusterSecret.prefixLabel", "native.genuiClusterSecret.reposLabel", "native.genuiClusterSecret.passphraseLabel",
         ]
+        // Words a language spells as English does: German's Name and
+        // Optional, French's Description.
+        let cognates: [String: Set<String>] = [
+            "de": ["native.genuiSecret.name", "native.genuiClusterSecret.optional"],
+            "fr": ["native.genuiSecret.description"],
+        ]
         func values(_ text: String) -> [String] { text.matches(of: /\$\{\w+\}/).map { String($0.output) }.sorted() }
-        for (sources, count) in [(TranslationCatalog.genUISecretSources, 36), (TranslationCatalog.genUIClusterSecretSources, 66)] {
+        for (sources, count) in [(LocalizationSources.native(prefix: "native.genuiSecret."), 36), (LocalizationSources.native(prefix: "native.genuiClusterSecret."), 79)] {
             let english = sources["en"] ?? [:]
             XCTAssertEqual(Set(sources.keys), Set(AppLanguage.supported.map(\.code)))
             XCTAssertEqual(english.count, count)
@@ -171,7 +181,7 @@ final class GenUIActionsTests: XCTestCase {
                     let given = Dictionary(values(text).map { (String($0.dropFirst(2).dropLast()), TranslationValue.text($0)) }) { first, _ in first }
                     XCTAssertEqual(catalog(key, given), text, "\(language) \(key)")
                     XCTAssertEqual(values(text), values(english[key] ?? ""), "\(language) \(key)")
-                    if language != "en", !alike.contains(key) { XCTAssertNotEqual(text, english[key], "\(language) \(key) is English") }
+                    if language != "en", !alike.contains(key), !(cognates[language] ?? []).contains(key) { XCTAssertNotEqual(text, english[key], "\(language) \(key) is English") }
                 }
             }
         }

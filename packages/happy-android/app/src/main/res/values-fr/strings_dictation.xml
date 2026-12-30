@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in fr. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">Dicter</string>
+    <string name="dictation_stop">Arrêter et transcrire</string>
+    <string name="dictation_cancel">Annuler l’enregistrement</string>
+    <string name="dictation_transcribing">Transcription</string>
+    <string name="dictation_hint_recording">À l’écoute… Envoyer l’envoie aussitôt</string>
+    <string name="dictation_microphone_denied">Autorisez l’accès au micro pour dicter.</string>
+    <string name="dictation_microphone_blocked">L’accès au micro est désactivé. Activez-le dans les Réglages pour dicter.</string>
+    <string name="dictation_recorder_failed">L’enregistrement n’a pas pu être effectué. Réessayez.</string>
+    <string name="dictation_too_large">L’enregistrement est trop long pour être envoyé. Essayez-en un plus court.</string>
+    <string name="dictation_needs_update">La dictée nécessite une version plus récente de pi-happy. Mettez pi-happy à jour sur l’ordinateur.</string>
+    <string name="dictation_needs_cli_update">La dictée nécessite une version plus récente de Happy CLI. Mettez happy à jour sur l’ordinateur.</string>
+    <string name="dictation_no_speech">Aucune parole n’a été détectée.</string>
+    <string name="dictation_failed">La dictée a échoué.</string>
+</resources>

@@ -6,12 +6,14 @@ import com.slopus.happy.chat.long
 import com.slopus.happy.chat.num
 import com.slopus.happy.chat.obj
 import com.slopus.happy.chat.str
+import com.slopus.happy.stickers.StickerMark
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 // A Happy Agent conversation as its API sends it (happy-agent API.md,
 // "Agents", "Messages and runs", "Questions", "Bootstrap"). Read by hand
@@ -19,6 +21,7 @@ import kotlinx.serialization.json.put
 // anything this build doesn't know is skipped, never an error.
 
 /** The model, account and permission mode a message runs with. */
+@kotlinx.serialization.Serializable
 data class Mode(
     val providerId: String,
     val modelId: String,
@@ -43,7 +46,7 @@ data class Mode(
                 modelId = o["modelId"].str ?: return null,
                 effort = o["effort"].str ?: return null,
                 serviceTier = o["serviceTier"].str,
-                permissionMode = o["permissionMode"].str ?: return null,
+                permissionMode = HappyAgentPermission.read(o["permissionMode"].str ?: return null),
             )
         }
     }
@@ -62,6 +65,14 @@ data class MediaItem(
     val thumbhash: String? = null,
     /** Its length in bytes, when stated: a recording streams by range from it. */
     val size: Double? = null,
+    /** A recording's length in seconds, when stated: its tile says it before any of it is read. */
+    val seconds: Double? = null,
+    /** It moves: a sticker then plays once. */
+    val animated: Boolean = false,
+    /** It is a sticker, drawn as one ([com.slopus.happy.ui.stickers.StickerView]) where the server has them. */
+    val sticker: StickerMark? = null,
+    /** The digest its bytes are known by, where a sticker's is. */
+    val digest: String? = null,
 ) {
     val isVisual: Boolean get() = kind == "image" || kind == "video"
 
@@ -77,6 +88,9 @@ data class MediaItem(
                 scale = o["scale"].num,
                 thumbhash = o["thumbhash"].str,
                 size = o["size"].num,
+                seconds = o["durationMs"].num?.div(1000.0),
+                animated = o["animated"].bool == true,
+                sticker = StickerMark.parse(o["sticker"]),
             )
         }
     }
@@ -106,10 +120,33 @@ sealed interface Presentation {
         data class Source(val title: String, val url: String)
     }
     /** [columns] is the grid the producer asked for (`layout` `{type: "columns", columns}`, 1 or 2), else 0: justified rows. */
-    data class Media(val items: List<MediaItem>, val columns: Int = 0) : Presentation
+    data class Media(
+        val items: List<MediaItem>,
+        val columns: Int = 0,
+        /** The agent only looked at them (`read`): a forward of the message leaves them out. */
+        val read: Boolean = false,
+    ) : Presentation
     data class Artifact(val artifactId: String, val artifactType: String?, val title: String?, val version: Int?, val shows: String? = null) : Presentation
-    /** A compiled render document carried by this tool call, without an artifact. */
-    data class GenUi(val document: JsonElement?) : Presentation
+    /** A link the agent showed (`show_link`), [link] as sent: [com.slopus.happy.links.PlaceLink] reads it. */
+    data class Link(val link: JsonElement?, val title: String, val computerName: String? = null) : Presentation
+    /** A compiled render document carried by this tool call, without an artifact, and the pictures it showed (`images`), by file. */
+    data class GenUi(
+        val document: JsonElement?,
+        val pictures: Map<String, com.slopus.happy.genui.GenUiPicture> = emptyMap(),
+        /** A presented widget (`widget_present`): drawn live where the server keeps widgets; [document] is its snapshot. */
+        val widget: PresentedWidget? = null,
+    ) : Presentation
+
+    /** A `gen_ui` presentation's `widget`; one without an ID is none, never a failure of the card. */
+    data class PresentedWidget(val id: String, val name: String) {
+        companion object {
+            fun parse(value: JsonElement?): PresentedWidget? {
+                val o = value as? kotlinx.serialization.json.JsonObject ?: return null
+                val id = (o["id"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() } ?: return null
+                return PresentedWidget(id, (o["name"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty())
+            }
+        }
+    }
     /** An answered question as the person was shown it, and the values they gave (`user_input`). */
     data class UserInput(val prompts: List<Question.Prompt>, val answers: Map<String, List<String>>) : Presentation
     /**
@@ -167,9 +204,10 @@ sealed interface Presentation {
                         Search.Source(source["title"].str.orEmpty(), source["url"].str ?: return@mapNotNull null)
                     },
                 )
-                "media" -> Media(o["items"].arr.orEmpty().mapNotNull(MediaItem::parse), columns(o["layout"]))
+                "media" -> Media(o["items"].arr.orEmpty().mapNotNull(MediaItem::parse), columns(o["layout"]), read = o["read"].bool == true)
                 "artifact" -> Artifact(o["artifactId"].str ?: return null, o["artifactType"].str, o["title"].str, o["version"].num?.toInt(), o["shows"].str)
-                "gen_ui" -> GenUi(o["document"])
+                "link" -> Link(o["link"], o["title"].str?.takeIf { it.isNotBlank() } ?: return null, o["computerName"].str)
+                "gen_ui" -> GenUi(o["document"], com.slopus.happy.genui.GenUiPicture.list(o["images"]), PresentedWidget.parse(o["widget"]))
                 "user_input" -> UserInput(
                     o["questions"].arr.orEmpty().mapNotNull { value ->
                         val q = value.obj ?: return@mapNotNull null
@@ -285,8 +323,16 @@ object ToolData {
 sealed interface Block {
     data class Text(val text: String) : Block
     data class Reasoning(val text: String) : Block
-    /** `data` is base64; history may leave a large picture's bytes out, and then it is [Unknown]. */
+    /** Inline base64 from older servers and outgoing sends. */
     data class Image(val mimeType: String, val data: String) : Block
+    /** A response image whose bytes are read only when displayed. */
+    data class ImageBlob(val mimeType: String, val blob: String) : Block {
+        fun ref(messageId: String, index: Int) = MediaRef(messageId, index, MediaItem("image", "", mimeType), imageBlob = blob)
+
+        companion object {
+            val digest = Regex("[0-9a-f]{64}")
+        }
+    }
     /**
      * [arguments] and [result] are the raw data, which history leaves out
      * where a presentation stands for it (`omitToolData`); a string in them
@@ -307,6 +353,12 @@ sealed interface Block {
         val review: ToolReview? = null,
         val elevated: Boolean? = null,
         val cut: Boolean = false,
+        /** A `gen_ui` form's state, as the server keeps it beside the presentation (`form`); [com.slopus.happy.genui.GenUiForm] reads it. */
+        val form: JsonObject? = null,
+        /** The GenUI form the call raised (`formRef`): with the server's forms on, its record line stands in for the card. */
+        val formRef: JsonObject? = null,
+        /** A server summary. Even a call with arguments and a result needs a focused read on open. */
+        val detailsOmitted: Boolean = false,
     ) : Block {
         val running: Boolean get() = status == "running"
         val failed: Boolean get() = status == "failed"
@@ -326,6 +378,9 @@ sealed interface Block {
         val height: Double? = null,
         val thumbhash: String? = null,
         val scale: Double? = null,
+        val animated: Boolean = false,
+        /** It was sent as a sticker (happy-cluster's docs/stickers.md §2). */
+        val sticker: StickerMark? = null,
     ) : Block {
         /** As the media a tool presents: block [index] of message [messageId]. An unknown kind is a file. */
         fun ref(messageId: String, index: Int): MediaRef = MediaRef(
@@ -340,6 +395,9 @@ sealed interface Block {
                 scale = scale,
                 thumbhash = thumbhash,
                 size = size?.toDouble(),
+                animated = animated,
+                sticker = sticker,
+                digest = attachment.takeIf { sticker != null },
             ),
             attachment,
         )
@@ -350,9 +408,82 @@ sealed interface Block {
     }
     /** One context compaction, inside a service message: `running`, then `completed` or `failed`. */
     data class Compaction(val status: String) : Block
+
+    /**
+     * A run's model, account, effort, speed or permissions changed, inside a
+     * service message: what it ran with [before] (null on the first record,
+     * which says nothing) and [after].
+     */
+    data class Configuration(val before: Setup?, val after: Setup, val beforeMessageId: String?) : Block {
+        /** One side of a change, as the wire has it; [permissionMode] as sent, a retired one included. */
+        data class Setup(
+            val providerId: String,
+            val providerType: String?,
+            val account: Account?,
+            val modelId: String,
+            val effort: String,
+            val serviceTier: String?,
+            val permissionMode: String,
+        ) {
+            fun json(): JsonObject = buildJsonObject {
+                put("providerId", providerId)
+                providerType?.let { put("providerType", it) }
+                account?.let { a -> putJsonObject("account") { put("id", a.id); a.label?.let { put("label", it) } } }
+                put("modelId", modelId)
+                put("effort", effort)
+                put("serviceTier", serviceTier?.let(::JsonPrimitive) ?: JsonNull)
+                put("permissionMode", permissionMode)
+            }
+
+            companion object {
+                fun parse(value: JsonElement?): Setup? {
+                    val o = value.obj ?: return null
+                    return Setup(
+                        providerId = o["providerId"].str ?: return null,
+                        providerType = o["providerType"].str,
+                        account = o["account"].obj?.let { a -> a["id"].str?.let { Account(it, a["label"].str) } },
+                        modelId = o["modelId"].str ?: return null,
+                        effort = o["effort"].str ?: return null,
+                        serviceTier = o["serviceTier"].str,
+                        permissionMode = o["permissionMode"].str ?: return null,
+                    )
+                }
+            }
+        }
+
+        data class Account(val id: String, val label: String?)
+    }
+
     data class Unknown(val type: String) : Block
 
     companion object {
+        /** Only the open detail screen holds unabridged arguments and results. */
+        internal fun toolCall(o: JsonObject, whole: Boolean = false): ToolCall {
+            val name = o["name"].str.orEmpty()
+            fun data(value: JsonElement?): ToolData.Bounded? = when {
+                value == null || value is JsonNull -> null
+                whole -> ToolData.Bounded(value, cut = false)
+                else -> ToolData.bound(value)
+            }
+            val arguments = data(o["arguments"]?.takeIf { whole || it is JsonObject })
+            val result = data(o["result"])
+            return ToolCall(
+                id = o["id"].str,
+                name = name,
+                status = o["status"].str ?: "running",
+                presentation = Presentation.parse(o["presentation"]),
+                arguments = arguments?.value,
+                output = if (name == Question.TOOL_NAME) o["result"].obj?.get("output").str else null,
+                result = result?.value,
+                review = ToolReview.parse(o["review"]),
+                elevated = o["elevated"].bool,
+                cut = arguments?.cut == true || result?.cut == true,
+                form = o["form"].obj,
+                formRef = o["formRef"].obj,
+                detailsOmitted = o["detailsOmitted"].bool == true,
+            )
+        }
+
         fun parse(value: JsonElement?): Block? {
             val o = value.obj ?: return null
             return when (val type = o["type"].str ?: return null) {
@@ -361,35 +492,28 @@ sealed interface Block {
                 "image" -> {
                     val mimeType = o["mimeType"].str
                     val data = o["data"].str
-                    if (mimeType != null && data != null) Image(mimeType, data) else Unknown(type)
+                    val blob = o["blob"].str
+                    when {
+                        mimeType == null -> Unknown(type)
+                        data != null -> Image(mimeType, data)
+                        blob != null && ImageBlob.digest.matches(blob) -> ImageBlob(mimeType, blob)
+                        else -> Unknown(type)
+                    }
                 }
-                "tool_call" -> {
-                    val name = o["name"].str.orEmpty()
-                    val arguments = o["arguments"]?.takeIf { it is JsonObject }?.let(ToolData::bound)
-                    val result = o["result"]?.takeIf { it !is JsonNull }?.let(ToolData::bound)
-                    ToolCall(
-                        id = o["id"].str,
-                        name = name,
-                        status = o["status"].str ?: "running",
-                        presentation = Presentation.parse(o["presentation"]),
-                        arguments = arguments?.value,
-                        output = if (name == Question.TOOL_NAME) o["result"].obj?.get("output").str else null,
-                        result = result?.value,
-                        review = ToolReview.parse(o["review"]),
-                        elevated = o["elevated"].bool,
-                        cut = arguments?.cut == true || result?.cut == true,
-                    )
-                }
+                "tool_call" -> toolCall(o)
                 "file" -> {
                     val attachment = o["attachment"].str
                     val name = o["name"].str
                     if (attachment != null && name != null) {
-                        File(attachment, name, o["mimeType"].str, o["size"].num?.toLong(), o["kind"].str, o["width"].num, o["height"].num, o["thumbhash"].str, o["scale"].num)
+                        File(attachment, name, o["mimeType"].str, o["size"].num?.toLong(), o["kind"].str, o["width"].num, o["height"].num, o["thumbhash"].str, o["scale"].num, o["animated"].bool == true, StickerMark.parse(o["sticker"]))
                     } else {
                         Unknown(type)
                     }
                 }
                 "compaction" -> Compaction(o["status"].str ?: "running")
+                "configuration" -> Configuration.Setup.parse(o["after"])?.let { after ->
+                    Configuration(Configuration.Setup.parse(o["before"]), after, o["beforeMessageId"].str)
+                } ?: Unknown(type)
                 else -> Unknown(type)
             }
         }
@@ -412,6 +536,17 @@ data class Message(
     val pipelineRun: JsonObject? = null,
     /** A Gen UI action's result the computer told the origin agent with (`metadata.genUiAction`), kept as sent; [com.slopus.happy.genui.GenUiActionResult] reads it. */
     val genUiAction: JsonObject? = null,
+    /** A Gen UI form's answer this person's message tells the agent of (`metadata.genUiForm`), kept as sent. */
+    val genUiForm: JsonObject? = null,
+    /** What the person forwarded with it from Happy Messaging (`metadata.forwarded`); null for none. */
+    val forwarded: ForwardedMessage? = null,
+    /** The message of this conversation it answers (`metadata.replyTo`); null for none. */
+    val replyTo: RepliedMessage? = null,
+    /**
+     * How many of its first blocks are the server's framing of what it forwards or answers, for the agent to read alone.
+     * `metadata.quotedBlocks` by itself hides nothing: a channel's mention of Happy sets it for context people see too.
+     */
+    val framing: Int = forwarded?.blocks ?: replyTo?.blocks ?: 0,
     /** On a team's computer, the member who wrote a person's message (`metadata.userId`, named by `GET /v0/users`). */
     val userId: String? = null,
     /** An error service message's typed failure, kept as sent. */
@@ -427,8 +562,13 @@ data class Message(
      * ID (`<runId>:<index>`): a row's identity, never asked of the computer.
      */
     val localId: Boolean = false,
+    /** Its emoji reactions (happy-cluster's §8); null where the server sent none, as an older one or an event's copy. */
+    val reactions: Reactions? = null,
+    /** The server's previews of the Happy links its words share, by URL as written (`linkPreviews`, `kind: "happy"`). */
+    val linkPreviews: Map<String, com.slopus.happy.shares.HappyPreview> = emptyMap(),
 ) {
-    val text: String get() = content.filterIsInstance<Block.Text>().joinToString("\n") { it.text }
+    /** Its words; never the framing a reply comes with, which is the agent's to read. */
+    val text: String get() = content.drop(if (forwarded == null) framing else 0).filterIsInstance<Block.Text>().joinToString("\n") { it.text }
 
     /** The ID the computer knows this message by; null for one it sent without. */
     val serverId: String? get() = id.takeUnless { localId }
@@ -459,6 +599,13 @@ data class Message(
             )
         }
 
+        /** [Message.framing] as [metadata] says it; of a reply this phone can't read, by `quotedBlocks`. */
+        private fun framing(metadata: JsonObject?): Int {
+            ForwardedMessage.parse(metadata?.get("forwarded"))?.let { return it.blocks }
+            val replyTo = metadata?.get("replyTo")?.takeUnless { it is kotlinx.serialization.json.JsonNull } ?: return 0
+            return RepliedMessage.parse(replyTo)?.blocks ?: metadata["quotedBlocks"].num?.toInt()?.coerceAtLeast(0) ?: 0
+        }
+
         /** A message as this phone kept it, or one already checked: read as far as it goes. */
         fun parse(value: JsonElement?): Message? {
             val o = value.obj ?: return null
@@ -473,11 +620,17 @@ data class Message(
                 senderAgentExplanation = o["metadata"].obj?.get("senderAgentExplanation").str,
                 pipelineRun = o["metadata"].obj?.get("pipelineRun").obj,
                 genUiAction = o["metadata"].obj?.get("genUiAction").obj,
+                genUiForm = o["metadata"].obj?.get("genUiForm").obj,
+                forwarded = ForwardedMessage.parse(o["metadata"].obj?.get("forwarded")),
+                replyTo = RepliedMessage.parse(o["metadata"].obj?.get("replyTo")),
+                framing = framing(o["metadata"].obj),
                 userId = o["metadata"].obj?.get("userId").str,
                 failure = o["failure"].obj,
                 error = o["error"].obj,
                 undisplayable = o["undisplayable"].str,
                 localId = o["localId"].bool == true,
+                reactions = Reactions.of(o),
+                linkPreviews = com.slopus.happy.shares.HappyPreview.parseAll(o["linkPreviews"]),
             )
         }
     }
@@ -531,6 +684,22 @@ data class MessagesPage(val runs: List<Run>, val hasMore: Boolean, val cursor: S
     }
 }
 
+/**
+ * `GET /v0/agents/:id/messages?around=`: the runs holding one message and about as many either
+ * side, oldest first, and whether older and newer ones are left (happy-cluster's §3.5).
+ */
+data class MessageWindow(val runs: List<Run>, val hasMoreBefore: Boolean, val hasMoreAfter: Boolean) {
+    companion object {
+        fun parse(value: JsonElement?): MessageWindow? {
+            val o = value.obj ?: return null
+            return MessageWindow(o["runs"].arr?.mapNotNull { Run.parse(it) } ?: return null, o["hasMoreBefore"].bool ?: false, o["hasMoreAfter"].bool ?: false)
+        }
+    }
+}
+
+/** A message to bring on screen and flash; [serial] tells one request for it from the next. */
+data class MessageFocus(val messageId: String, val serial: Int)
+
 /** The composer's draft on the agent: text and the mode it goes with, stamped so a clear survives. */
 data class Draft(val text: String?, val mode: Mode?, val updatedAt: Long?) {
     companion object {
@@ -560,8 +729,14 @@ data class AgentInfo(
     val canSendMessages: Boolean? = null,
     /** A user-interactive subtask its parent manages; absent (false) on older daemons. */
     val subtask: Boolean? = null,
+    /** Set while its cleanup runs before it is archived (API.md, "Archiving"). */
+    val archivingAt: Long? = null,
+    /** The member who started it, a subtask's or subagent's included; null for one the server seeded. */
+    val creatorUserId: String? = null,
 ) {
     val isWorking: Boolean get() = status != "idle"
+    /** Archived, or being archived: either way it reads as archived ([com.slopus.happy.agent.isArchived]). */
+    val archived: Boolean get() = archivedAt != null || archivingAt != null
     val isSubagent: Boolean get() = parentAgentId != null
 
     /**
@@ -570,7 +745,7 @@ data class AgentInfo(
      * user-interactive subtask, not archived. An internal subagent, driven
      * by its parent, takes none.
      */
-    val sendable: Boolean get() = canSendMessages ?: ((parentAgentId == null || subtask == true) && archivedAt == null)
+    val sendable: Boolean get() = canSendMessages ?: ((parentAgentId == null || subtask == true) && !archived)
 
     /** `agent.updated` `changes` laid over this copy: present and null clears, absent leaves it. */
     fun merge(changes: JsonObject): AgentInfo = copy(
@@ -578,13 +753,14 @@ data class AgentInfo(
         status = changes["status"].str ?: status,
         pendingQuestionId = if ("pendingQuestionId" in changes) changes["pendingQuestionId"].str else pendingQuestionId,
         archivedAt = if ("archivedAt" in changes) changes["archivedAt"].long else archivedAt,
+        archivingAt = if ("archivingAt" in changes) changes["archivingAt"].long else archivingAt,
         updatedAt = changes["updatedAt"].long ?: updatedAt,
         subagentsRunning = changes["subagents"].obj?.get("running")?.num?.toInt() ?: subagentsRunning,
         subagentsTotal = changes["subagents"].obj?.get("total")?.num?.toInt() ?: subagentsTotal,
         // Sent with every archive and restore; from a daemon that doesn't, the fallback answers again.
         canSendMessages = when {
             "canSendMessages" in changes -> changes["canSendMessages"].bool
-            "archivedAt" in changes -> null
+            "archivedAt" in changes || "archivingAt" in changes -> null
             else -> canSendMessages
         },
     )
@@ -606,6 +782,8 @@ data class AgentInfo(
                 subagentsTotal = o["subagents"].obj?.get("total")?.num?.toInt() ?: 0,
                 canSendMessages = o["canSendMessages"].bool,
                 subtask = o["subtask"].bool,
+                archivingAt = o["archivingAt"].long,
+                creatorUserId = o["creatorUserId"].str,
             )
         }
     }

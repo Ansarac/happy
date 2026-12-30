@@ -121,6 +121,8 @@ sealed interface FileLoad {
     data object Loading : FileLoad
     data class Failed(val message: Words) : FileLoad
     data object Binary : FileLoad
+    /** A downloaded PDF the platform can render directly from disk. */
+    class Pdf(val file: java.io.File) : FileLoad
     /** [stale]: the copy kept from an earlier read, shown because this one failed (offline), and why. */
     data class Loaded(val content: String, val diff: String?, val stale: Words? = null) : FileLoad
 
@@ -129,6 +131,18 @@ sealed interface FileLoad {
 
     /** A recording's bytes, played by the platform's player (desktop's FilePreview `video` kind). */
     class Video(val bytes: ByteArray) : FileLoad
+
+    /** A 3D model's bytes and the format its name says ([ModelFormats]), drawn by [ModelViewer] (desktop's FilePreview `model` kind). */
+    class Model(val bytes: ByteArray, val format: String) : FileLoad
+}
+
+/** The file's own bytes as read, for saving or sharing it; null until read, or for one never read (binary by its name). */
+fun FileLoad.bytes(): ByteArray? = when (this) {
+    is FileLoad.Loaded -> if (stale == null) content.toByteArray() else null
+    is FileLoad.Picture -> bytes
+    is FileLoad.Video -> bytes
+    is FileLoad.Model -> bytes
+    else -> null
 }
 
 /** desktop FilePreview's `markdown` kind: these render as a document, with the source a tab away. */
@@ -141,12 +155,13 @@ fun isPicturePath(path: String): Boolean = path.substringAfterLast('.', "").lowe
 fun isVideoPath(path: String): Boolean = path.substringAfterLast('.', "").lowercase() in setOf("mp4", "m4v", "mov", "mkv", "webm")
 
 /**
- * [bytes] as the viewer shows them: a picture when its name says so and
+ * [bytes] as the viewer shows them: a 3D model when its name says so, a picture when its name says so and
  * they decode, a recording when its name says so (the player says if it
  * can't play it), binary when they hold a NUL or more than a tenth control
  * characters (file.tsx), text otherwise. Off the main thread.
  */
 fun fileLoadOf(path: String, bytes: ByteArray): FileLoad {
+    ModelFormats.of(path)?.let { format -> return if (bytes.isNotEmpty()) FileLoad.Model(bytes, format) else FileLoad.Binary }
     if (isVideoPath(path)) return if (bytes.isNotEmpty()) FileLoad.Video(bytes) else FileLoad.Binary
     if (isPicturePath(path)) {
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -206,7 +221,7 @@ fun isBinaryPath(path: String): Boolean = '.' in path && path.substringAfterLast
  * characters, are binary.
  */
 suspend fun SessionFileOps.loadFile(sessionId: String, filePath: String, sessionPath: String?, gitDiffPath: String?): FileLoad {
-    val media = isPicturePath(filePath) || isVideoPath(filePath)
+    val media = isPicturePath(filePath) || isVideoPath(filePath) || isModelPath(filePath)
     if (isBinaryPath(filePath) && !media) return FileLoad.Binary
     return try {
         var diff: String? = null
@@ -267,10 +282,9 @@ private data class FileDiffColors(
     val contextText: Color, val hunkHeaderBg: Color, val hunkHeaderText: Color,
 )
 
-private fun c(hex: Long) = Color(hex or 0xFF000000)
-
-private val LightFileDiff = FileDiffColors(c(0xE6FFED), c(0x34D058), c(0x24292E), c(0xFFEEF0), c(0xD73A49), c(0x24292E), c(0x586069), c(0xF1F8FF), c(0x005CC5))
-private val DarkFileDiff = FileDiffColors(c(0x0D2E1F), c(0x3FB950), c(0xC9D1D9), c(0x3F1B23), c(0xF85149), c(0xC9D1D9), c(0x8B949E), c(0x161B22), c(0x58A6FF))
+private fun fileDiff(chat: com.slopus.happy.ui.chat.ChatColors) = with(chat) {
+    FileDiffColors(diffAddedBg, diffAddedBorder, diffAddedText, diffRemovedBg, diffRemovedBorder, diffRemovedText, diffContextText, diffHunkHeaderBg, diffHunkHeaderText)
+}
 
 /** theme.ts `glass.border`, the native bars' hairline. */
 private fun glassBorder(dark: Boolean) = if (dark) Color(1f, 1f, 1f, 0.14f) else Color(1f, 1f, 1f, 0.82f)
@@ -308,17 +322,21 @@ fun FileScreen(
     column: Int? = null,
     /** desktop d122790d: the file saved to the phone, from the bar; null where there is nothing to save yet. */
     save: FileSave? = null,
+    /** The file's actions from the bar ([MediaExportButton]: Share, Save, Copy), in place of [save]; null where there is nothing to offer yet. */
+    export: com.slopus.happy.ui.conversation.FileExport? = null,
     /** A failed read offers Retry, and says why without an alert. */
     onRetry: (() -> Unit)? = null,
     /** The bar's title; "File viewer" when not given. */
     title: String? = null,
+    /** The path bar can omit a storage prefix while media cache keys retain the full path. */
+    displayPath: String = filePath,
     /** More of the bar's actions, after the save. */
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = HappyTheme.colors
     val fileName = filePath.substringAfterLast('/').ifEmpty { filePath }
     var alertShown by remember(load) { mutableStateOf(load is FileLoad.Failed && onRetry == null) }
-    Screen(header = { StackHeader(title ?: stringResource(R.string.common_file_viewer), onBack) { save?.let { FileSaveButton(it) }; actions() } }) {
+    Screen(header = { StackHeader(title ?: stringResource(R.string.common_file_viewer), onBack) { if (export != null) com.slopus.happy.ui.conversation.MediaExportButton(export) else save?.let { FileSaveButton(it) }; actions() } }) {
         when (load) {
             FileLoad.Loading -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(Modifier.size(20.dp).testTag(FileTags.SPINNER), color = colors.textSecondary, strokeWidth = 2.dp)
@@ -333,10 +351,15 @@ fun FileScreen(
                     )
                 }
             }
-            FileLoad.Binary -> Centered(stringResource(R.string.files_binary_file), colors.textSecondary, stringResource(R.string.files_cannot_display_binary), fileName)
-            is FileLoad.Loaded -> LoadedFile(load, filePath, line, column)
-            is FileLoad.Picture -> PictureFile(load, filePath)
-            is FileLoad.Video -> VideoFile(load, filePath)
+            FileLoad.Binary, is FileLoad.Pdf -> {
+                var failed by remember(load) { mutableStateOf(false) }
+                if (load is FileLoad.Pdf && !failed) com.slopus.happy.ui.vaults.VaultPdfView(load.file) { failed = true }
+                else Centered(stringResource(R.string.files_binary_file), colors.textSecondary, stringResource(R.string.files_cannot_display_binary), fileName)
+            }
+            is FileLoad.Loaded -> LoadedFile(load, displayPath, line, column)
+            is FileLoad.Picture -> PictureFile(load, filePath, displayPath)
+            is FileLoad.Model -> ModelViewer(load.bytes, fileName, load.format)
+            is FileLoad.Video -> VideoFile(load, filePath, displayPath)
         }
     }
 }
@@ -512,14 +535,14 @@ private fun MediaPathBar(filePath: String) {
  * away), as a picture in the conversation opens.
  */
 @Composable
-private fun PictureFile(load: FileLoad.Picture, filePath: String) {
+private fun PictureFile(load: FileLoad.Picture, filePath: String, displayPath: String) {
     val fileName = filePath.substringAfterLast('/').ifEmpty { filePath }
     var viewing by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val zoom = remember(load) { PageZoom() }
     Column(Modifier.fillMaxSize()) {
-        MediaPathBar(filePath)
+        MediaPathBar(displayPath)
         Box(
             Modifier
                 .weight(1f)
@@ -575,7 +598,7 @@ private fun PictureFile(load: FileLoad.Picture, filePath: String) {
  * bytes already here. It waits for play.
  */
 @Composable
-private fun VideoFile(load: FileLoad.Video, filePath: String) {
+private fun VideoFile(load: FileLoad.Video, filePath: String, displayPath: String) {
     val fileName = filePath.substringAfterLast('/').ifEmpty { filePath }
     val key = "file:$filePath:${load.bytes.size}"
     val source = remember(load) {
@@ -585,7 +608,7 @@ private fun VideoFile(load: FileLoad.Video, filePath: String) {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        MediaPathBar(filePath)
+        MediaPathBar(displayPath)
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).testTag(FileTags.VIDEO)) {
             VideoPage(ViewerItem(key, fileName, isVideo = true), source, active = false, current = true, motion = null)
         }
@@ -615,7 +638,7 @@ private fun Modifier.hairlineBelow(color: Color) = drawBehind {
 @Composable
 private fun DiffDisplay(diff: String) {
     val colors = HappyTheme.colors
-    val palette = if (colors.dark) DarkFileDiff else LightFileDiff
+    val palette = fileDiff(colors.chat)
     val bold = codeStyle.copy(fontWeight = FontWeight.SemiBold)
     Column {
         for (line in diff.split('\n')) {

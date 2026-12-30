@@ -20,10 +20,12 @@ extension TextStyles {
     /// A slide's line: grown no further than keeps its title the larger
     /// (`CloudStageLayout.Metrics.bodyMaxScale`).
     public static let startSlideBody = TextStyle(.regular, size: 17, lineHeight: 24, maxScale: CloudStageLayout.Metrics.bodyMaxScale)
+    /// A small line on the gradient: a hint, a picture's name.
+    public static let startSeparator = TextStyle(.regular, size: 15, lineHeight: 20)
     /// A Happy Cloud step's lines: a slide's, and what the step asks for
     /// stays in sight.
     public static let cloudStageBody = startSlideBody
-    /// A sign-in button's words on Happy Cloud's welcome: the accounts
+    /// A sign-in button's words: the accounts
     /// service's 17 semibold on 22.
     public static let cloudProviderButton = TextStyle(.semiBold, size: 17, lineHeight: 22)
 }

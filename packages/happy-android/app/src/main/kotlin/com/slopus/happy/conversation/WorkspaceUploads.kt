@@ -31,8 +31,9 @@ data class SentAttachment(val id: String, val name: String, val picture: Boolean
  * 5 MB each and 29 MB together, travel inline as image blocks; everything
  * else (videos, documents, a picture past those limits) is written into the
  * agent's workspace under `.happy-uploads/<message>/<n>-<name>`, at most
- * 50 MB a file, and the message text lists their paths so the agent can
- * open them.
+ * 50 MB a file ([AttachAccepts.WORKSPACE_MAX_FILE_BYTES]), and the message
+ * text lists their paths so the agent can open them. Only a computer
+ * without attachments is sent files this way.
  */
 object WorkspaceUploads {
     const val DIRECTORY = ".happy-uploads"
@@ -118,11 +119,8 @@ object WorkspaceUploads {
     /** The message's words, then [names] as [text] lists paths: how a Happy Cloud message's files read in its bubble. */
     fun listed(text: String, names: List<String>): String {
         if (names.isEmpty()) return text
-        val heading = if (names.size == 1) "Attached file:" else "Attached files:"
+        val heading = if (names.size == 1) "Attached file:" else "Attached files:" // i18n-ignore: message text the agent reads
         val lines = names.joinToString("\n") { "- $it" }
         return (if (text.isEmpty()) "" else "$text\n\n") + heading + "\n" + lines
     }
-
-    /** Happy Cloud's largest attachment (`413 attachment_too_large` past it). */
-    const val CLOUD_MAX_BYTES = 25L * 1024 * 1024
 }

@@ -3,9 +3,67 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { languages, parameters, readCatalog, render } from './catalogs.mjs';
 
+// Some screens combine shared messages with iOS-specific strings.
+const copy = Object.fromEntries(languages.map(code => {
+    const native = JSON.parse(readFileSync(new URL(`../happy-ios/Localization/${code}.json`, import.meta.url), 'utf8'));
+    return [code, { ...readCatalog(code).entries, ...native }];
+}));
+
+test('opposite actions have distinguishable labels', () => {
+    const pairs = [
+        ['cloudInvites.revoke', 'common.cancel'],
+        ['native.members.removeAction', 'common.cancel'],
+        ['native.agents.signOut', 'common.cancel'],
+        ['native.agents.disconnect', 'common.cancel'],
+        ['common.delete', 'common.cancel'],
+        ['native.computerSignIn.match', 'native.computerSignIn.noMatch'],
+    ];
+    for (const [code, catalog] of Object.entries(copy)) {
+        const label = key => render(catalog[key], {}).trim().normalize().toLocaleLowerCase(code);
+        for (const [a, b] of pairs) assert.notEqual(label(a), label(b), `${code}: ${a} and ${b}`);
+    }
+});
+
+test('localized instructions retain the commands people must run', () => {
+    for (const [key, entry] of Object.entries(copy.en)) {
+        const text = typeof entry === 'string' ? entry : entry.t;
+        for (const [command] of text?.matchAll(/`(?:happy |claude |npm )[^`]+`/g) ?? []) {
+            for (const [code, catalog] of Object.entries(copy)) {
+                const translation = catalog[key];
+                const value = typeof translation === 'string' ? translation : translation.t;
+                assert.ok(value.includes(command), `${code}: ${key} missing ${command}`);
+            }
+        }
+    }
+});
+
+test('pairing instructions name Happy Desktop and the phone’s scan button', () => {
+    for (const [code, catalog] of Object.entries(copy)) {
+        const hint = catalog['onboarding.scanHint'].normalize('NFKC');
+        assert.ok(hint.includes('Happy Desktop'), `${code}: pairing instructions`);
+        assert.ok(hint.includes('happy.engineering'), `${code}: visible download address`);
+        const scan = catalog['onboarding.scanButton'];
+        const phone = catalog['native.computerSignIn.text_3'];
+        assert.ok(render(typeof phone === 'string' ? { t: phone } : phone, { scan }).includes(scan), `${code}: phone button`);
+    }
+});
+
+test('revoking an invitation identifies the invitation or link that will stop working', () => {
+    const email = 'reader+2@example.org';
+    for (const [code, catalog] of Object.entries(copy)) {
+        const invitation = render(catalog['cloudInvites.revokeMessage'], { email });
+        const link = render(catalog['cloudInvites.revokeLinkMessage'], {});
+        assert.ok(invitation.includes(email) && !link.includes(email), code);
+        if (code === 'en') {
+            assert.match(invitation, /invitation for reader\+2@example\.org/i);
+            assert.match(link, /invitation link/i);
+        }
+    }
+});
+
 test('all locales have the same keys and declared template parameters', () => {
     const keys = Object.keys(readCatalog('en').entries).sort();
-    assert.equal(keys.length, 927);
+    assert.equal(keys.length, 959);
     for (const code of languages) {
         const catalog = readCatalog(code);
         assert.equal(catalog.code, code);
@@ -35,6 +93,16 @@ test('all native function vectors match JSON rendering', () => {
             assert.equal(render(entries[vector.key], vector.args), vector.output, `${code}: ${vector.key}`);
         }
     }
+});
+
+test('collapsed diffs name the remaining lines in the right number', () => {
+    const lines = (code, count) => render(copy[code]['diff.showMoreLines'], { count });
+    assert.equal(lines('en', 1), 'Show 1 more line');
+    assert.equal(lines('en', 2), 'Show 2 more lines');
+    assert.equal(lines('pl', 1), 'Pokaż jeszcze 1 wiersz');
+    assert.equal(lines('pl', 22), 'Pokaż jeszcze 22 wiersze');
+    assert.equal(lines('pl', 12), 'Pokaż jeszcze 12 wierszy');
+    assert.equal(lines('ru', 21), 'Показать ещё 21 строку');
 });
 
 test('plural categories, exact counts, choices and interpolation', () => {

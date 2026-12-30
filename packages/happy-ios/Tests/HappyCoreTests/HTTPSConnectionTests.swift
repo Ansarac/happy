@@ -1,4 +1,6 @@
 #if canImport(Network)
+import HappyTestSupport
+import dnssd
 import Foundation
 import Network
 import Security
@@ -7,10 +9,16 @@ import HappyWire
 @testable import HappyCore
 
 final class HTTPSConnectionTests: XCTestCase {
+    private func loopbackListener() throws -> NWListener {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        return try NWListener(using: parameters)
+    }
+
     /// A local fake peer observes TLS, never an HTTP bearer. An intentionally
     /// invalid Tailcat address proves that selecting HTTPS never opens Tailcat.
     func testPublicEndpointStartsTLSAndDoesNotFallBackAfterFailure() async throws {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try loopbackListener()
         let ready = expectation(description: "fake peer listening")
         let hello = expectation(description: "TLS ClientHello received")
         listener.stateUpdateHandler = { state in
@@ -40,7 +48,7 @@ final class HTTPSConnectionTests: XCTestCase {
     }
 
     func testRefusedConnectionFailsRawBrowserWritePromptly() async throws {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try loopbackListener()
         let ready = expectation(description: "port allocated")
         listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
         listener.newConnectionHandler = { $0.cancel() }
@@ -56,8 +64,33 @@ final class HTTPSConnectionTests: XCTestCase {
         await stream.close()
     }
 
+    func testOnlyAMissingWayThereIsGivenTimeToRecover() {
+        for code in [POSIXErrorCode.ENETDOWN, .ENETUNREACH, .EHOSTUNREACH, .ECONNABORTED, .ETIMEDOUT] {
+            XCTAssertTrue(HTTPSBrowserStream.mayRecover(.posix(code)), "\(code)")
+        }
+        XCTAssertTrue(HTTPSBrowserStream.mayRecover(.dns(DNSServiceErrorType(kDNSServiceErr_NoSuchRecord))))
+        // Answers, said at once.
+        XCTAssertFalse(HTTPSBrowserStream.mayRecover(.posix(.ECONNREFUSED)))
+        XCTAssertFalse(HTTPSBrowserStream.mayRecover(.tls(errSSLXCertChainInvalid)))
+    }
+
+    /// A name that doesn't resolve leaves the connection waiting: it fails
+    /// once the grace is over, long before the handshake's own deadline.
+    func testAConnectionThatNeverFindsItsWayFailsAfterItsGrace() async throws {
+        let connection = NWConnection(host: "nowhere.invalid", port: 443, using: .tls)
+        let closed = expectation(description: "closed")
+        let stream = HTTPSBrowserStream(connection: connection, authority: "nowhere.invalid", waitingGrace: 1, onClose: { closed.fulfill() })
+        let started = ContinuousClock.now
+        connection.start(queue: DispatchQueue(label: "happy.test.waiting"))
+        do { try await stream.write(Data("GET / HTTP/1.1\r\n\r\n".utf8)); XCTFail("nowhere answered") }
+        catch { XCTAssertTrue(error is NWError, "\(error)") }
+        XCTAssertGreaterThanOrEqual(started.duration(to: .now), .seconds(1))
+        XCTAssertLessThan(started.duration(to: .now), .seconds(10))
+        await fulfillment(of: [closed], timeout: 1)
+    }
+
     func testCancellationResolvesConcurrentReadAndWriteDuringHandshake() async throws {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try loopbackListener()
         let ready = expectation(description: "listening")
         listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
         listener.newConnectionHandler = { connection in
@@ -81,7 +114,7 @@ final class HTTPSConnectionTests: XCTestCase {
     }
 
     func testStalledTLSHandshakeHasItsOwnDeadlineWithoutCallerCancellation() async throws {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try loopbackListener()
         let ready = expectation(description: "stalled peer listening")
         let hello = expectation(description: "stalled peer got TLS handshake")
         listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
@@ -112,7 +145,7 @@ final class HTTPSConnectionTests: XCTestCase {
     #if os(macOS)
     func testUntrustedAndWrongHostnameCertificatesFailBeforeWritingBearer() async throws {
         // An ephemeral TLS fixture, with no keychain or system trust changes.
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = TestScratch.directory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let configuration = directory.appendingPathComponent("openssl.cnf")
@@ -124,7 +157,7 @@ final class HTTPSConnectionTests: XCTestCase {
         [dn]
         CN=localhost
         [extensions]
-        subjectAltName=DNS:localhost
+        subjectAltName=DNS:localhost,IP:127.0.0.1
         basicConstraints=critical,CA:TRUE
         keyUsage=digitalSignature,keyEncipherment,keyCertSign
         extendedKeyUsage=serverAuth
@@ -143,37 +176,52 @@ final class HTTPSConnectionTests: XCTestCase {
         let der = directory.appendingPathComponent("cert.der")
         try openssl(["x509", "-in", certificate.path, "-outform", "der", "-out", der.path])
         let anchor = try XCTUnwrap(SecCertificateCreateWithData(nil, Data(contentsOf: der) as CFData))
-        let listener = try NWListener(using: .tcp, on: .any)
-        let allocated = expectation(description: "allocated TLS port")
-        let released = expectation(description: "released TLS port")
-        listener.newConnectionHandler = { $0.cancel() }
-        listener.stateUpdateHandler = { state in
-            if case .ready = state { allocated.fulfill() }
-            if case .cancelled = state { released.fulfill() }
-        }
-        listener.start(queue: DispatchQueue(label: "happy.test.tls.port"))
-        await fulfillment(of: [allocated], timeout: 3)
-        let port = try XCTUnwrap(listener.port).rawValue
-        listener.cancel()
-        await fulfillment(of: [released], timeout: 3)
+        // Not `openssl s_server`: it looks up each client's address by name
+        // before its handshake, seconds on a busy resolver, inside the
+        // timed legs. This peer answers one request per connection.
+        let server = directory.appendingPathComponent("server.py")
+        try """
+        import socket, ssl, sys
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(sys.argv[1], sys.argv[2])
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        print(listener.getsockname()[1], flush=True)
+        while True:
+            client, _ = listener.accept()
+            client.settimeout(10)
+            try:
+                tls = context.wrap_socket(client, server_side=True)
+                tls.recv(65536)
+                tls.sendall(b"HTTP/1.0 200 ok\\r\\nContent-Length: 0\\r\\n\\r\\n")
+                tls.close()
+            except Exception:
+                client.close()
+        """.write(to: server, atomically: true, encoding: .utf8)
         let peer = Process(), output = Pipe()
         let exited = expectation(description: "TLS fixture exited")
         peer.terminationHandler = { _ in exited.fulfill() }
-        peer.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
-        peer.arguments = ["s_server", "-accept", String(port), "-cert", certificate.path, "-key", key.path, "-www"]
+        peer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        peer.arguments = ["-I", server.path, certificate.path, key.path]
         peer.standardOutput = output; peer.standardError = output
         try peer.run()
         // Async tests can resume on a different thread/run loop; a blocking
         // waitUntilExit after an await can miss Process's exit notification.
         defer { if peer.isRunning { peer.terminate() } }
         var text = ""
-        while !text.contains("ACCEPT") {
+        while !text.contains("\n") {
             let bytes = output.fileHandleForReading.availableData
             guard !bytes.isEmpty else { return XCTFail("TLS fixture failed to start: \(text)") }
             text += String(decoding: bytes, as: UTF8.self)
         }
 
-        let untrusted = try HTTPSBrowserStream.open(AgentOrigin("https://localhost:\(port)"), onClose: {})
+        let port = try XCTUnwrap(UInt16(text.trimmingCharacters(in: .whitespacesAndNewlines)), text)
+
+        // Every leg dials the numeric loopback address: the timed legs never
+        // wait on a name lookup. The certificate names 127.0.0.1 too, so
+        // this one fails on trust alone.
+        let untrusted = try HTTPSBrowserStream.open(AgentOrigin("https://127.0.0.1:\(port)"), onClose: {})
         let started = ContinuousClock.now
         do { try await untrusted.write(Data("secret-device-token".utf8)); XCTFail("untrusted certificate accepted") }
         catch { }
@@ -181,35 +229,52 @@ final class HTTPSConnectionTests: XCTestCase {
         await untrusted.close()
 
         // The wrapper's internal initializer lets this fixture trust only its
-        // ephemeral root. Keep Network.framework's original hostname policy.
-        func anchored(_ host: String) -> HTTPSBrowserStream {
+        // ephemeral root. Keep Network.framework's original hostname policy,
+        // checked against `name` (the TLS server name) on 127.0.0.1.
+        let verified = Verified()
+        func anchored(_ name: String) -> HTTPSBrowserStream {
             let tls = NWProtocolTLS.Options()
+            sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, name)
             sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
                 let trust = sec_trust_copy_ref(trust).takeRetainedValue()
                 SecTrustSetAnchorCertificates(trust, [anchor] as CFArray)
                 SecTrustSetAnchorCertificatesOnly(trust, true)
-                complete(SecTrustEvaluateWithError(trust, nil))
+                let passed = SecTrustEvaluateWithError(trust, nil)
+                verified.add(name, passed)
+                complete(passed)
             }, DispatchQueue(label: "happy.test.tls.trust"))
-            let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
-            let stream = HTTPSBrowserStream(connection: connection, authority: "\(host):\(port)", onClose: {})
+            let connection = NWConnection(host: NWEndpoint.Host("127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+            let stream = HTTPSBrowserStream(connection: connection, authority: "\(name):\(port)", onClose: {})
             connection.start(queue: DispatchQueue(label: "happy.test.tls.connection"))
             return stream
         }
-        let wrongHost = anchored("127.0.0.1")
+        let wrongHost = anchored("wrong.invalid")
         let wrongStarted = ContinuousClock.now
         do { try await wrongHost.write(Data("secret-device-token".utf8)); XCTFail("wrong certificate hostname accepted") }
         catch { }
         XCTAssertLessThan(wrongStarted.duration(to: .now), .seconds(5))
         await wrongHost.close()
+        // It reached the peer's certificate, trusted root and all, and failed there.
+        XCTAssertEqual(verified.results, [Verified.Result(name: "wrong.invalid", passed: false)])
 
         let matchingHost = anchored("localhost")
         try await matchingHost.write(Data("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".utf8))
         let response = try await matchingHost.read(maximumBytes: 8192)
         XCTAssertTrue(String(decoding: response, as: UTF8.self).hasPrefix("HTTP/1.0 200"))
+        XCTAssertEqual(verified.results.last, Verified.Result(name: "localhost", passed: true))
         await matchingHost.close()
         peer.terminate()
         await fulfillment(of: [exited], timeout: 3)
     }
     #endif
+}
+
+/// What the fixture's verify block decided, for each TLS server name.
+private final class Verified: @unchecked Sendable {
+    struct Result: Equatable { var name: String; var passed: Bool }
+    private let lock = NSLock()
+    private var list: [Result] = []
+    func add(_ name: String, _ passed: Bool) { lock.withLock { list.append(Result(name: name, passed: passed)) } }
+    var results: [Result] { lock.withLock { list } }
 }
 #endif

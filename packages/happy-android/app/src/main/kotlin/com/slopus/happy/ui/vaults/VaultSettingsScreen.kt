@@ -66,7 +66,7 @@ object VaultSettingsTags {
     fun tier(index: Int) = "vault.settings.tier.$index"
 }
 
-internal class VaultSettingsModel(val session: AgentSession, val surfaceId: String) : ViewModel() {
+internal class VaultSettingsModel(val session: AgentSession, val vaultId: String) : ViewModel() {
     data class State(val retention: VaultRetention? = null, val error: Problem? = null, val failed: Problem? = null)
 
     private val stateFlow = MutableStateFlow(State())
@@ -77,7 +77,7 @@ internal class VaultSettingsModel(val session: AgentSession, val surfaceId: Stri
         viewModelScope.launch {
             read()
             session.vaults.events.collect { event ->
-                if ((event is VaultEvent.SettingsUpdated && event.surfaceId == surfaceId) || event == VaultEvent.Resync) {
+                if ((event is VaultEvent.SettingsUpdated && event.vaultId == vaultId) || event == VaultEvent.Resync) {
                     if (saving == 0) read()
                 }
             }
@@ -86,7 +86,7 @@ internal class VaultSettingsModel(val session: AgentSession, val surfaceId: Stri
 
     private suspend fun read() {
         try {
-            val settings = session.vaults.routes.settings(surfaceId)
+            val settings = session.vaults.routes.settings(vaultId)
             stateFlow.update { it.copy(retention = settings.retention, error = null) }
         } catch (e: CancellationException) {
             throw e
@@ -102,7 +102,7 @@ internal class VaultSettingsModel(val session: AgentSession, val surfaceId: Stri
         saving += 1
         viewModelScope.launch {
             try {
-                val saved = session.vaults.routes.saveSettings(surfaceId, retention)
+                val saved = com.slopus.happy.analytics.configuring(com.slopus.happy.analytics.ConfigAction.SettingSave) { session.vaults.routes.saveSettings(vaultId, retention) }
                 if (saving == 1) stateFlow.update { it.copy(retention = saved.retention) }
             } catch (e: CancellationException) {
                 throw e
@@ -128,15 +128,15 @@ internal class VaultSettingsModel(val session: AgentSession, val surfaceId: Stri
  * next pass. Live as anyone changes them.
  */
 @Composable
-fun VaultSettingsScreen(session: AgentSession, surfaceId: String, onBack: () -> Unit) {
-    val model = viewModel(key = "vault-settings:${session.connectionId}:$surfaceId") { VaultSettingsModel(session, surfaceId) }
+fun VaultSettingsScreen(session: AgentSession, vaultId: String, onBack: () -> Unit) {
+    val model = viewModel(key = "vault-settings:${session.connectionId}:$vaultId") { VaultSettingsModel(session, vaultId) }
     val state by model.state.collectAsStateWithLifecycle()
     Screen(header = { StackHeader(stringResource(R.string.vaults_settings), onBack) }, modifier = Modifier.testTag(VaultSettingsTags.SCREEN)) {
         val retention = state.retention
         if (retention == null) {
             if (state.error != null) com.slopus.happy.ui.artifacts.PlaceMessage(problemText(state.error!!)) else LoadingIndicator()
         } else {
-            VaultSettingsPage(retention, model::save)
+            VaultSettingsPage(retention) { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Save); model.save(it) }
         }
     }
     state.failed?.let { problem ->
@@ -279,7 +279,7 @@ private fun presetSubtitle(preset: VaultRetentionPreset, retention: VaultRetenti
 private fun days(count: Int): String = pluralResource(R.plurals.vaults_days, count, count)
 
 @Composable
-private fun everyDays(count: Int): String = if (count == 1) stringResource(R.string.vaults_one_a_day) else pluralResource(R.plurals.vaults_one_every_days, count, count)
+private fun everyDays(count: Int): String = if (count == 1) stringResource(R.string.vaults_one_a_day) else pluralResource(R.plurals.vaults_one_every_days, count, count) // i18n-ignore: a daily cadence has its own phrase; other counts take the plural
 
 @Composable
 private fun retentionProblem(problem: VaultRetentionPreset.Problem): String = stringResource(

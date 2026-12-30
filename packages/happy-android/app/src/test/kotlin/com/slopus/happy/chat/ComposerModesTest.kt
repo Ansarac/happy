@@ -1,5 +1,6 @@
 package com.slopus.happy.chat
 
+import com.slopus.happy.R
 import com.slopus.happy.model.SessionMetadata
 import com.slopus.happy.model.settings.ModeOption
 import com.slopus.happy.model.settings.ModeOptions
@@ -51,9 +52,26 @@ class ComposerModesTest {
         )
         val modes = ModeOptions.availablePermissionModes("codex", rig(), translate)
         assertEquals(
-            listOf("auto" to "safe-yolo", "workspace_write" to "default", "read_only" to "read-only", "full_access" to "yolo"),
+            listOf("auto" to "safe-yolo", "full_access" to "yolo"),
             modes.map { it.key to it.semanticKind },
         )
+    }
+
+    /** An older computer still lists Read only and Workspace write and may be on one: neither is offered, and it reads as Auto. */
+    @Test
+    fun aRigSessionsRetiredPermissionModesAreNotOfferedAndReadAsAuto() {
+        val retired = buildJsonObject { put("code", "read_only"); put("value", "Read only"); put("kind", "read-only") }
+        val write = buildJsonObject { put("code", "workspace_write"); put("value", "Workspace write"); put("kind", "default") }
+        val metadata = rig {
+            it["operatingModes"] = JsonArray(rigJson["operatingModes"]!!.jsonArray + listOf(write, retired))
+            it["currentOperatingModeCode"] = JsonPrimitive("read_only")
+            it["permissionMode"] = JsonPrimitive("read_only")
+        }
+        assertEquals(listOf("auto", "full_access"), ModeOptions.availablePermissionModes("codex", metadata, translate).map { it.key })
+        assertEquals("auto", ComposerModeResolver.resolve(metadata, ComposerMirror(), null, translate).permissionMode?.key)
+        val picked = ComposerModeResolver.resolve(metadata, ComposerMirror(permissionMode = "workspace_write"), null, translate)
+        assertEquals("auto", picked.permissionMode?.key)
+        assertEquals(listOf("auto", "full_access"), picked.availableModes.map { it.key })
     }
 
     @Test
@@ -75,7 +93,7 @@ class ComposerModesTest {
         val last = ModeOptions.availableModels("codex", missing, translate, selectedKey = "other:local").takeLast(2)
         assertEquals(listOf("custom-provider:temporarily-missing", "other:local"), last.map { it.key })
         assertTrue(last.all { it.disabled })
-        assertEquals("other · unavailable", last[1].description)
+        assertEquals(translate(R.string.model_desc_unavailable).format("other"), last[1].description)
     }
 
     @Test
@@ -83,7 +101,7 @@ class ComposerModesTest {
         val modes = ModeOptions.availablePermissionModes("codex", rig(), translate, selectedKey = "plan_only")
         assertEquals("plan_only", modes.first().key)
         assertTrue(modes.first().disabled)
-        assertEquals("Unavailable in the current Happy mode catalog", modes.first().description)
+        assertEquals(translate(R.string.mode_unavailable_in_catalog), modes.first().description)
     }
 
     @Test
@@ -126,7 +144,7 @@ class ComposerModesTest {
         assertEquals("claude-fable-5-2", keys(null).first())
         // A saved pick keeps its own row on an older CLI.
         val saved = ModeOptions.availableModels("claude", plain("claude") { put("version", "1.2.6") }, translate, "claude-fable-5-2")
-        assertEquals(ModeOptions.modelModes("claude"), saved)
+        assertEquals(ModeOptions.modelModes("claude", translate).filter { it.key != "claude-opus-5-6" && it.key != "claude-sonnet-5-6" }, saved)
     }
 
     @Test
@@ -155,11 +173,11 @@ class ComposerModesTest {
 
         val picked = ComposerModeResolver.resolve(
             rig(),
-            ComposerMirror(permissionMode = "read_only", modelMode = "claude:shared-model", effortLevel = "max"),
+            ComposerMirror(permissionMode = "full_access", modelMode = "claude:shared-model", effortLevel = "max"),
             null,
             translate,
         )
-        assertEquals("read_only", picked.permissionMode?.key)
+        assertEquals("full_access", picked.permissionMode?.key)
         assertEquals("claude:shared-model", picked.modelMode?.key)
         assertEquals(listOf("low", "high", "max"), picked.availableEffortLevels.map { it.key })
         assertEquals("max", picked.effortLevel?.key)
@@ -210,7 +228,7 @@ class ComposerModesTest {
         // Started with `happy --model default`: the chip has a row for it, and messages
         // and resume keep `--model default` rather than dropping the model.
         val chip = ComposerModeResolver.resolve(session, ComposerMirror(), null, translate).modelMode
-        assertEquals("default" to "Default", chip?.key to chip?.name)
+        assertEquals("default" to translate(R.string.model_default), chip?.key to chip?.name)
         assertEquals(Present("default"), MessageMetaResolver.mode(session, ComposerMirror(), null).model)
 
         // The app's own `default` pick is its reset: still sent as null.
@@ -324,13 +342,13 @@ class ComposerModesTest {
         val current = ComposerModeResolver.resolve(piThinking(), ComposerMirror(), claudeOverrides, translate)
         assertTrue(current.canChangeEffort)
         assertEquals(listOf("off", "low", "high"), current.availableEffortLevels.map { it.key })
-        assertEquals(listOf("Off", "Low", "High"), current.availableEffortLevels.map { it.name })
+        assertEquals(listOf("Off") + listOf(R.string.effort_low, R.string.effort_high).map(translate), current.availableEffortLevels.map { it.name })
         // The session's own level shows until something is picked.
         assertEquals("off", current.effortLevel?.key)
 
         val picked = ComposerModeResolver.resolve(piThinking(), ComposerMirror(modelMode = "m2", effortLevel = "xhigh"), claudeOverrides, translate)
         assertEquals(listOf("low", "medium", "xhigh", "max"), picked.availableEffortLevels.map { it.key })
-        assertEquals(listOf("Low", "Medium", "xHigh", "Max"), picked.availableEffortLevels.map { it.name })
+        assertEquals(listOf(R.string.effort_low, R.string.effort_medium, R.string.effort_picker_xhigh, R.string.effort_picker_max).map(translate), picked.availableEffortLevels.map { it.name })
         assertEquals("xhigh", picked.effortLevel?.key)
 
         // A pick the model's levels lack is not shown; the session's level (when offered) is.
@@ -340,7 +358,7 @@ class ComposerModesTest {
         // A model with no levels of its own uses the session's list.
         val bare = ComposerModeResolver.resolve(piThinking(), ComposerMirror(modelMode = "m3"), claudeOverrides, translate)
         assertEquals(listOf("off", "minimal"), bare.availableEffortLevels.map { it.key })
-        assertEquals("Minimal", bare.availableEffortLevels.last().name)
+        assertEquals(translate(R.string.effort_minimal), bare.availableEffortLevels.last().name)
         assertEquals("off", bare.effortLevel?.key)
 
         // No levels anywhere: no picker, and none borrowed from Claude (whose overrides say max).

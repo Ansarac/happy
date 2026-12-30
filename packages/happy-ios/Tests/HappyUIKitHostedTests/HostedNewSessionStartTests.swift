@@ -156,7 +156,7 @@ final class HostedNewSessionStartTests: XCTestCase {
 
     private func newWork() async throws -> (ChatViewController, AgentInputCardView) {
         let task = await session.store.newTask()
-        let chat = NewWork.chat(session, task: task)
+        let chat = await NewWork.chat(session, task: task)
         chat.focusesOnOpen = false
         _ = try await host(chat)
         let card = try XCTUnwrap(Self.views(chat.view).compactMap { $0 as? AgentInputCardView }.first)
@@ -195,6 +195,22 @@ final class HostedNewSessionStartTests: XCTestCase {
         let held = await computer.settings
         let memory = held[ModelPreferences.Key.memory]?.arrayValue
         XCTAssertEqual(memory?.last?["modelId"], .string("openai/sol"))
+    }
+
+    /// Opened again with words kept in it, new work has them in its first
+    /// frame, and they stay.
+    func testNewWorkWithAKeptDraftOpensWithItsWords() async throws {
+        try await pair()
+        let task = await session.store.newTask()
+        await session.drafts.keep(task.agentId, Draft(text: "Look at the login bug", updatedAt: 1000, synced: true))
+        let chat = await NewWork.chat(session, task: task)
+        chat.loadViewIfNeeded()
+        XCTAssertEqual(chat.card.text, "Look at the login bug")
+        _ = try await host(chat)
+        for _ in 0..<30 {
+            XCTAssertEqual(chat.card.text, "Look at the login bug")
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     /// GPT Sol's effort chip opens its efforts and, under them, the speeds
@@ -317,7 +333,7 @@ final class HostedNewSessionStartTests: XCTestCase {
         let page = try XCTUnwrap(navigation.topViewController as? SettingsPageViewController)
         try await wait { page.shownRow("agents-model")?.value == "GPT Sol" }
         XCTAssertEqual(page.title, "Agents")
-        XCTAssertEqual(page.shownRowIDs, [["agents-start"], ["agents-model", "agents-effort"], ["agents-access"], ["dictation-opens-task"], ["multilingual-dictation"]])
+        XCTAssertEqual(page.shownRowIDs, [["agents-start"], ["agents-model", "agents-effort"], ["agents-access"], ["dictation-opens-task"], ["multilingual-dictation"], ["chat-pages"], ["context-ring"], ["subtle-send"]])
         XCTAssertEqual(page.shownRow("agents-start")?.title, "New Sessions Start On")
         XCTAssertEqual(page.shownRow("agents-start")?.value, "Last Session")
         XCTAssertEqual(page.shownRow("agents-effort")?.value, "Extra High")
@@ -332,17 +348,20 @@ final class HostedNewSessionStartTests: XCTestCase {
             "What a new session may do without asking. Saved to your account, so they follow you across devices.",
             "Hold the microphone on home and let go to start a task with what you said. When this is off, you stay on home and the task starts in the background.",
             "Detect which of your two languages you’re speaking. When this is off, dictation uses your most likely language.",
+            "Swipe from a chat to its activity, changes and browser, with small tabs under the message field. Applies to chats you open next.",
+            "With chat pages, how full the context is shows as a small ring after the model, or as a line under the message field.",
+            "With chat pages, the send and microphone button is a shade off the message field, or white.",
         ])
         XCTAssertEqual(page.shownRow("dictation-opens-task")?.isOn, true)
         XCTAssertEqual(page.shownRow("multilingual-dictation")?.isOn, true)
         try await keep("settings-agents")
 
-        // Default Model, and read only: written to the computer, and the page follows.
-        try await session.engine.updateModelPreferences { $0.start = .defaultModel; $0.permissionMode = "read_only" }
-        try await wait { page.shownRow("agents-start")?.value == "Default Model" && page.shownRow("agents-access")?.value == "Read only" }
+        // Default Model, and full access: written to the computer, and the page follows.
+        try await session.engine.updateModelPreferences { $0.start = .defaultModel; $0.permissionMode = "full_access" }
+        try await wait { page.shownRow("agents-start")?.value == "Default Model" && page.shownRow("agents-access")?.value == "Full access" }
         try await wait {
             let held = await self.computer.settings
-            return held[ModelPreferences.Key.start] == .string("default") && held[ModelPreferences.Key.access] == .string("read_only")
+            return held[ModelPreferences.Key.start] == .string("default") && held[ModelPreferences.Key.access] == .string("full_access")
         }
         XCTAssertEqual(page.shownFooters.prefix(2), [
             "The model and effort chosen below.",

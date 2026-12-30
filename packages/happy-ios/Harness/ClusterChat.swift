@@ -13,13 +13,40 @@ enum ClusterChat {
 
     static func answer(_ method: String, _ path: String) -> String? {
         guard method == "GET" else { return nil }
-        if path == "/v0/agents/\(agentId)/bootstrap" {
+        // Whatever it asks to come with it (`?history=true`), as an older server answers.
+        if path.prefix(while: { $0 != "?" }) == "/v0/agents/\(agentId)/bootstrap" {
             return #"{"agent":{"id":"\#(agentId)","workspaceId":"cos-w","status":"idle"},"pending":[],"slashCommands":[]}"#
         }
         guard path.hasPrefix("/v0/agents/\(agentId)/messages?") else { return nil }
+        if ClusterReactions.served { return ClusterPipelines.encode(["hasMore": false, "runs": ClusterReactions.runs]) }
+        if ClusterWidgets.served { return ClusterPipelines.encode(["hasMore": false, "runs": ClusterWidgets.runs]) }
+        if ClusterStickers.served { return ClusterPipelines.encode(["hasMore": false, "runs": ClusterStickers.runs]) }
         // `-earlier`: its first turns alone, to see them without scrolling.
         let earlier = ProcessInfo.processInfo.arguments.contains("-earlier")
+        // `-bubbles`: the bubbles a DM's twin (`channel:twin`) holds, for one beside the other.
+        if ProcessInfo.processInfo.arguments.contains("-bubbles") { return ClusterPipelines.encode(["hasMore": false, "runs": bubbles]) }
         return ClusterPipelines.encode(["hasMore": false, "runs": earlier ? Array(runs.prefix(4)) : runs])
+    }
+
+    /// The words both the agent's conversation and #twin show, at the same
+    /// times, so their bubbles can be measured against each other: the
+    /// reader's short, long and several-line messages and a photo, one run,
+    /// then a teammate's.
+    static let twinTexts = ["ok", "The release notes are ready, please read them before lunch today so we can ship this afternoon.",
+                            "Notes for Friday:\n- ship the iOS build\n- update the changelog\n- tell support", "", "Looks good to me, ship it."]
+    static let twinStart: Double = 1_796_413_500_000
+    static func twinAuthor(_ index: Int) -> String { index == 4 ? "olga" : "steve" }
+
+    private static var bubbles: [[String: Any]] {
+        let picture = ClusterServer.picture(size: CGSize(width: 800, height: 500), colors: [.systemOrange, .systemYellow])?.base64EncodedString() ?? ""
+        var messages: [[String: Any]] = twinTexts.enumerated().map { index, words in
+            let content: [[String: Any]] = words.isEmpty ? [["type": "image", "mimeType": "image/png", "data": picture]] : [["type": "text", "text": words]]
+            return ["id": "b\(index)", "role": "user", "createdAt": twinStart + Double(index) * 30_000, "status": "accepted", "delivery": "queue",
+                    "mode": NSNull(), "runId": "b", "metadata": ["userId": twinAuthor(index)], "content": content]
+        }
+        messages.append(["id": "b-reply", "role": "agent", "createdAt": twinStart + 200_000, "metadata": [:] as [String: Any],
+                         "content": [["type": "text", "text": "Thanks, both. I’ll tag the build once the notes are in."]]])
+        return [["id": "b", "status": "completed", "startedAt": twinStart, "endedAt": twinStart + 210_000, "reason": "completed", "messages": messages]]
     }
 
     private static var runs: [[String: Any]] {
@@ -36,6 +63,11 @@ enum ClusterChat {
             message["id"] = "m\(index)"
             message["role"] = "user"
             message["createdAt"] = started
+            // What the schema asks of a person's message (`MessageSchema`).
+            message["status"] = "accepted"
+            message["delivery"] = "queue"
+            message["mode"] = NSNull()
+            message["runId"] = "a\(index)"
             turns.append(["id": "a\(index)", "status": "completed", "startedAt": started, "endedAt": started + 9000, "reason": "completed", "messages": [
                 message,
                 ["id": "m\(index)-reply", "role": "agent", "createdAt": started + 8000, "metadata": [:] as [String: Any], "content": [text(reply)]],
@@ -77,6 +109,10 @@ enum ClusterChat {
                  run: pipelineRun("r-gone", "importer", "Old importer", version: 2, "aborted")),
              "The old import was stopped before it finished.")
         turn(own("Look at the inbox again.", explanation: nil), "Nothing new in the inbox.")
+        // `-entries`: a link to an automation, as an agent writes one.
+        if ClusterAutomata.servesEntries {
+            turn(person("Who is shipping the release?"), "[Release Captain](happy://agents/agent-release)")
+        }
         return turns
     }
 }

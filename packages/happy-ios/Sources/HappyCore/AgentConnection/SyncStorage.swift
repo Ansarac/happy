@@ -70,10 +70,28 @@ public actor SyncStorage {
     }
 
     public func checkpoint(_ name: String) throws -> Checkpoint? {
+        guard let saved = try checkpointWithCursor(name) else { return nil }
+        return Checkpoint(value: try JSONDecoder().decode(JSONValue.self, from: saved.data), cursor: saved.cursor)
+    }
+
+    /// Keep the independent cursor from the same read, even for snapshots
+    /// written by a client that didn't include it in the body.
+    func checkpointWithCursor(_ name: String) throws -> (data: Data, cursor: String?)? {
         try checkOpen()
         return try database.read { db in
             guard let row = try GRDB.Row.fetchOne(db, sql: "SELECT value, cursor FROM checkpoint WHERE name = ?", arguments: [name]) else { return nil }
-            return Checkpoint(value: try JSONDecoder().decode(JSONValue.self, from: row["value"] as Data), cursor: row["cursor"])
+            return (row["value"], row["cursor"])
+        }
+    }
+
+    /// Drops the folders kept of every vault but `ids` (`VaultLibrary.resource`).
+    func forgetVaults(except ids: Set<String>) throws {
+        try checkOpen()
+        try database.write { db in
+            for name in try String.fetchAll(db, sql: "SELECT name FROM checkpoint WHERE name GLOB 'vault:*'") {
+                let id = name.split(separator: ":", omittingEmptySubsequences: false).dropFirst().first.map(String.init) ?? ""
+                if !ids.contains(id) { try db.execute(sql: "DELETE FROM checkpoint WHERE name = ?", arguments: [name]) }
+            }
         }
     }
 
@@ -111,10 +129,23 @@ public actor SyncStorage {
         return true
     }
 
+    /// Its content is out of the person's reach: what was kept goes, and a
+    /// chat still open on it keeps nothing more. One opened later may.
+    func forgetConversation(_ name: String) throws {
+        try checkOpen()
+        conversationOwners[name] = ConversationOwner()
+        try database.write { try $0.execute(sql: "DELETE FROM checkpoint WHERE name = ?", arguments: [name]) }
+    }
+
     public func commit(_ checkpoint: Checkpoint, named name: String, settings: [UserSetting]? = nil, expectedSettingsRevision: Int? = nil) throws {
+        try commitData(JSONEncoder().encode(checkpoint.value), cursor: checkpoint.cursor, named: name, settings: settings, expectedSettingsRevision: expectedSettingsRevision)
+    }
+
+    /// Already decoded and checked by the caller. Keep the JSON bytes as
+    /// received rather than building and serializing a second copy of home.
+    func commitData(_ data: Data, cursor: String?, named name: String, settings: [UserSetting]?, expectedSettingsRevision: Int?) throws {
         try checkOpen()
         if let expectedSettingsRevision, settingRevision != expectedSettingsRevision { throw ChangedDuringRead() }
-        let data = try JSONEncoder().encode(checkpoint.value)
         try database.write { db in
             if let settings {
                 try db.execute(sql: "DELETE FROM setting")
@@ -126,7 +157,7 @@ public actor SyncStorage {
                 INSERT INTO checkpoint(name, value, cursor) VALUES (?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET value = excluded.value, cursor = excluded.cursor
                 WHERE value != excluded.value OR cursor IS NOT excluded.cursor
-                """, arguments: [name, data, checkpoint.cursor])
+                """, arguments: [name, data, cursor])
         }
         if settings != nil { settingRevision += 1 }
     }
@@ -197,12 +228,21 @@ public actor SyncStorage {
             """, arguments: [key, data, version])
     }
 
-    public func enqueueMessage(_ message: QueuedMessage) throws {
+    // A conversation may have started another delivery before it received
+    // confirmation. INSERT OR IGNORE alone cannot protect a row already
+    // removed. Cover in-flight enqueues on this actor, without retaining
+    // message bodies or changing persistent storage.
+    private var recentConfirmations: [String] = []
+
+    @discardableResult
+    public func enqueueMessage(_ message: QueuedMessage) throws -> Bool {
         try checkOpen()
+        guard !recentConfirmations.contains(message.id) else { return false }
         let data = try JSONEncoder().encode(message)
-        try database.write { db in
+        return try database.write { db in
             // A duplicate enqueue never changes an already accepted payload.
             try db.execute(sql: "INSERT OR IGNORE INTO outbox(id, value) VALUES (?, ?)", arguments: [message.id, data])
+            return db.changesCount == 1
         }
     }
 
@@ -215,15 +255,88 @@ public actor SyncStorage {
         }
     }
 
+    // Scheduling must not materialize every queued photo just to choose the
+    // next few conversations. The row itself remains the source of truth.
+    struct Head: Decodable, Sendable {
+        let id: String
+        let agentID: String
+        let failure: String?
+        let retryAfter: Date?
+        let creation: NewTask.Creation?
+    }
+
+    func messageHeads() throws -> [Head] {
+        try checkOpen()
+        return try database.read { db in
+            var seen = Set<String>()
+            var heads: [Head] = []
+            let rows = try Data.fetchCursor(db, sql: "SELECT value FROM outbox ORDER BY rowid")
+            while let data = try rows.next() {
+                let head = try JSONDecoder().decode(Head.self, from: data)
+                if seen.insert(head.agentID).inserted { heads.append(head) }
+            }
+            return heads
+        }
+    }
+
+    func queuedMessage(_ id: String) throws -> QueuedMessage? {
+        try checkOpen()
+        return try database.read { db in
+            try Data.fetchOne(db, sql: "SELECT value FROM outbox WHERE id = ?", arguments: [id]).map {
+                try JSONDecoder().decode(QueuedMessage.self, from: $0)
+            }
+        }
+    }
+
+    /// Every message admitted while creation was pending carries its identity
+    /// (the first may be withdrawn). Resolve all of them in one transaction.
+    func created(_ creation: NewTask.Creation, agentID: String) throws {
+        try checkOpen()
+        try database.write { db in
+            let rows = try GRDB.Row.fetchAll(db, sql: "SELECT value FROM outbox WHERE json_extract(CAST(value AS TEXT), '$.creation.mutationId') = ?", arguments: [creation.mutationId])
+            for row in rows {
+                var message = try JSONDecoder().decode(QueuedMessage.self, from: row["value"] as Data)
+                guard message.creation == creation else { continue }
+                message.creation = nil
+                message.agentID = agentID
+                let value = try JSONEncoder().encode(message)
+                try db.execute(sql: "UPDATE outbox SET value = ? WHERE id = ?", arguments: [value, message.id])
+            }
+        }
+    }
+
     public func updateMessage(_ message: QueuedMessage) throws {
         try checkOpen()
         let data = try JSONEncoder().encode(message)
         try database.write { try $0.execute(sql: "UPDATE outbox SET value = ? WHERE id = ?", arguments: [data, message.id]) }
     }
 
-    public func acknowledgeMessage(_ id: String) throws {
+    func hasQueuedMessage(_ id: String) throws -> Bool {
         try checkOpen()
-        try database.write { try $0.execute(sql: "DELETE FROM outbox WHERE id = ?", arguments: [id]) }
+        return try database.read { db in
+            try Int.fetchOne(db, sql: "SELECT 1 FROM outbox WHERE id = ?", arguments: [id]) != nil
+        }
+    }
+
+    @discardableResult
+    public func acknowledgeMessage(_ id: String, for agentID: String? = nil) throws -> Bool {
+        try checkOpen()
+        let removed = try database.write { db in
+            if let agentID {
+                // A stream echo can be from any conversation on the account.
+                // Only decode the destination, never the queued picture bytes.
+                struct Destination: Decodable { let agentID: String }
+                guard let data = try Data.fetchOne(db, sql: "SELECT value FROM outbox WHERE id = ?", arguments: [id]),
+                      try JSONDecoder().decode(Destination.self, from: data).agentID == agentID else { return false }
+            }
+            try db.execute(sql: "DELETE FROM outbox WHERE id = ?", arguments: [id])
+            return db.changesCount > 0
+        }
+        if removed, agentID != nil {
+            recentConfirmations.append(id)
+            if recentConfirmations.count > 256 { recentConfirmations.removeFirst() }
+        }
+        return removed
     }
 }
 

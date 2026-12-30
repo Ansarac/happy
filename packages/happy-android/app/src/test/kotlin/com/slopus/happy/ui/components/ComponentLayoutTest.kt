@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.unit.dp
@@ -31,13 +30,11 @@ class ComponentLayoutTest {
     val rule = createComposeRule()
 
     // ItemGroup.tsx: 4 outer padding; header 16/8 with 24 sides, 14/20 text;
-    // card 12 further in; a 1 px border around the content; footer 8/16.
+    // card 12 further in, with no border; footer 8/16.
 
     @Test
     fun itemGroupWithTitleAndFooter() {
-        var hairline = 0.dp
         rule.setHappyContent {
-            hairline = with(LocalDensity.current) { 1f.toDp() }
             Column(Modifier.fillMaxWidth()) {
                 ItemGroup(title = "Features", footer = "Footer") {
                     Item(title = "Account", onClick = {})
@@ -45,13 +42,13 @@ class ComponentLayoutTest {
             }
         }
         assertBox("header", rule.node(ItemGroupTags.HEADER).bounds, 4.dp, 0.dp, (PHONE_WIDTH - 8).dp, 44.dp)
-        assertBox("card", rule.node(ItemGroupTags.CARD).bounds, 16.dp, 44.dp, (PHONE_WIDTH - 32).dp, 56.dp + hairline * 2)
+        assertBox("card", rule.node(ItemGroupTags.CARD).bounds, 16.dp, 44.dp, (PHONE_WIDTH - 32).dp, 56.dp)
         val row = rule.node(ItemTags.ROW).bounds
-        assertDp("row inset by the border", 16.dp + hairline, row.left)
-        assertDp("row top", 44.dp + hairline, row.top)
-        assertDp("row width", (PHONE_WIDTH - 32).dp - hairline * 2, row.right - row.left)
+        assertDp("row left", 16.dp, row.left)
+        assertDp("row top", 44.dp, row.top)
+        assertDp("row width", (PHONE_WIDTH - 32).dp, row.right - row.left)
         val footer = rule.node(ItemGroupTags.FOOTER).bounds
-        assertBox("footer", footer, 4.dp, 44.dp + 56.dp + hairline * 2, (PHONE_WIDTH - 8).dp, (8 + 20 + 16).dp)
+        assertBox("footer", footer, 4.dp, 44.dp + 56.dp, (PHONE_WIDTH - 8).dp, (8 + 20 + 16).dp)
     }
 
     @Test
@@ -98,6 +95,47 @@ class ComponentLayoutTest {
         // 200 wide, 20 side padding: the 15/20 label wraps to two lines; 8 vertical padding around it.
         assertDp("label height", 40, label.bottom - label.top)
         assertDp("button height", 56, button.bottom - button.top)
+    }
+
+    /** A ghost pill (iOS's regular glass) measures as the filled one: 50 high at Large, one centred line. */
+    @Test
+    fun ghostButtonHasTheFilledOnesMeasures() {
+        rule.setHappyContent {
+            Column(Modifier.width(300.dp)) {
+                RoundButton(title = "Skip for now", onClick = {}, display = RoundButtonDisplay.Ghost)
+            }
+        }
+        val button = rule.node(RoundButtonTags.CONTAINER).bounds
+        val label = rule.node(RoundButtonTags.LABEL).bounds
+        assertBox("ghost button", button, 0.dp, 0.dp, 300.dp, RoundButtonSize.Large.height)
+        assertDp("label line height", RoundButtonSize.Large.lineHeight, label.bottom - label.top)
+        assertDp("label centred vertically", RoundButtonSize.Large.height / 2, (label.top + label.bottom) / 2)
+        assertDp("label centred horizontally", 150, (label.left + label.right) / 2)
+    }
+
+    /**
+     * Loading, the words give way to a 20 spinner in the middle; with words
+     * of their own beside it, the spinner keeps 10 from them (iOS's
+     * imagePadding, Steve 2026-12-14), the two centred together.
+     */
+    @Test
+    fun theSpinnerIsAloneOrKeeps10FromItsWords() {
+        rule.setHappyContent {
+            Column(Modifier.width(300.dp)) {
+                RoundButton(title = "Create", onClick = {}, loading = true)
+                RoundButton(title = "Create", onClick = {}, loading = true, loadingTitle = "Checking")
+            }
+        }
+        val buttons = rule.onAllNodesWithTag(RoundButtonTags.CONTAINER, useUnmergedTree = true)
+        val spinners = rule.onAllNodesWithTag(RoundButtonTags.SPINNER, useUnmergedTree = true)
+        val labels = rule.onAllNodesWithTag(RoundButtonTags.LABEL, useUnmergedTree = true)
+        val alone = spinners[0].bounds
+        assertBox("spinner alone", alone, 140.dp, 15.dp, 20.dp, 20.dp)
+        val spinner = spinners[1].bounds
+        val label = labels[1].bounds
+        assertDp("spinner to its words", 10, label.left - spinner.right)
+        val button = buttons[1].bounds
+        assertDp("centred together", (button.left + button.right) / 2, (spinner.left + label.right) / 2)
     }
 
     // navigation/Header.tsx on an Android phone.

@@ -54,6 +54,7 @@ import com.slopus.happy.pipelines.PipelineNodeRun
 import com.slopus.happy.pipelines.PipelineNodeState
 import com.slopus.happy.pipelines.PipelineRun
 import com.slopus.happy.pipelines.PipelineRunView
+import com.slopus.happy.text.pluralResource
 import com.slopus.happy.ui.chat.MarkdownView
 import com.slopus.happy.ui.components.Icon
 import com.slopus.happy.ui.components.Ionicon
@@ -148,7 +149,7 @@ fun PipelineNodeScreen(
     Screen(header = { StackHeader(nodeId, onBack) }) {
         val top = barInsetTop()
         LazyColumn(
-            Modifier.fillMaxSize().background(colors.grouped.background).testTag(PipelineNodeTags.LIST),
+            Modifier.fillMaxSize().background(colors.surface).testTag(PipelineNodeTags.LIST),
             state = list,
             contentPadding = PaddingValues(top = top, bottom = ItemGroupSpec.listPaddingBottom),
         ) {
@@ -300,7 +301,7 @@ private fun LogSlice(first: Boolean, last: Boolean, modifier: Modifier = Modifie
             .contentMaxWidth(LocalWindowLayout.current)
             .padding(horizontal = PipelineLogSpec.cardInset)
             .clip(shape)
-            .background(HappyTheme.colors.surface)
+            .background(HappyTheme.colors.surfaceHigh)
             .then(modifier)
             .padding(
                 start = ItemSpec.paddingHorizontal,
@@ -337,7 +338,7 @@ private fun LazyListScope.logRows(node: PipelineNodeRun?, log: PipelineNodeLog, 
         if (dropped) {
             item("log-dropped") {
                 LogSlice(first = true, last = log.entries.isEmpty(), Modifier.testTag(PipelineNodeTags.LOG_DROPPED)) {
-                    Text(stringResource(R.string.pipelines_log_dropped, log.dropped), style = PipelineLogSpec.note, color = HappyTheme.colors.textSecondary)
+                    Text(pluralResource(R.plurals.pipelines_log_dropped, log.dropped, log.dropped), style = PipelineLogSpec.note, color = HappyTheme.colors.textSecondary)
                 }
             }
         }

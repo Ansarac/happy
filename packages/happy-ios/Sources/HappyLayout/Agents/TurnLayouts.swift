@@ -8,7 +8,8 @@ import CoreGraphics
 /// message from another agent (`AgentMessageLayout`), 6 above and below and
 /// 20 tall, a 14 glyph lane, then 6 apart the verb at its width and the
 /// subject in what is left. A file edit's subject takes only its width,
-/// its counts 6 after it and 6 apart.
+/// its counts 6 after it and 6 apart. While the call runs, its clock keeps
+/// the line's far right.
 public struct ToolRowLayout: Equatable, Sendable {
     public typealias Metrics = AgentMessageLayout.Metrics
 
@@ -18,15 +19,19 @@ public struct ToolRowLayout: Equatable, Sendable {
     public var text: CGRect
     public var added: CGRect?
     public var deleted: CGRect?
+    public var clock: CGRect?
 
     /// `addedWidth` and `deletedWidth` are a file edit's counts, nil where
     /// there are none; with either, the subject is only as wide as it is.
-    public init(width: CGFloat, maxContentWidth: CGFloat = .greatestFiniteMagnitude, verbWidth: CGFloat, textWidth: CGFloat, addedWidth: CGFloat? = nil, deletedWidth: CGFloat? = nil) {
+    /// `clockWidth` is the room a running call's clock keeps, nil without one.
+    public init(width: CGFloat, maxContentWidth: CGFloat = .greatestFiniteMagnitude, verbWidth: CGFloat, textWidth: CGFloat, addedWidth: CGFloat? = nil, deletedWidth: CGFloat? = nil, clockWidth: CGFloat? = nil) {
         typealias M = Metrics
         let column = ChatColumn(rowWidth: width, maxContentWidth: maxContentWidth)
         let left = column.x + MessageLayout.Metrics.marginH
-        let right = column.x + column.width - MessageLayout.Metrics.marginH
+        let edge = column.x + column.width - MessageLayout.Metrics.marginH
+        let right = edge - (clockWidth.map { ceil($0) + M.gap } ?? 0)
         let top = M.paddingV
+        clock = clockWidth.map { CGRect(x: edge - ceil($0), y: top, width: ceil($0), height: M.lineHeight) }
         glyph = CGRect(x: left, y: top + (M.lineHeight - M.glyph) / 2, width: M.glyph, height: M.glyph)
         let verbX = glyph.maxX + M.gap
         verb = CGRect(x: verbX, y: top, width: min(ceil(verbWidth), max(0, right - verbX)), height: M.lineHeight)
@@ -99,28 +104,25 @@ public struct ToolResultLayout: Equatable, Sendable {
     }
 }
 
-/// How a finished turn ended, desktop's `TurnSummary` (`turn-summary.css`):
-/// one 24 line of 16 type in a row 32 tall, 36 with 4 above it when it
-/// follows a step of the turn. The copy button leads it, a 20 square 2 out
-/// from the text column so its 16 glyph sits on it, 8 before the words.
+/// How a finished turn ended ("Completed in 12s") on the plain ground, and
+/// a configuration change's line: one line centred in a row 32 tall, 36
+/// with 4 above it when it follows a step of the turn. A glyph can lead
+/// it, 16 on the text column, 10 before the words.
 public struct TurnStatusLayout: Equatable, Sendable {
     public enum Metrics {
         public static let height: CGFloat = 32
         /// Above it, after a step (`--after-trace`).
         public static let afterStep: CGFloat = 4
         public static let lineHeight: CGFloat = 24
-        public static let button: CGFloat = 20
-        public static let buttonOutset: CGFloat = 2
         public static let glyph: CGFloat = 16
-        public static let gap: CGFloat = 8
+        public static let gap: CGFloat = 10
     }
 
     public var size: CGSize
-    public var copy: CGRect?
     public var glyph: CGRect?
     public var label: CGRect
 
-    public init(width: CGFloat, maxContentWidth: CGFloat = .greatestFiniteMagnitude, labelWidth: CGFloat, copies: Bool, afterStep: Bool) {
+    public init(width: CGFloat, maxContentWidth: CGFloat = .greatestFiniteMagnitude, labelWidth: CGFloat, lineHeight: CGFloat = Metrics.lineHeight, leads: Bool, afterStep: Bool) {
         typealias M = Metrics
         let column = ChatColumn(rowWidth: width, maxContentWidth: maxContentWidth)
         let left = column.x + MessageLayout.Metrics.marginH
@@ -128,13 +130,12 @@ public struct TurnStatusLayout: Equatable, Sendable {
         let top = afterStep ? M.afterStep : 0
         let middle = top + M.height / 2
         var x = left
-        if copies {
-            let button = CGRect(x: left - M.buttonOutset, y: middle - M.button / 2, width: M.button, height: M.button)
-            copy = button
-            glyph = CGRect(x: button.midX - M.glyph / 2, y: button.midY - M.glyph / 2, width: M.glyph, height: M.glyph)
-            x = button.maxX + M.gap
+        if leads {
+            let glyph = CGRect(x: left, y: middle - M.glyph / 2, width: M.glyph, height: M.glyph)
+            self.glyph = glyph
+            x = glyph.maxX + M.gap
         }
-        label = CGRect(x: x, y: middle - M.lineHeight / 2, width: min(ceil(labelWidth), max(0, right - x)), height: M.lineHeight)
+        label = CGRect(x: x, y: middle - lineHeight / 2, width: min(ceil(labelWidth), max(0, right - x)), height: lineHeight)
         size = CGSize(width: max(0, width), height: top + M.height)
     }
 }

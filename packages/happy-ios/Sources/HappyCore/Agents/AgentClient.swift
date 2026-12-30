@@ -5,6 +5,7 @@ import HappyWire
 public enum AgentClientError: Error, Equatable, Sendable {
     /// The daemon answered with an error status; `code` is its error code.
     case status(Int, code: String?, message: String?)
+    case retryAfter(Int, until: Date)
     /// The device was unpaired.
     case revoked
     /// An answer that could not be read.
@@ -12,8 +13,13 @@ public enum AgentClientError: Error, Equatable, Sendable {
 
     public var status: Int? {
         if case .status(let status, _, _) = self { return status }
+        if case .retryAfter(let status, _) = self { return status }
         return nil
     }
+
+    /// What a workspaceless server would answer a project or workspace
+    /// route, said without asking it (`AgentClient.workspaceless`).
+    public static let noWorkspaces = AgentClientError.status(404, code: "no_workspaces", message: nil)
 }
 
 /// The Happy Agent API over one paired device's private tunnel. Every route is
@@ -24,26 +30,56 @@ public final class AgentClient: Sendable {
     /// A team server signed in to: refused, it wants signing in again,
     /// not pairing.
     public let signsIn: Bool
+    /// A Happy Cloud server (`HappyCloud.isCloud`), whose vaults are
+    /// `/v0/vaults`; false for a Happy Agent daemon, one signed in to
+    /// included, whose vaults are Surfaces.
+    public let cluster: Bool
+    /// The vaults it listed last.
+    let listedVaults = ListedVaults()
+    let eventLiveness: EventLiveness
+    /// A server signed in to (Happy Cloud, a team server) has no projects
+    /// or workspaces (happy-cluster 879dff0ad): nothing under `/v0/projects`
+    /// or `/v0/workspaces` is asked of it. A conversation there is a bot or
+    /// a task, and its files and network are its agent's.
+    public var workspaceless: Bool { signsIn }
     /// How the artifact pages read through it ask to be shown.
     public let pageModes = ArtifactPageModes()
     /// Whether the computer takes this device's environment, and what it was last told.
-    public let environment = UserEnvironmentReports()
+    public let environment: UserEnvironmentReports
     /// Whether the computer was lately found without attachments.
     public let attachmentSupport = AttachmentSupport()
     /// What the computer serves, as its account's bootstrap says.
-    let servedHealth = ServedHealth()
+    let servedHealth: ServedHealth
     /// Chat history reads on their way: what waits for home waits for them
     /// (`SyncEngine`'s P2 stages, a picture's bytes).
     public let chatReads = ChatReads()
     /// Routes of a feature the person turned off for their account.
     public let featureRefusals = FeatureRefusals()
-    /// Gen UI `plugin` elements' submissions: one each, under the same IDs.
-    public let pluginSubmissions = GenUIPluginSubmissions()
+    /// Stickers the server no longer lets this member send.
+    public let stickerRefusals = StickerRefusals()
+    /// Gen UI `plugin` and `handbook_apply` elements' submissions: one each, under the same IDs.
+    public let actionSubmissions = GenUIActionSubmissions()
+    /// Gen UI forms' answers: one each, under the same ID on every try.
+    public let formSubmissions = GenUIFormSubmissions()
+    /// The agents whose delivered notifications go: the person wrote there.
+    public let pushClears = CloudPushClears()
+    /// The link previews pages of messages carried.
+    public let carriedLinkPreviews = CarriedLinkPreviews()
 
-    init(transport: any AgentTransport, token: String, signsIn: Bool = false) {
-        self.transport = transport
+    /// `clientId` names the process whose tools the server may call
+    /// (`ClientIdTransport`): the app's own clients have it, the share
+    /// extension, which registers none, doesn't. `device` reads this
+    /// device's id, for a message sent before its environment is told.
+    init(transport: any AgentTransport, token: String, signsIn: Bool = false, cluster: Bool = false, eventLiveness: EventLiveness = .standard, clientId: String? = nil,
+         device: (@Sendable () -> String?)? = nil) {
+        self.eventLiveness = eventLiveness
+        let servedHealth = ServedHealth()
+        self.servedHealth = servedHealth
+        environment = UserEnvironmentReports(health: servedHealth, device: device)
+        self.transport = clientId.map { ClientIdTransport(base: transport, clientId: $0, health: servedHealth) } ?? transport
         self.token = token
         self.signsIn = signsIn
+        self.cluster = cluster
     }
 
     public func close() async { await transport.close() }
@@ -59,6 +95,17 @@ public final class AgentClient: Sendable {
     private static let slowWrites = ProcessInfo.processInfo.environment["HAPPY_SLOW_WRITES"].flatMap(Double.init)
     #endif
 
+    /// Opt in only where Cluster may return messages. Older servers keep sending inline data.
+    private static func messageHeaders(_ path: String, _ headers: [String: String]) -> [String: String] {
+        let route = path.prefix { $0 != "?" }
+        let agent = route.hasPrefix("/v0/agents/") && (route.hasSuffix("/bootstrap") || route.hasSuffix("/send") ||
+            route.hasSuffix("/messages") || route.contains("/messages/"))
+        guard agent || route.hasPrefix("/v0/bootstrap/") || route == "/v0/events" || route.hasPrefix("/v0/events/") else { return headers }
+        var result = headers
+        result["X-Happy-Image-Refs"] = "1"
+        return result
+    }
+
     /// `raw` is sent as is, in place of `json` (an upload's bytes).
     /// `sent` hears the body's bytes as they are written.
     func send(_ method: String, _ path: String, json: JSONValue? = nil, raw: Data? = nil, headers: [String: String] = [:], category: RequestCategory = .query,
@@ -69,6 +116,7 @@ public final class AgentClient: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let body = try raw ?? json.map { try encoder.encode($0) }
+        let headers = Self.messageHeaders(path, headers)
         let response: HTTP1Response
         if let sent, let body, headers.isEmpty {
             // An upload whose progress is heard.
@@ -87,8 +135,24 @@ public final class AgentClient: Sendable {
         return try Self.checked(response)
     }
 
+    static func retryDeadline(_ header: String, now: Date = Date()) -> Date? {
+        let value = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let seconds = UInt(value) { return now.addingTimeInterval(Double(min(seconds, 86_400))) }
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.timeZone = TimeZone(secondsFromGMT: 0)
+        date.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let deadline = date.date(from: value), deadline > now else { return nil }
+        return min(deadline, now.addingTimeInterval(86_400))
+    }
+
     static func checked(_ response: HTTP1Response) throws -> HTTP1Response {
         guard (200..<300).contains(response.status) || response.status == 304 || response.status == 206 else {
+            if response.status == 408 || response.status == 429,
+               let value = response.headers.first(where: { $0.key.lowercased() == "retry-after" })?.value,
+               let deadline = retryDeadline(value) {
+                throw AgentClientError.retryAfter(response.status, until: deadline)
+            }
             // Flat (`{error, code}`) or nested (`{error: {code, message}}`).
             let failure = try? JSONValue.decode(response.body)
             let nested = failure?["error"]?.objectValue
@@ -126,13 +190,14 @@ public final class AgentClient: Sendable {
     /// when its health says it takes one and it changed since it was last
     /// told. Health is asked until it says yes: a computer updated while
     /// the app runs starts taking reports. A 404 is a computer that doesn't.
-    public func reportEnvironment(_ environment: UserEnvironment, deviceId: String) async throws {
+    /// `again` tells it though nothing changed: the server lost it.
+    public func reportEnvironment(_ environment: UserEnvironment, deviceId: String, again: Bool = false) async throws {
         if self.environment.takesReports != true {
             let takes = try await health().capabilities?.userEnvironment == true
             self.environment.serves(takes, deviceId: deviceId)
             guard takes else { return }
         }
-        guard !self.environment.told(environment) else { return }
+        guard again || !self.environment.told(environment) else { return }
         do { _ = try await send("PUT", "/v0/environment", json: environment.report(deviceId: deviceId)) }
         catch AgentClientError.status(404, _, _) {
             self.environment.serves(false, deviceId: deviceId)
@@ -191,10 +256,47 @@ public final class AgentClient: Sendable {
     /// this phone; the same `id` again answers the same task. Unnamed, it is
     /// "New Task" until its first message names it, as desktop's blank
     /// name does. Its conversation's ID, as the computer gives it.
-    public func createTask(_ identity: Identity, mutationId: String, name: String? = nil) async throws -> String {
-        let answer = try await decode(JSONValue.self, "POST", "/v0/tasks", json: Self.creation(identity, mutationId: mutationId, name: name))
+    /// `draft` makes it private to the person and leaves its agent unstarted
+    /// until its first message (`capabilities.taskDrafts`).
+    /// `isPrivate` makes it the person's alone for good, and
+    /// `selfDestructAfterMs` deletes it that long after it is made
+    /// (`capabilities.privateTasks`).
+    public func createTask(_ identity: Identity, mutationId: String, name: String? = nil, draft: Bool = false, isPrivate: Bool = false, selfDestructAfterMs: Double? = nil) async throws -> String {
+        try await makeTask(identity, mutationId: mutationId, name: name, draft: draft, isPrivate: isPrivate, selfDestructAfterMs: selfDestructAfterMs).agentId
+    }
+
+    /// `createTask`, with content of `about`'s kind from the start
+    /// (`ServerDocument`); the task and its conversation as the computer
+    /// answers them, which for a draft may be an empty one it already had.
+    func makeTask(_ identity: Identity, mutationId: String, name: String? = nil, draft: Bool = false, isPrivate: Bool = false, selfDestructAfterMs: Double? = nil, about: ServerDocument.Kind? = nil) async throws -> (taskId: String, agentId: String) {
+        var body = creation(identity, mutationId: mutationId, name: name)
+        if case .object(var fields) = body {
+            if draft { fields["draft"] = .bool(true) }
+            if let about { fields["about"] = .object(["kind": .string(about.wire)]) }
+            if isPrivate {
+                fields["private"] = .bool(true)
+                if let selfDestructAfterMs { fields["selfDestructAfterMs"] = .number(selfDestructAfterMs) }
+            }
+            body = .object(fields)
+        }
+        let answer = try await decode(JSONValue.self, "POST", "/v0/tasks", json: body)
         guard let agentId = answer["task"]?["agent"]?["id"]?.stringValue else { throw AgentClientError.invalidResponse }
-        return agentId
+        return (answer["task"]?["id"]?.stringValue ?? identity.taskId, agentId)
+    }
+
+    /// Makes a document or todo list: a task with content, unnamed, which
+    /// the server names once there is something to name it from. Where it
+    /// keeps drafts it is one, its creator's alone until its first title,
+    /// content or message. The same names again answer the same one; its
+    /// own answer stands over the names given.
+    public func makeDocument(_ kind: ServerDocument.Kind, _ identity: Identity, mutationId: String) async throws -> (taskId: String, ref: ServerDocument.Ref) {
+        let made = try await makeTask(identity, mutationId: mutationId, draft: await servesTaskDrafts(), about: kind)
+        return (made.taskId, .init(kind, made.agentId))
+    }
+
+    /// The server's config, whose flags say what is on for this account.
+    public func serverConfig() async throws -> JSONValue {
+        try await decode(JSONValue.self, "GET", "/v0/config")
     }
 
     /// Makes a bot (`POST /v0/bots`) under the names this phone gives it,
@@ -202,18 +304,20 @@ public final class AgentClient: Sendable {
     /// the same bot. Unnamed, the computer names it from its first message
     /// ("New Bot" until then). Its conversation's ID, as the computer gives it.
     public func createBot(_ identity: Identity, mutationId: String, name: String? = nil) async throws -> String {
-        let answer = try await decode(JSONValue.self, "POST", "/v0/bots", json: Self.creation(identity, mutationId: mutationId, name: name))
+        let answer = try await decode(JSONValue.self, "POST", "/v0/bots", json: creation(identity, mutationId: mutationId, name: name))
         guard let agentId = answer["bot"]?["agent"]?["id"]?.stringValue else { throw AgentClientError.invalidResponse }
         return agentId
     }
 
     /// A task's or bot's names; a blank name is left out rather than sent,
     /// which the computer would refuse.
-    private static func creation(_ identity: Identity, mutationId: String, name: String?) -> JSONValue {
+    /// A workspaceless server takes no `workspaceId`.
+    private func creation(_ identity: Identity, mutationId: String, name: String?) -> JSONValue {
         var fields: [String: JSONValue] = [
             "id": .string(identity.taskId), "mutationId": .string(mutationId),
-            "agentId": .string(identity.agentId), "workspaceId": .string(identity.workspaceId),
+            "agentId": .string(identity.agentId),
         ]
+        if !workspaceless { fields["workspaceId"] = .string(identity.workspaceId) }
         if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { fields["name"] = .string(name) }
         return .object(fields)
     }
@@ -268,8 +372,54 @@ public final class AgentClient: Sendable {
         _ = try await send("POST", "/v0/tasks/\(Self.escape(taskId))/leave", json: .object(["mutationId": .string(mutationId)]))
     }
 
+    /// Makes the task private (`PATCH /v0/tasks/:id`), the owner's alone for
+    /// good. Back to shared only while it is an unpublished draft: a
+    /// published one answers `409 private_is_final`.
+    public func setTaskPrivate(_ taskId: String, _ isPrivate: Bool) async throws {
+        _ = try await send("PATCH", "/v0/tasks/\(Self.escape(taskId))", json: .object(["private": .bool(isPrivate)]))
+    }
+
+    /// Sets a private task's self-destruct timer to `afterMs` from now, or
+    /// clears it with nil; the time it now goes, as the computer answers.
+    public func setTaskSelfDestruct(_ taskId: String, afterMs: Double?) async throws -> Double? {
+        let answer = try await decode(JSONValue.self, "PATCH", "/v0/tasks/\(Self.escape(taskId))", json: .object(["selfDestructAfterMs": afterMs.map(JSONValue.number) ?? .null]))
+        return answer["task"]?["selfDestructAt"]?.numberValue ?? answer["selfDestructAt"]?.numberValue
+    }
+
+    /// Deletes a private task for good, and everything of it
+    /// (`DELETE /v0/tasks/:id`). Safe to ask again: one already gone is gone.
+    public func deleteTask(_ taskId: String) async throws {
+        do {
+            _ = try await send("DELETE", "/v0/tasks/\(Self.escape(taskId))")
+        } catch AgentClientError.status(404, _, _) {
+            return
+        }
+    }
+
+    /// Puts the task back in the person's list (`POST /v0/tasks/:id/join`);
+    /// joining one they are in changes nothing.
+    public func joinTask(_ taskId: String, mutationId: String = ClientID.make()) async throws {
+        _ = try await send("POST", "/v0/tasks/\(Self.escape(taskId))/join", json: .object(["mutationId": .string(mutationId)]))
+    }
+
     public func archiveTask(_ taskId: String) async throws {
         try await archive("/v0/tasks/\(Self.escape(taskId))", key: "task")
+    }
+
+    /// Brings an archived task back, naming the version it restores
+    /// (`If-Match`); one that lost a race reads the newer version and
+    /// restores that. One still being archived changes nothing until that ends.
+    public func unarchiveTask(_ taskId: String, mutationId: String = ClientID.make()) async throws {
+        let path = "/v0/tasks/\(Self.escape(taskId))"
+        for attempt in 0..<2 {
+            guard let version = try await decode(JSONValue.self, "GET", path)["task"]?["version"]?.stringValue else { throw AgentClientError.invalidResponse }
+            do {
+                _ = try await send("POST", path + "/unarchive", json: .object(["mutationId": .string(mutationId)]), headers: ["If-Match": version])
+                return
+            } catch AgentClientError.status(409, _, _) where attempt == 0 {
+                continue
+            }
+        }
     }
 
     public func archiveBot(_ botId: String) async throws {
@@ -325,6 +475,14 @@ public final class AgentClient: Sendable {
 
     // MARK: Surfaces
 
+    // A Happy Agent daemon's only: a cluster has none (`VaultCatalog`).
+
+    /// Renames a Surface (`PATCH /v0/surfaces/:id` `{name}`), for everyone;
+    /// `surface.updated` follows.
+    public func renameSurface(_ surfaceId: String, name: String, mutationId: String = ClientID.make()) async throws {
+        _ = try await send("PATCH", "/v0/surfaces/\(Self.escape(surfaceId))", json: .object(["name": .string(name), "mutationId": .string(mutationId)]))
+    }
+
     /// Puts a Surface in the reader's sidebar, at its end; one already there stays where it is.
     public func joinSurface(_ surfaceId: String, mutationId: String = ClientID.make()) async throws {
         _ = try await send("POST", "/v0/surfaces/\(Self.escape(surfaceId))/join", json: .object(["mutationId": .string(mutationId)]))
@@ -333,6 +491,15 @@ public final class AgentClient: Sendable {
     /// Takes a Surface out of the reader's sidebar; its content stays for everyone.
     public func leaveSurface(_ surfaceId: String, mutationId: String = ClientID.make()) async throws {
         _ = try await send("POST", "/v0/surfaces/\(Self.escape(surfaceId))/leave", json: .object(["mutationId": .string(mutationId)]))
+    }
+
+    /// One Surface (`GET /v0/surfaces/:id`); a server without that route
+    /// finds it in the list.
+    public func surface(_ surfaceId: String) async throws -> AgentWire.Surface? {
+        struct Response: Decodable { let surface: AgentWire.Surface }
+        do { return try await decode(Response.self, "GET", "/v0/surfaces/\(Self.escape(surfaceId))").surface }
+        catch AgentClientError.status(404, _, _) { return nil }
+        catch AgentClientError.status(405, _, _) { return try await surfaces()?.first { $0.id == surfaceId } }
     }
 
     /// The joined Surfaces; nil where the daemon serves none (`404`, `501`).
@@ -349,24 +516,149 @@ public final class AgentClient: Sendable {
         return try await decode(Response.self, "GET", "/v0/agents/\(Self.escape(agentId))").agent
     }
 
+    struct Chat: Decodable, Sendable {
+        let bootstrap: AgentWire.Bootstrap
+        let history: AgentWire.MessagesResponse
+    }
+
+    /// Load the opening window together where the server offered it.
+    /// An older server can ignore `history` and give just the bootstrap.
+    func chat(_ agentId: String, after: String?, store: Store) async throws -> Chat {
+        if after == nil {
+            if !ChatReads.speculative, let chat = await store.takeOpening(agentId) {
+                carriedLinkPreviews.carried(chat.history.linkPreviews)
+                return chat
+            }
+            try Task.checkCancellation()
+            if servedHealth.chatBootstrap {
+                struct Combined: Decodable, Sendable {
+                    let bootstrap: AgentWire.Bootstrap
+                    let history: AgentWire.MessagesResponse?
+                    enum CodingKeys: CodingKey { case history }
+                    init(from decoder: Decoder) throws {
+                        bootstrap = try AgentWire.Bootstrap(from: decoder)
+                        history = try? decoder.container(keyedBy: CodingKeys.self).decode(AgentWire.MessagesResponse.self, forKey: .history)
+                    }
+                }
+                do {
+                    let (page, _) = try await bootstrap(Combined.self, at: "/v0/agents/\(Self.escape(agentId))/bootstrap?history=true" + toolView)
+                    guard page.bootstrap.agent.id == agentId else { throw AgentClientError.invalidResponse }
+                    if let history = page.history {
+                        guard let cursor = page.bootstrap.cursor, !cursor.isEmpty, history.cursor == cursor else {
+                            throw AgentClientError.invalidResponse
+                        }
+                        carriedLinkPreviews.carried(history.linkPreviews)
+                        return Chat(bootstrap: page.bootstrap, history: history)
+                    }
+                    return try await Chat(bootstrap: page.bootstrap, history: messages(agentId))
+                } catch AgentClientError.status(400, _, _), AgentClientError.status(422, _, _), AgentClientError.invalidResponse {
+                    // An unsupported or inconsistent combined read can't replace
+                    // the saved conversation. Read the two original routes.
+                }
+            }
+        }
+        // A speculative refresh can outlive a capability change. Leave a
+        // legacy or inconsistent server's two full reads for an actual open.
+        guard !ChatReads.speculative else { throw AgentClientError.invalidResponse }
+        async let start = bootstrap(agentId)
+        async let page = messages(agentId, after: after)
+        let chat = try await Chat(bootstrap: start, history: page)
+        guard chat.bootstrap.agent.id == agentId else { throw AgentClientError.invalidResponse }
+        return chat
+    }
+
+    /// Only running terminals are used on the phone. Older servers may
+    /// ignore the projection or reject it. Keep the original path intact
+    /// for a retry, including any bundled history or selected chat.
+    func bootstrap<T: Decodable>(_ type: T.Type, at path: String, includesAgent: Bool = true) async throws -> (T, Data) {
+        let data: Data
+        if cluster, includesAgent {
+            let query = path.contains("?") ? "&processView=running" : "?processView=running"
+            do { data = try await send("GET", path + query).body }
+            catch AgentClientError.status(400, _, _), AgentClientError.status(422, _, _) {
+                data = try await send("GET", path).body
+            }
+        } else { data = try await send("GET", path).body }
+        guard let value = try? JSONDecoder().decode(type, from: data) else { throw AgentClientError.invalidResponse }
+        return (value, data)
+    }
+
     public func bootstrap(_ agentId: String) async throws -> AgentWire.Bootstrap {
-        try await decode(AgentWire.Bootstrap.self, "GET", "/v0/agents/\(Self.escape(agentId))/bootstrap")
+        try await bootstrap(AgentWire.Bootstrap.self, at: "/v0/agents/\(Self.escape(agentId))/bootstrap").0
     }
 
     /// The same snapshot, read for a conversation's detail.
     public func sessionDetail(_ agentId: String) async throws -> AgentWire.Detail {
-        try await decode(AgentWire.Detail.self, "GET", "/v0/agents/\(Self.escape(agentId))/bootstrap")
+        try await bootstrap(AgentWire.Detail.self, at: "/v0/agents/\(Self.escape(agentId))/bootstrap").0
     }
 
+    /// Without this marker a single history can include megabytes of tool
+    /// data, even when the server respects `omitToolData`.
+    public var supportsCompactHistory: Bool { servedHealth.chatBootstrap }
+
+    /// A display label until the reader opens the call. A server ignoring
+    /// this field still sends its usual summary or the call itself.
+    var toolView: String { cluster ? "&toolView=labels" : "" }
+
     /// Newest runs first page, or the runs before `before`, or the messages after `after`.
-    /// `limit` is desktop's page (`DEFAULT_HISTORY_LIMIT`). Tool data is left
-    /// out: the phone shows none of a tool's input or output, only its pictures,
-    /// which come on their own (`media`).
+    /// `limit` is desktop's page (`DEFAULT_HISTORY_LIMIT`).
     public func messages(_ agentId: String, before: String? = nil, after: String? = nil, limit: Int = 100) async throws -> AgentWire.MessagesResponse {
         var query = "limit=\(limit)&omitToolData=true"
+        if servedHealth.chatBootstrap { query += "&toolData=summary" }
         if let before { query += "&before=\(Self.escape(before))" }
         if let after { query += "&after=\(Self.escape(after))" }
-        return try await decode(AgentWire.MessagesResponse.self, "GET", "/v0/agents/\(Self.escape(agentId))/messages?\(query)")
+        return try await history(agentId, query: query)
+    }
+
+    /// The reader's own `emoji` on message `messageId`, added or taken back.
+    public func react(_ agentId: String, messageId: String, emoji: String, on: Bool) async throws -> ReactionsAnswer {
+        try await decode(ReactionsAnswer.self, on ? "PUT" : "DELETE",
+                         "/v0/agents/\(Self.escape(agentId))/messages/\(Self.escape(messageId))/reactions/\(Self.escape(emoji))")
+    }
+
+    /// A message's reactions read again (an event was missed).
+    public func reactions(_ agentId: String, messageId: String) async throws -> ReactionsAnswer {
+        try await decode(ReactionsAnswer.self, "GET", "/v0/agents/\(Self.escape(agentId))/messages/\(Self.escape(messageId))/reactions")
+    }
+
+    /// The runs around one message, whole, about `limit / 2` messages
+    /// either side (a link to it, a mention); 404 when it isn't there.
+    public func messages(_ agentId: String, around messageId: String, limit: Int = 100) async throws -> AgentWire.MessagesResponse {
+        var query = "limit=\(limit)&omitToolData=true&around=\(Self.escape(messageId))"
+        if servedHealth.chatBootstrap { query += "&toolData=summary" }
+        return try await history(agentId, query: query)
+    }
+
+    private func history(_ agentId: String, query: String) async throws -> AgentWire.MessagesResponse {
+        let path = "/v0/agents/\(Self.escape(agentId))/messages?\(query)"
+        let page: AgentWire.MessagesResponse
+        do { page = try await decode(AgentWire.MessagesResponse.self, "GET", path + toolView) }
+        catch let error as AgentClientError {
+            guard cluster, error.status == 400 || error.status == 422 else { throw error }
+            page = try await decode(AgentWire.MessagesResponse.self, "GET", path)
+        }
+        carriedLinkPreviews.carried(page.linkPreviews)
+        return page
+    }
+
+    /// One summary expanded by the exact visible message and call it came
+    /// from. Keep the unbounded fields here, out of the conversation cache.
+    struct ToolData: Decodable, Sendable {
+        let id: String
+        let type: String
+        let name: String
+        let status: String
+        var presentation: AgentWire.Presentation?
+        var arguments: JSONValue?
+        var result: JSONValue?
+    }
+
+    func toolData(_ agentId: String, messageId: String, id: String) async throws -> ToolData {
+        struct Response: Decodable { let tool: ToolData }
+        let path = "/v0/agents/\(Self.escape(agentId))/messages/\(Self.escape(messageId))/tools/\(Self.escape(id))"
+        let tool = try await decode(Response.self, "GET", path).tool
+        guard tool.type == "tool_call", tool.id == id else { throw AgentClientError.invalidResponse }
+        return tool
     }
 
     /// One tool call's whole block, raw data included: the run `before`
@@ -417,6 +709,24 @@ public final class AgentClient: Sendable {
         try await decode(JSONValue.self, "GET", "/v0/usage")
     }
 
+    /// Whether the server makes draft tasks (`capabilities.taskDrafts`):
+    /// new work is then a draft task from the moment it opens.
+    public func servesTaskDrafts() async -> Bool {
+        (try? await served())?["capabilities"]?["taskDrafts"]?.boolValue == true
+    }
+
+    /// Whether the server makes private tasks (`capabilities.privateTasks`):
+    /// new work offers Private.
+    public func servesPrivateTasks() async -> Bool {
+        (try? await served())?["capabilities"]?["privateTasks"]?.boolValue == true
+    }
+
+    /// Whether the server makes private tasks, from the health already had;
+    /// nil before it is (`servesPrivateTasks` asks).
+    public var knownToServePrivateTasks: Bool? {
+        servedHealth.known.map { $0["capabilities"]?["privateTasks"]?.boolValue == true }
+    }
+
     /// Whether the server keeps a daily history (`capabilities.dailyUsage`).
     public func servesDailyUsage() async throws -> Bool {
         try await served()["capabilities"]?["dailyUsage"]?.boolValue == true
@@ -443,14 +753,17 @@ public final class AgentClient: Sendable {
     /// Always steering, as desktop sends: mid-turn it is taken at the next
     /// boundary rather than waiting behind the run; idle, it starts one.
     /// `progress` hears each image's share written, in order, as the body goes out.
-    /// `files` are `file` blocks naming attachments already uploaded.
+    /// `files` are `file` blocks naming attachments already uploaded;
+    /// `forward` a channel message sent on with it, of which `text`, which
+    /// may then be empty, is the comment.
+    /// `mode` is left out only to an automaton's own agent (API.md, "Automata").
     public func sendMessage(_ agentId: String, id: String, text: String, images: [(mimeType: String, data: Data)], files: [JSONValue] = [], toolRequest: AgentWire.ToolCallRequest? = nil,
-        mode: AgentWire.Mode, progress: (@Sendable ([Double]) -> Void)? = nil) async throws {
+        forward: MessagingWire.ForwardSource? = nil, replyToId: String? = nil, mode: AgentWire.Mode?, progress: (@Sendable ([Double]) -> Void)? = nil) async throws {
         guard images.allSatisfy({ $0.data.count <= AttachmentRules.maxInlineImageBytes }),
               images.reduce(0, { $0 + $1.data.count }) <= AttachmentRules.maxInlineImageTotalBytes else {
             throw AttachmentRules.invalid("Inline images exceed the model's image limit.")
         }
-        let caption = text.isEmpty && !images.isEmpty ? (images.count == 1 ? "Attached image." : "Attached images.") : text
+        let caption = text.isEmpty && !images.isEmpty && forward == nil ? (images.count == 1 ? "Attached image." : "Attached images.") : text
         var object: [String: JSONValue] = [
             "id": .string(id), "text": .string(caption), "delivery": .string("steer"),
             "clientMetadata": .object(["composer": .string("mobile")]),
@@ -462,7 +775,12 @@ public final class AgentClient: Sendable {
                 .object(["type": .string("image"), "mimeType": .string($0.0.mimeType), "data": .string($0.1)])
             } + files + (toolRequest.map { [$0.json] } ?? []))
         }
-        object["mode"] = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(mode))
+        if let replyToId {
+            guard forward == nil else { throw AgentClientError.invalidResponse }
+            object["replyToId"] = .string(replyToId)
+        }
+        if let forward { object["forward"] = forward.json }
+        if let mode { object["mode"] = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(mode)) }
         // Only to a computer that takes it: an older one refuses the whole send.
         if let deviceId = environment.sendingDeviceId { object["deviceId"] = .string(deviceId) }
         let path = "/v0/agents/\(Self.escape(agentId))/send"
@@ -480,6 +798,21 @@ public final class AgentClient: Sendable {
         let ranges = UploadRanges(body: body, encoded: encoded)
         progress(ranges.shares(sent: 0))
         _ = try await send("POST", path, raw: body, category: category, sent: { progress(ranges.shares(sent: $0)) })
+    }
+
+    /// A sticker is a message of its own: no words and no other block. The
+    /// server makes the image and its description from `stickerId`.
+    func sendSticker(_ agentId: String, id: String, stickerId: String, replyToId: String? = nil, mode: AgentWire.Mode?) async throws {
+        var object: [String: JSONValue] = [
+            "id": .string(id), "text": .string(""), "delivery": .string("steer"),
+            "clientMetadata": .object(["composer": .string("mobile")]),
+            "content": .array([.object(["type": .string("sticker"), "stickerId": .string(stickerId)])]),
+        ]
+        if let replyToId { object["replyToId"] = .string(replyToId) }
+        if let mode { object["mode"] = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(mode)) }
+        if let deviceId = environment.sendingDeviceId { object["deviceId"] = .string(deviceId) }
+        let body = JSONValue.object(object)
+        _ = try await sendingSticker { try await send("POST", "/v0/agents/\(Self.escape(agentId))/send", json: body) }
     }
 
     /// Runs one slash command on the module that offers it
@@ -580,10 +913,20 @@ public final class AgentClient: Sendable {
         _ = try await send("POST", "/v0/agents/\(Self.escape(agentId))/read", json: .object([:]))
     }
 
+    /// Message images are returned whole. Attachments and tool media also support ranges.
+    public func media(_ agentId: String, item: Media, range: ClosedRange<Int>? = nil) async throws -> HTTP1Response {
+        if let blob = item.imageBlob {
+            return try await send("GET", "/v0/agents/\(Self.escape(agentId))/messages/\(Self.escape(item.toolCallId))/images/\(Self.escape(blob))", category: .picture)
+        }
+        let category: RequestCategory = item.isVisual && !item.isVideo ? .picture : .file
+        if let id = item.attachment { return try await attachment(agentId, id: id, range: range, category: category) }
+        return try await media(agentId, toolCallId: item.toolCallId, index: item.index, range: range, category: category)
+    }
+
     /// A media item's bytes, whole or one range of them.
-    public func media(_ agentId: String, toolCallId: String, index: Int, range: ClosedRange<Int>? = nil) async throws -> HTTP1Response {
+    public func media(_ agentId: String, toolCallId: String, index: Int, range: ClosedRange<Int>? = nil, category: RequestCategory = .file) async throws -> HTTP1Response {
         let headers = range.map { ["Range": "bytes=\($0.lowerBound)-\($0.upperBound)"] } ?? [:]
-        return try await send("GET", "/v0/agents/\(Self.escape(agentId))/tool-calls/\(Self.escape(toolCallId))/media/\(index)", headers: headers, category: .file)
+        return try await send("GET", "/v0/agents/\(Self.escape(agentId))/tool-calls/\(Self.escape(toolCallId))/media/\(index)", headers: headers, category: category)
     }
 
     // MARK: Sidebar proposals
@@ -603,6 +946,14 @@ public final class AgentClient: Sendable {
     public func declineSidebarProposal(_ artifactId: String, mutationId: String) async throws -> AgentWire.SidebarProposal {
         struct Answer: Decodable { let proposal: AgentWire.SidebarProposal }
         return try await decode(Answer.self, "POST", "/v0/spaces/sidebar/proposals/\(Self.escape(artifactId))/decline", json: .object(["mutationId": .string(mutationId)])).proposal
+    }
+
+    // MARK: Link previews
+
+    /// What a Happy Cloud server read about a web link
+    /// (`GET /v0/link-previews?url=`); `LinkPreview.read` takes it.
+    public func linkPreview(_ url: String) async throws -> JSONValue {
+        try await decode(JSONValue.self, "GET", "/v0/link-previews?url=\(Self.escape(url))")
     }
 
     // MARK: Artifacts
@@ -701,7 +1052,7 @@ public final class AgentClient: Sendable {
     /// A daemon-relative image such as a bot's avatar.
     public func image(_ path: String) async throws -> Data {
         guard path.hasPrefix("/v0/") else { throw AgentClientError.invalidResponse }
-        return try await send("GET", path, category: .file).body
+        return try await send("GET", path, category: .picture).body
     }
 
     // MARK: Events
@@ -710,24 +1061,41 @@ public final class AgentClient: Sendable {
     /// `hello`; the stream ends when the connection does, or when nothing,
     /// not even a heartbeat, has come for `silence`.
     public func events(after cursor: String?, resetOnSilence: Bool = true) async throws -> AsyncThrowingStream<ServerSentEvent, Error> {
-        var headers: [String: String] = [:]
+        try await events(after: cursor, resetOnSilence: resetOnSilence, onQuiet: nil)
+    }
+
+    func events(after cursor: String?, resetOnSilence: Bool, onHeartbeat: (@Sendable () async -> Void)? = nil, onQuiet: (@Sendable () async -> Void)?) async throws -> AsyncThrowingStream<ServerSentEvent, Error> {
+        let path = "/v0/events/stream"
+        var headers = Self.messageHeaders(path, [:])
         if let cursor { headers["Last-Event-ID"] = cursor }
-        let response = try await transport.stream(path: "/v0/events/stream", credential: token, headers: headers)
+        // The first stream opens alongside home. Cloud servers ignoring
+        // this option send full events, which are read the same way.
+        var response = try await transport.stream(path: cluster ? path + "?toolData=summary" + toolView : path, credential: token, headers: headers)
+        if cluster, [400, 404, 422].contains(response.status) {
+            response = try await transport.stream(path: path, credential: token, headers: headers)
+        }
         if response.status == 401 { throw AgentClientError.revoked }
         guard response.status == 200 else { throw AgentClientError.status(response.status, code: nil, message: nil) }
         let body = response.body
         let transport = transport
+        let policy = eventLiveness
         return AsyncThrowingStream { continuation in
             let reader = Task {
                 var parser = ServerSentEventParser()
+                var opened = false
                 let heard = Heard()
-                let watchdog = Self.watch(continuation, transport: transport, heard: heard, resetOnSilence: resetOnSilence)
+                let watchdog = Self.watch(continuation, transport: transport, heard: heard, resetOnSilence: resetOnSilence, policy: policy, onQuiet: onQuiet)
                 defer { watchdog.cancel() }
                 do {
                     for try await bytes in body {
                         heard.now()
                         RadioWake.shared.noted()
-                        for frame in parser.append(bytes) { continuation.yield(frame) }
+                        for frame in parser.append(bytes) {
+                            if !opened, frame.event == "hello" { opened = true }
+                            continuation.yield(frame)
+                        }
+                        // Beside the stream: a busy listener holds back no frame.
+                        if opened, parser.heardComment, let onHeartbeat { Task { await onHeartbeat() } }
                     }
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
@@ -736,10 +1104,15 @@ public final class AgentClient: Sendable {
         }
     }
 
-    /// The daemon writes a heartbeat every 15 seconds. A computer whose
-    /// daemon restarted or went to sleep never closes the tunnel's stream,
-    /// so this long without a byte means it is gone, and so is the tunnel.
-    static let silence: Duration = .seconds(40)
+    /// Set by the account, independent of endpoint, auth and metrics wrappers.
+    struct EventLiveness: Sendable, Equatable {
+        let probeAfter: Duration?
+        let silence: Duration
+        static let standard = Self(probeAfter: nil, silence: .seconds(40))
+        // Cloud comments every 15 s. Race one replacement after a missed beat
+        // plus jitter, then close a silent pair at the two-beat deadline.
+        static let cloud = Self(probeAfter: .seconds(20), silence: .seconds(32))
+    }
 
     /// When the stream last brought bytes.
     private final class Heard: @unchecked Sendable {
@@ -752,12 +1125,19 @@ public final class AgentClient: Sendable {
     /// One sleeper for the stream's life, woken at the silence deadline and
     /// put back to sleep if bytes came meanwhile: not a task made and
     /// cancelled for every chunk.
-    private static func watch(_ continuation: AsyncThrowingStream<ServerSentEvent, Error>.Continuation, transport: any AgentTransport, heard: Heard, resetOnSilence: Bool) -> Task<Void, Never> {
+    private static func watch(_ continuation: AsyncThrowingStream<ServerSentEvent, Error>.Continuation, transport: any AgentTransport, heard: Heard, resetOnSilence: Bool,
+                              policy: EventLiveness, onQuiet: (@Sendable () async -> Void)?) -> Task<Void, Never> {
         Task {
+            var probed: ContinuousClock.Instant?
             while true {
-                let due = heard.lastHeard + silence
-                guard (try? await Task.sleep(until: due, clock: .continuous)) != nil else { return }
-                if ContinuousClock.now >= heard.lastHeard + silence { break }
+                let last = heard.lastHeard
+                let probe = onQuiet != nil && probed != last ? policy.probeAfter : nil
+                let due = last + (probe ?? policy.silence)
+                guard (try? await Task.sleep(until: due, tolerance: .milliseconds(100), clock: .continuous)) != nil else { return }
+                guard last == heard.lastHeard else { continue }
+                if ContinuousClock.now >= last + policy.silence { break }
+                probed = last
+                await onQuiet?()
             }
             if resetOnSilence { await transport.reset(.realtime) }
             continuation.finish(throwing: PairingError.unavailable)
@@ -770,7 +1150,7 @@ public final class AgentClient: Sendable {
 }
 
 /// The task, workspace and conversation a client names for a new task.
-public struct Identity: Equatable, Sendable {
+public struct Identity: Codable, Equatable, Sendable {
     public let taskId: String
     public let workspaceId: String
     public let agentId: String
@@ -784,7 +1164,14 @@ extension AgentConnections {
     /// A client for a paired device, sharing nothing with its identity refresh.
     public func agentClient(for accountID: String, startup: StartupLink? = nil) -> AgentClient? {
         guard let credential = credential(for: accountID) else { return nil }
-        return AgentClient(transport: transport(credential, for: accountID, startup: startup), token: credential.deviceToken, signsIn: credential.signIn != nil)
+        let cluster = HappyCloud.isCloud(server(for: accountID))
+        let client = AgentClient(transport: transport(credential, for: accountID, startup: startup), token: credential.deviceToken, signsIn: credential.signIn != nil,
+                                 cluster: cluster, eventLiveness: cluster ? .cloud : .standard, clientId: ClientToolsStore.processClientId,
+                                 device: environment?.deviceId)
+        client.pushClears.listen { [weak self] agentId, notificationIds in
+            Task { @MainActor in self?.pushesCleared(on: accountID, agentId: agentId, notificationIds: notificationIds) }
+        }
+        return client
     }
 }
 
@@ -798,14 +1185,24 @@ final class ServedHealth: @unchecked Sendable {
     private var followed = false
     private var ended = false
     private var health: JSONValue?
+    private var servesChatBootstrap = false
+    /// What the computer last said when asked, no engine having told.
+    private var asked: JSONValue?
     private var waiting: [CheckedContinuation<JSONValue?, Error>] = []
 
     func follow() { lock.withLock { followed = true } }
 
-    func take(_ health: JSONValue?) {
+    /// The health already had, without asking.
+    var known: JSONValue? { lock.withLock { health } }
+    var chatBootstrap: Bool { lock.withLock { servesChatBootstrap } }
+    /// `known`, else what it last answered.
+    var said: JSONValue? { lock.withLock { health ?? asked } }
+
+    func take(_ health: JSONValue?, chatBootstrap: Bool = false) {
         let health = health ?? .object([:])
         let waiters = lock.withLock {
             self.health = health
+            servesChatBootstrap = chatBootstrap
             defer { waiting = [] }
             return waiting
         }
@@ -847,7 +1244,7 @@ final class ServedHealth: @unchecked Sendable {
         let (known, follows, over) = lock.withLock { (health, followed, ended) }
         if let known { return known }
         guard !over else { throw CancellationError() }
-        guard follows else { return try await ask() }
+        guard follows else { return try await answered(ask) }
         let taken: JSONValue? = try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<JSONValue?, Error>) in
             lock.withLock {
                 if let health { waiter.resume(returning: health) }
@@ -857,7 +1254,13 @@ final class ServedHealth: @unchecked Sendable {
             }
         }
         if let taken { return taken }
-        return try await ask()
+        return try await answered(ask)
+    }
+
+    private func answered(_ ask: () async throws -> JSONValue) async throws -> JSONValue {
+        let value = try await ask()
+        lock.withLock { asked = value }
+        return value
     }
 }
 
@@ -866,6 +1269,34 @@ public final class ChatReads: @unchecked Sendable {
     private let lock = NSLock()
     private var reading = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var warming = false
+    private var queued: [CheckedContinuation<Void, Never>] = []
+    @TaskLocal static var speculative = false
+
+    /// The sidebar starts one at a time. A stream reset can also wake
+    /// several kept conversations together. Serialize those reads too,
+    /// without ever making an open, a picture or a sync stage wait on us.
+    func warm<T: Sendable>(_ read: @Sendable () async throws -> T) async throws -> T {
+        await withCheckedContinuation { waiter in
+            lock.withLock { queued.append(waiter) }
+            startNext()
+        }
+        defer {
+            lock.withLock { warming = false }
+            startNext()
+        }
+        try Task.checkCancellation()
+        return try await Self.$speculative.withValue(true, operation: read)
+    }
+
+    private func startNext() {
+        let next: CheckedContinuation<Void, Never>? = lock.withLock {
+            guard !warming, reading == 0, !queued.isEmpty else { return nil }
+            warming = true
+            return queued.removeFirst()
+        }
+        next?.resume()
+    }
 
     public func began() { lock.withLock { reading += 1 } }
 
@@ -877,6 +1308,7 @@ public final class ChatReads: @unchecked Sendable {
             return waiting
         }
         for waiter in waiters { waiter.resume() }
+        startNext()
     }
 
     /// Returns once no chat history read is on its way.

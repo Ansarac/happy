@@ -8,29 +8,24 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/**
- * Happy Cloud's two kinds of bot (happy-cluster's bot `kind`), apart from
- * `isAdmin`: [Shared] is one conversation that only the team's owners
- * receive, which home lists among its places; [Personal] is a definition
- * every member talks to in a conversation of their own (the bot's `agent`
- * is the caller's), listed under Bots. A Happy Agent daemon sends no kind,
- * and its bots are listed as before.
- */
-enum class BotKind(val wire: String) {
-    Shared("shared"),
-    Personal("personal");
-
-    companion object {
-        /** [bot]'s kind; null for none or one this build doesn't know, which is listed as a bot. */
-        fun of(bot: JsonObject): BotKind? = bot.string("kind")?.let { kind -> entries.firstOrNull { it.wire == kind } }
-
-        /** Whether [bot] carries a kind at all, known or not: only Happy Cloud sends one. */
-        fun carried(bot: JsonObject): Boolean = bot.string("kind") != null
-    }
-}
-
 /** The caller may change [bot]'s name, picture and instructions (`editable`); absent is no. */
 fun botEditable(bot: JsonObject): Boolean = (bot["editable"] as? JsonPrimitive)?.booleanOrNull == true
+
+/**
+ * The caller may rename [bot] and change or remove its picture (`canRename`,
+ * docs/sidebar-folders-mentions-presence.md §7: "same as renaming"); absent is no.
+ */
+fun botCanRename(bot: JsonObject): Boolean = (bot["canRename"] as? JsonPrimitive)?.booleanOrNull == true
+
+/**
+ * Whether the caller may change [bot]'s picture: the server's `canEdit` (`capabilities.entityCanEdit`)
+ * where it says it, else, on an older server, whether it may rename it or edit it.
+ */
+fun botCanEditPicture(bot: JsonObject): Boolean =
+    (bot["canEdit"] as? JsonPrimitive)?.booleanOrNull ?: (botCanRename(bot) || botEditable(bot))
+
+/** Whether [bot]'s Edit is the caller's at all: its picture or its name ([botCanRename]); greyed only when neither. */
+fun botCanEdit(bot: JsonObject): Boolean = botCanEditPicture(bot) || botCanRename(bot)
 
 /**
  * A bot's name and instructions as being edited, over what the bot last
@@ -120,6 +115,10 @@ class BotEditor(private val client: AgentClient, private val botId: String) {
 
     suspend fun setAvatar(jpeg: ByteArray, version: String): JsonObject =
         retried(version) { current -> client.sendBytes("PUT", "$path/avatar", jpeg, mapOf("Content-Type" to "image/jpeg", "If-Match" to current)).text }
+
+    /** A built-in icon or a re-tint, as tasks' (`capabilities.entityPictures`). */
+    suspend fun setIcon(look: EntityIconLook, version: String): JsonObject =
+        retried(version) { current -> EntityAvatarChange.send(client, "$path/avatar", EntityAvatarChange.Icon(look), mapOf("If-Match" to current)).text }
 
     suspend fun removeAvatar(version: String): JsonObject =
         retried(version) { current -> client.send("DELETE", "$path/avatar", headers = mapOf("If-Match" to current)).text }

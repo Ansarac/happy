@@ -21,6 +21,7 @@ struct SidebarItemDrawing: Drawing, Equatable {
     var frame: SidebarLayout.Frame
     var selected: Bool
     var dark: Bool
+    var theme: CustomTheme? = nil
     /// The screen's pixels per point, for whole-pixel text boxes.
     var displayScale: CGFloat
 
@@ -30,11 +31,22 @@ struct SidebarItemDrawing: Drawing, Equatable {
     /// minute; drawn again for that, it would be measured and drawn anew
     /// for nothing.
     static func == (a: Self, b: Self) -> Bool {
-        a.frame == b.frame && a.selected == b.selected && a.dark == b.dark && a.displayScale == b.displayScale
+        a.frame == b.frame && a.selected == b.selected && a.dark == b.dark && a.theme == b.theme && a.displayScale == b.displayScale
             && a.row.kind == b.row.kind && a.row.label == b.row.label && a.row.unread == b.row.unread
             && a.row.isNew == b.row.isNew && a.row.status == b.row.status && a.row.collapsed == b.row.collapsed
             && a.row.hasHiddenSessions == b.row.hasHiddenSessions && a.row.lineChanges == b.row.lineChanges
             && a.row.targetKind == b.row.targetKind && a.row.count == b.row.count && a.row.detail == b.row.detail
+            && a.row.isDraft == b.row.isDraft && a.row.isPlaceholder == b.row.isPlaceholder
+            && a.row.badge == b.row.badge && a.row.formAlert == b.row.formAlert
+            && (a.row.kind != .split || a.halfTitles == b.halfTitles)
+    }
+
+    /// What a split's row draws of its two items: their marks and badges are views.
+    private struct HalfTitle: Equatable {
+        var label: String, bold: Bool, placeholder: Bool, hasBadge: Bool
+    }
+    private var halfTitles: [HalfTitle] {
+        row.tiles.map { HalfTitle(label: $0.label, bold: $0.unread || $0.isNew, placeholder: $0.isPlaceholder, hasBadge: SidebarTileView.hasBadge($0)) }
     }
 
     #if DEBUG
@@ -53,7 +65,7 @@ struct SidebarItemDrawing: Drawing, Equatable {
         UIGraphicsPushContext(context)
         defer { UIGraphicsPopContext() }
         // The tokens' dynamic colours resolve for this row's appearance.
-        UITraitCollection(userInterfaceStyle: dark ? .dark : .light).performAsCurrent { drawContent() }
+        UITraitCollection.appearance(dark: dark, theme: theme).performAsCurrent { drawContent() }
     }
 
     private func drawContent() {
@@ -75,19 +87,38 @@ struct SidebarItemDrawing: Drawing, Equatable {
             if row.collapsed != nil, let glyph = frame.chevronGlyph {
                 Self.drawGlyph(chevron(GroupedSidebarMetrics.headingGlyph), color: UIColor(Palette.settingsSecondary), in: glyph)
             }
+            if let add = frame.add {
+                let side = GroupedSidebarMetrics.headingAddGlyph
+                Self.drawGlyph(glyph("add", size: side), color: UIColor(Palette.settingsSecondary),
+                               in: CGRect(x: add.midX - side / 2, y: add.midY - side / 2, width: side, height: side))
+            }
+            return
+        case .split:
+            // Each half's title; its mark and badge are views (`SidebarTileView`).
+            for (index, half) in zip(row.tiles.indices, SidebarSplitLayout.halves(in: frame.box, scale: displayScale)) {
+                let named = row.tiles[index]
+                let ink = UIColor(named.unread || named.isNew ? Palette.rowTextActive : Palette.rowText)
+                SidebarTypography.draw(Self.title(named, ink: ink, weight: .medium, size: SidebarSplitLayout.nameSize),
+                                       in: SidebarSplitLayout.name(in: half, leading: index == 0, hasBadge: SidebarTileView.hasBadge(named)), scale: displayScale)
+            }
             return
         default:
             break
         }
         SidebarTypography.draw(title, in: frame.label, scale: displayScale)
-        if let detail = row.detail, let box = frame.detail {
+        if let alert = row.formAlert, let box = frame.detail {
+            FormListBadge.drawLabel(alert, in: box, scale: displayScale)
+        } else if let detail = row.detail, let box = frame.detail {
             let line = NSAttributedString(string: detail, attributes: [
                 .font: Fonts.ui(.regular, size: GroupedSidebarMetrics.detailSize), .foregroundColor: UIColor(Palette.settingsSecondary),
             ])
             Self.drawLine(line, in: box, scale: displayScale)
         }
         if let box = frame.lineChanges {
-            if let count = row.count { SidebarLineChanges.draw(count: count, in: box, scale: displayScale) }
+            if let alert = row.formAlert { FormListBadge.draw(alert, in: box, scale: displayScale) }
+            else if row.isDraft { SidebarLineChanges.drawDraft(in: box, scale: displayScale) }
+            else if row.badge.isCapsule { MessagingBadge.draw(row.badge, in: box, scale: displayScale) }
+            else if let count = row.count { SidebarLineChanges.draw(count: count, in: box, scale: displayScale) }
             else { SidebarLineChanges.draw(row.lineChanges, in: box, scale: displayScale) }
         }
         if (row.kind == .space || row.kind == .session) && row.collapsed != nil, let glyph = frame.chevronGlyph {
@@ -105,8 +136,19 @@ struct SidebarItemDrawing: Drawing, Equatable {
     }
 
     private func title(_ ink: UIColor) -> NSAttributedString {
-        let font = Fonts.ui(row.unread || row.isNew ? .bold : selected ? .semiBold : .medium, size: Metrics.labelSize)
-        return NSAttributedString(string: row.label, attributes: [.font: font, .foregroundColor: ink])
+        Self.title(row, ink: ink, weight: selected ? .semiBold : .medium, size: Metrics.labelSize)
+    }
+
+    /// A row's title as it rests, for the short row a finger carries.
+    static func shortTitle(_ row: Row) -> NSAttributedString {
+        title(row, ink: UIColor(row.unread || row.isNew ? Palette.rowTextActive : Palette.rowText), weight: .medium, size: Metrics.labelSize)
+    }
+
+    private static func title(_ row: Row, ink: UIColor, weight: Fonts.Weight, size: CGFloat) -> NSAttributedString {
+        let font = Fonts.ui(row.unread || row.isNew ? .bold : weight, size: size)
+        // A placeholder ("New Tab") is italic and muted, in the same box.
+        guard row.isPlaceholder else { return NSAttributedString(string: row.label, attributes: [.font: font, .foregroundColor: ink]) }
+        return NSAttributedString(string: row.label, attributes: [.font: Fonts.italic(font), .foregroundColor: UIColor(Palette.settingsSecondary)])
     }
 
     // MARK: Shimmer
@@ -130,9 +172,9 @@ struct SidebarItemDrawing: Drawing, Equatable {
         UIGraphicsPushContext(context)
         defer { UIGraphicsPopContext() }
         let ground = selected ? Palette.groupedCellHighlight : Palette.groupedCard
-        let band = Shimmer.highlight(.sheen, ink: titleInk, ground: ground)
+        let band = Shimmer.highlight(.sheen, ink: titleInk.applying(theme), ground: ground.applying(theme))
         let ink = UIColor(dark ? band.dark : band.light)
-        UITraitCollection(userInterfaceStyle: dark ? .dark : .light).performAsCurrent {
+        UITraitCollection.appearance(dark: dark, theme: theme).performAsCurrent {
             SidebarTypography.draw(title(ink), in: CGRect(origin: .zero, size: frame.label.size), scale: displayScale)
         }
     }
@@ -155,8 +197,9 @@ struct SidebarItemDrawing: Drawing, Equatable {
         case .waiting:
             Self.drawGlyph(glyph("clock", size: Metrics.clockGlyph), color: UIColor(Palette.rowText), in: trailing)
         case .working, .none:
-            guard row.isNew else { return }
-            UIColor(Palette.rowNewDot).setFill()
+            // A new row's dot, or a channel marked unread in the unread count's red.
+            guard row.isNew || row.badge == .dot else { return }
+            UIColor(row.badge == .dot ? Palette.badgeMentionFill : Palette.rowNewDot).setFill()
             let dot = CGRect(x: trailing.midX - Metrics.newDot / 2, y: trailing.midY - Metrics.newDot / 2, width: Metrics.newDot, height: Metrics.newDot)
             UIBezierPath(ovalIn: dot).fill()
         }

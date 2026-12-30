@@ -25,9 +25,6 @@ public struct Snapshot: Equatable, Sendable {
     /// (`ChatPrefill`); nil until the bots have been read, or where the
     /// account has no Chief of Staff running.
     public var happyAgentId: String?
-    /// The person's own Joy's conversation ("Your Joy" on Happy Cloud);
-    /// nil until the bots have been read, or where there is none.
-    public var joyAgentId: String?
     /// The bots' own conversations, by agent id.
     public var botAgentIds: Set<String> = []
     /// The person's V2 setting, which runs Prioritizing; nil until read.
@@ -115,18 +112,29 @@ public actor Store {
     /// The bots, tasks and Surfaces as the account's bootstrap has them
     /// (`SyncEngine`), which never reads them here: what references name.
     private var bootstrapped: (owners: [JSONValue], surfaces: [AgentWire.Surface])?
+    private var bootstrappedBots: Set<String> = []
     private var agents = Agents()
     /// Artifact titles references asked for, as read; and those being read.
     private var artifactTitles: [String: References.Artifact] = [:]
-    private var artifactPages: [String: References.Page] = [:]
     private var artifactApps: [String: Int] = [:]
-    private var artifactGenUI: [String: References.GenUI] = [:]
+    private var artifactPreviews: [String: References.Preview] = [:]
     private var artifactReads: Set<String> = []
-    /// People messages mention, as named, and those being read; the person reading.
+    /// The web links people's messages show a card for, as read.
+    private var linkPreviews = LinkPreviewCache()
+    /// Agents messages name that the lists don't hold, as read by ID; those
+    /// being read; and those whose read failed, asked again when the stream opens.
+    private var agentsRead: [String: References.AgentRead] = [:]
+    private var agentReads: Set<String> = []
+    private var agentsUnread: Set<String> = []
+    /// People messages mention, as named, and those being read; those whose
+    /// read failed, asked again when the stream opens; the person reading.
     private var userNames: [String: String] = [:]
     private var userReads: Set<String> = []
     private var usersMissing: Set<String> = []
+    private var usersUnread: Set<String> = []
     private var me: String?
+    /// The channels the person is in, by ID, as named (`setChannels`).
+    private var channelNames: [String: String] = [:]
     private var places = Places()
     private var placesReload: Task<Void, Never>?
     /// Paused since the stream last opened (`externalOpening`).
@@ -138,6 +146,39 @@ public actor Store {
     /// A chat opened before its engine first asks for the stream is read
     /// after it, and home's read waits for it (`ChatsFirst`).
     public nonisolated let chatsFirst = ChatsFirst()
+
+    /// A single-use handoff from the first desktop read. A conversation
+    /// claims it *after* subscribing. News received before then, or a gap
+    /// beyond the page's cursor, requires a fresh page instead.
+    private struct Opening {
+        let agent: String
+        let stream: AsyncStream<AgentClient.Chat>
+        let continuation: AsyncStream<AgentClient.Chat>.Continuation
+        var missedBefore: String?
+    }
+    private var opening: Opening?
+
+    func expectOpening(_ agent: String?) -> AsyncStream<AgentClient.Chat>.Continuation? {
+        guard let agent else { return nil }
+        let (stream, continuation) = AsyncStream.makeStream(of: AgentClient.Chat.self)
+        opening = Opening(agent: agent, stream: stream, continuation: continuation)
+        return continuation
+    }
+
+    func takeOpening(_ agent: String) async -> AgentClient.Chat? {
+        guard let opening, opening.agent == agent else { return nil }
+        self.opening = nil
+        for await chat in opening.stream {
+            if let cursor = opening.missedBefore, (chat.bootstrap.cursor ?? "") < cursor { return nil }
+            return chat
+        }
+        return nil
+    }
+
+    private func discardOpening() {
+        opening?.continuation.finish()
+        opening = nil
+    }
     private var placesDirty = false
     /// When the bots and tasks were last read (~0.8 MB on a busy
     /// computer), and what came meanwhile that their read could not follow.
@@ -168,6 +209,15 @@ public actor Store {
         self.intents = intents
         self.labels = labels
         (updates, continuation) = AsyncStream.makeStream(of: Snapshot.self, bufferingPolicy: .bufferingNewest(1))
+        // The previews pages of messages carry are held as they come.
+        client.carriedLinkPreviews.listen { [weak self] values in
+            Task { await self?.linkPreviewsCarried(values) }
+        }
+    }
+
+    private func linkPreviewsCarried(_ values: [JSONValue]) {
+        guard linkPreviews.carried(values) else { return }
+        publish()
     }
 
     // MARK: Life
@@ -179,6 +229,7 @@ public actor Store {
     @discardableResult
     public func externalResync(loadSidebar: Bool) async -> Bool {
         resync(from: nil)
+        readUnread()
         snapshot.live = true
         if loadSidebar {
             await load()
@@ -207,7 +258,13 @@ public actor Store {
     /// `missedBefore`; what came before it, those following read again.
     /// Nil: it picked up where it left off and replays what they missed.
     public func externalOpened(missedBefore cursor: String?) {
+        opening?.missedBefore = cursor
         if let cursor { resync(from: cursor) }
+        else {
+            // Some feeds also recheck access after a gapless resume.
+            for listener in typeListeners.values where listener.onResume { listener.continuation.yield(.resync(from: nil)) }
+        }
+        readUnread()
         snapshot.live = true
         publish()
     }
@@ -228,14 +285,25 @@ public actor Store {
 
     /// The bots, tasks and Surfaces from the account's bootstrap, kept
     /// current by its stream, for references to name and open.
-    public func externalDirectory(owners: [JSONValue], surfaces: [AgentWire.Surface]) {
-        guard bootstrapped?.owners != owners || bootstrapped?.surfaces != surfaces else { return }
+    /// `bots` names the bots' conversations among them.
+    public func externalDirectory(owners: [JSONValue], surfaces: [AgentWire.Surface], bots: Set<String> = []) {
+        guard bootstrapped?.owners != owners || bootstrapped?.surfaces != surfaces || bootstrappedBots != bots else { return }
         bootstrapped = (owners, surfaces)
+        bootstrappedBots = bots
         publish()
     }
 
-    public func externalEvent(_ envelope: JSONValue) {
+    public func externalEvent(_ envelope: JSONValue, sidebarOnly: Bool = false) {
+        if let opening, let type = envelope["type"]?.stringValue,
+           envelope["payload"]?["agentId"]?.stringValue == opening.agent || type.hasPrefix("question.") ||
+           type == "agent.created" || type.hasPrefix("task.") || ServerDocument.movesAccess(type) { discardOpening() }
         hand(envelope)
+        // SyncEngine supplies references from the compact sidebar. A
+        // retitling outside this store's own places cannot change them.
+        if sidebarOnly, envelope["type"] == .string("task.updated"), let payload = envelope["payload"],
+           let id = payload["taskId"]?.stringValue, let changes = payload["changes"]?.objectValue,
+           changes.keys.allSatisfy(HomeEvent.presentationFields.contains), heldEvents == nil, placesHeld == nil,
+           !tasks.contains(where: { $0["id"]?.stringValue == id }) { return }
         receive(envelope)
     }
 
@@ -244,7 +312,7 @@ public actor Store {
     /// follower, for every word an agent writes.
     private func hand(_ envelope: JSONValue) {
         let payload = envelope["payload"]
-        if let key = payload?["agentId"]?.stringValue ?? payload?["surfaceId"]?.stringValue ?? payload?["todo"]?["surfaceId"]?.stringValue {
+        if let key = payload?["agentId"]?.stringValue ?? payload?["vaultId"]?.stringValue ?? payload?["surfaceId"]?.stringValue ?? payload?["todo"]?["surfaceId"]?.stringValue {
             for id in keyed[key] ?? [] { listeners[id]?.continuation.yield(.event(envelope)) }
         }
         guard let type = envelope["type"]?.stringValue, !prefixed.isEmpty else { return }
@@ -281,6 +349,7 @@ public actor Store {
     /// Closes the events stream while the app is in the background; what
     /// shows stays, and `start` resumes from the last cursor.
     public func pause() {
+        discardOpening()
         pausedSinceOpening = true
         following?.cancel(); following = nil
         // Kept now rather than after the app may have been closed.
@@ -297,6 +366,7 @@ public actor Store {
     }
 
     public func stop() async {
+        discardOpening()
         await flush()
         following?.cancel(); following = nil
         loading?.cancel(); loading = nil
@@ -382,7 +452,7 @@ public actor Store {
         }
     }
 
-    private var typeListeners: [UUID: (prefixes: [String], wanted: (@Sendable (JSONValue) -> Bool)?, continuation: AsyncStream<ConversationEvent>.Continuation)] = [:]
+    private var typeListeners: [UUID: (prefixes: [String], onResume: Bool, wanted: (@Sendable (JSONValue) -> Bool)?, continuation: AsyncStream<ConversationEvent>.Continuation)] = [:]
 
     /// Every event whose type starts with one of `prefixes`, for what no
     /// conversation or Surface key names. A prefix ends at a dot
@@ -390,13 +460,20 @@ public actor Store {
     /// found by key (`prefixes(of:)`). `wanted`, when given, picks among
     /// them here, so what isn't wanted isn't handed over at all. `resync`
     /// as above.
-    public func events(matching prefixes: [String], wanted: (@Sendable (JSONValue) -> Bool)? = nil) -> AsyncStream<ConversationEvent> {
+    public func events(matching prefixes: [String], onResume: Bool = false, wanted: (@Sendable (JSONValue) -> Bool)? = nil) -> AsyncStream<ConversationEvent> {
         let id = UUID()
         let (stream, continuation) = AsyncStream.makeStream(of: ConversationEvent.self)
-        typeListeners[id] = (prefixes, wanted, continuation)
+        typeListeners[id] = (prefixes, onResume, wanted, continuation)
         for prefix in prefixes { prefixed[prefix, default: []].insert(id) }
         continuation.onTermination = { [weak self] _ in Task { await self?.unlisten(id) } }
         return stream
+    }
+
+    /// Subscribe and learn in the same actor turn whether the opening
+    /// hello will yield a resync. A later reconnect always needs a read.
+    public func accountEvents() -> (events: AsyncStream<ConversationEvent>, awaitingOpen: Bool) {
+        let changes = Onboarding.refreshEvents + Permissions.refreshEvents + [NotificationConsent.event]
+        return (events(matching: changes, onResume: true), !snapshot.live)
     }
 
     /// Subscription ownership diagnostics: one listener may name several prefixes.
@@ -424,7 +501,7 @@ public actor Store {
             async let bots = client.bots()
             async let tasks = client.tasks()
             async let setting = client.userSetting(Self.settingKey)
-            async let surfaceList = client.surfaces()
+            async let surfaceList = client.catalog()
             async let profile = client.profileUser()
             let answer = try await sidebar
             let (botList, taskList) = try await (bots, tasks)
@@ -456,9 +533,8 @@ public actor Store {
             heldEvents = nil
             // What changed while away is read again when next asked for.
             artifactTitles = [:]
-            artifactPages = [:]
             artifactApps = [:]
-            artifactGenUI = [:]
+            artifactPreviews = [:]
             for event in pending { receive(event) }
             publish()
             keeping?.cancel()
@@ -576,50 +652,59 @@ public actor Store {
         Task {
             for id in wanted {
                 let read: References.Artifact?
-                var page: References.Page?
                 var app: Int?
-                var genUI: References.GenUI?
+                var preview: References.Preview?
                 do {
                     let object = try await client.artifact(id)
                     read = References.artifact(object)
-                    page = References.page(object)
-                    // An app is never run inline, so a page waits for its
-                    // start to say it isn't one; unread, it shows as before.
+                    preview = References.preview(object)
+                    // An app's card opens it full screen; unread, it is a plain card.
                     if let entry = References.entry(object),
                        (try? await client.artifactPage(id, version: entry.version, path: entry.path))?.mode == .app {
                         app = entry.version
-                    }
-                    if let version = References.genUIVersion(object) {
-                        genUI = await Self.genUI(client, artifactId: id, version: version)
                     }
                 } catch AgentClientError.status(404, _, _) {
                     read = .missing
                 } catch {
                     read = nil
                 }
-                await artifactRead(id, read, page: page, app: app, genUI: genUI)
+                await artifactRead(id, read, app: app, preview: preview)
             }
         }
     }
 
-    /// A `gen_ui` version's render document (`GenUIRenderDocument.path`),
-    /// read and parsed here, off the main thread, with the agent that made
-    /// the version; nil when the document can't be had. A version that
-    /// can't be read names no agent, and its actions that need one are
-    /// drawn disabled.
-    private static func genUI(_ client: AgentClient, artifactId: String, version: Int) async -> References.GenUI? {
-        async let read = try? client.artifactVersion(artifactId, version: version)
-        guard let data = try? await client.genUIRender(artifactId, version: version), let document = GenUIRenderDocument.parse(data) else { return nil }
-        return References.GenUI(version: version, document: document, origin: await read?.origin)
-    }
-
-    private func artifactRead(_ id: String, _ read: References.Artifact?, page: References.Page?, app: Int?, genUI: References.GenUI?) {
+    private func artifactRead(_ id: String, _ read: References.Artifact?, app: Int?, preview: References.Preview?) {
         artifactReads.remove(id)
         guard let read else { return }
         artifactTitles[id] = read
-        artifactPages[id] = page
         artifactApps[id] = app
-        artifactGenUI[id] = genUI
+        artifactPreviews[id] = preview
+        publish()
+    }
+
+    /// Reads the previews of web links in people's messages on screen,
+    /// each once (`LinkPreviewCache`), on a server signed in to only: a
+    /// paired computer keeps none. Failing, a link has no card, quietly.
+    public func readLinkPreviews(_ urls: [String]) {
+        guard client.signsIn else { return }
+        let now = Date()
+        let wanted = Array(Set(urls)).filter { linkPreviews.ask($0, now: now) }
+        guard !wanted.isEmpty else { return }
+        let client = client
+        for url in wanted {
+            Task {
+                do {
+                    let value = try await client.linkPreview(url)
+                    await linkPreviewRead(url, LinkPreview.read(url, value), failed: false)
+                } catch {
+                    await linkPreviewRead(url, nil, failed: true)
+                }
+            }
+        }
+    }
+
+    private func linkPreviewRead(_ url: String, _ preview: LinkPreview?, failed: Bool) {
+        guard linkPreviews.settle(url, preview, failed: failed) else { return }
         publish()
     }
 
@@ -639,24 +724,78 @@ public actor Store {
         let wanted = Array(Set(ids.filter { userNames[$0] == nil && !userReads.contains($0) && !usersMissing.contains($0) }))
         guard !wanted.isEmpty else { return }
         userReads.formUnion(wanted)
+        usersUnread.subtract(wanted)
         let client = client
         Task {
             var names: [String: String] = [:]
+            var answered: [String] = []
             for start in stride(from: 0, to: wanted.count, by: 100) {
                 let batch = Array(wanted[start..<min(start + 100, wanted.count)])
-                names.merge((try? await client.userNames(batch)) ?? [:]) { _, new in new }
+                guard let read = try? await client.userNames(batch) else { continue }
+                names.merge(read) { _, new in new }
+                answered += batch
             }
-            await usersRead(wanted, names)
+            await usersRead(wanted, answered: answered, names)
         }
     }
 
-    private func usersRead(_ asked: [String], _ names: [String: String]) {
+    /// `answered`: the IDs of the batches the server answered.
+    private func usersRead(_ asked: [String], answered: [String], _ names: [String: String]) {
         userReads.subtract(asked)
         // The reader's own name is the profile's; `/v0/users` may not hold it.
         for (id, name) in names where !name.isEmpty { userNames[id] = name }
-        // Omitted: no such person here. A failed read is asked again later.
-        if !names.isEmpty || asked.isEmpty { usersMissing.formUnion(asked.filter { userNames[$0] == nil }) }
+        // Left out of an answer: no such person here. A computer without
+        // people (standalone) answers no names, which marks no one; a batch
+        // that failed marks none of its IDs, which are asked again later.
+        if !names.isEmpty { usersMissing.formUnion(answered.filter { userNames[$0] == nil }) }
+        let answeredIds = Set(answered)
+        usersUnread.formUnion(asked.filter { !answeredIds.contains($0) && userNames[$0] == nil })
         publish()
+    }
+
+    /// Reads the agents messages name that the lists don't hold, once each:
+    /// there to open, private to the reader, or not there.
+    public func readAgents(_ ids: [String]) {
+        let wanted = Array(Set(ids.filter { agentsRead[$0] == nil && !agentReads.contains($0) }))
+        guard !wanted.isEmpty else { return }
+        agentReads.formUnion(wanted)
+        agentsUnread.subtract(wanted)
+        let client = client
+        Task {
+            for id in wanted {
+                let read: References.AgentRead?
+                do {
+                    let agent = try await client.agent(id)
+                    // An archived one is off the lists, and reads as they leave it.
+                    read = agent.isArchived ? .archived(title: agent.title ?? "") : .ready(title: agent.title ?? "")
+                } catch AgentClientError.status(403, let code, _) where code == "no_access" {
+                    read = .private
+                } catch AgentClientError.status(404, _, _) {
+                    // Servers before `no_access` answer this of a private one too.
+                    read = .missing
+                } catch {
+                    read = nil
+                }
+                await agentRead(id, read)
+            }
+        }
+    }
+
+    /// `read`: nil for a read that failed, asked again later.
+    private func agentRead(_ id: String, _ read: References.AgentRead?) {
+        agentReads.remove(id)
+        guard let read else {
+            agentsUnread.insert(id)
+            return
+        }
+        agentsRead[id] = read
+        publish()
+    }
+
+    /// The people and agents whose reads failed, asked again.
+    private func readUnread() {
+        readUsers(Array(usersUnread))
+        readAgents(Array(agentsUnread))
     }
 
     private func readProfile() {
@@ -747,10 +886,14 @@ public actor Store {
         case "task.membership.updated":
             guard let membership = payload["membership"] else { return }
             adoptMembership(membership)
-        case "task.removed":
+        case "task.removed", "task.deleted":
             // Deleted for good, its memberships with it, as home takes it
             // (`HomeEvent`); a read on its way may still hold it.
             guard let id = payload["taskId"]?.stringValue else { return }
+            // A private task's deletion closes its conversation wherever it is open.
+            if type == "task.deleted", let agentId = payload["agentId"]?.stringValue ?? tasks.first(where: { $0["id"]?.stringValue == id })?["agent"]?["id"]?.stringValue {
+                NotificationCenter.default.post(name: Self.taskDeleted, object: nil, userInfo: ["agentId": agentId, "taskId": id])
+            }
             if placesHeld != nil { placesHeld?.append(event) }
             announcedTasks[id] = nil
             tasks.removeAll { $0["id"]?.stringValue == id }
@@ -763,13 +906,14 @@ public actor Store {
             usersMissing = []
             readUsers(held)
             if let me, let id = payload["userId"]?.stringValue ?? payload["profile"]?["userId"]?.stringValue, id == me { readProfile() }
-        case "surface.created":
+        // A cluster's are for older apps: its vaults have their own (`SyncEngine`).
+        case "surface.created" where !client.cluster:
             if let surface = payload["surface"].flatMap(Self.decodeSurface) {
                 surfaces.removeAll { $0.id == surface.id }
                 surfaces.append(surface)
                 rebuildPlaces()
             }
-        case "surface.updated":
+        case "surface.updated" where !client.cluster:
             if let id = payload["surfaceId"]?.stringValue ?? payload["surface"]?["id"]?.stringValue,
                let name = payload["changes"]?["name"]?.stringValue ?? payload["name"]?.stringValue,
                let index = surfaces.firstIndex(where: { $0.id == id }) {
@@ -787,11 +931,10 @@ public actor Store {
                 artifactTitles[id] = .active(title: changes["title"]?.stringValue ?? title, type: kind, latestVersion: changes["latestVersion"]?.numberValue.map { Int($0) } ?? latest)
             }
             if type == "artifact.deleted" || changes["status"]?.stringValue == "deleted" {
-                artifactPages[id] = nil
                 artifactApps[id] = nil
-                artifactGenUI[id] = nil
-            } else if case .active(_, let kind, _) = held, kind == "html" || kind == "gen_ui" {
-                // A page or Gen UI shown inline follows its latest version and display.
+                artifactPreviews[id] = nil
+            } else if case .active = held {
+                // Its card's picture, and whether it opens an app, follow its latest version.
                 read(artifacts: [id])
             }
 
@@ -878,13 +1021,6 @@ public actor Store {
         return document
     }
 
-    /// Your Joy's agent among the owners a bootstrap gave
-    /// (`externalDirectory`): a Happy Cloud server's bots come that way, not
-    /// through `places`.
-    static func joyAgentId(in owners: [JSONValue]?) -> String? {
-        owners?.first { $0["systemKey"]?.stringValue == Places.joyBotKey && ($0["status"]?.stringValue ?? "active") == "active" }?["agent"]?["id"]?.stringValue
-    }
-
     private func publish() {
         if let document = shown() {
             let all = overlay.apply(Rows.all(document, spaces: spaces, places: places, agentIcons: agentIcons, labels: labels))
@@ -893,18 +1029,30 @@ public actor Store {
             snapshot.document = document
         }
         snapshot.happyAgentId = places.chiefOfStaffAgentId
-        snapshot.joyAgentId = places.joyAgentId ?? Self.joyAgentId(in: bootstrapped?.owners)
         snapshot.botAgentIds = Set(places.bots.compactMap { $0.agent?.id })
         var references = References.entities(owners: bootstrapped?.owners ?? composedOwners)
         references.artifacts = artifactTitles
-        references.pages = artifactPages
         references.apps = artifactApps
-        references.genUI = artifactGenUI
+        references.previews = artifactPreviews
+        references.linkPreviews = linkPreviews.ready
         references.genUIServed = GenUIServed(capabilities)
+        references.servesSpaces = capabilities.spaces == true
+        references.happyPreviews = capabilities.happyLinkPreviews == true
+        references.servesEntityAvatars = capabilities.entityAvatars == true
+        references.servesEntityIcons = capabilities.entityIcons == true
+        references.servesEntityPictures = capabilities.entityPictures == true
+        references.servesEntityArt = capabilities.entityArt == true
+        references.servesEntityEmoji = capabilities.entityEmoji == true
+        references.servesEntityAvatarsEverywhere = capabilities.entityAvatarsEverywhere == true
+        references.servesEntityCanEdit = capabilities.entityCanEdit == true
         references.users = userNames
         references.me = me
         references.missingUsers = usersMissing
+        references.agentsRead = agentsRead
+        references.writesVaultLinks = client.cluster && capabilities.vaultLinks == true
         references.surfaces = Dictionary((bootstrapped?.surfaces ?? surfaces).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        references.channels = channelNames
+        references.bots = snapshot.botAgentIds.union(bootstrappedBots)
         // The conversations whose rows shimmer: links to them do too.
         references.busy = References.busy(in: snapshot.allRows)
         snapshot.references = references
@@ -1028,20 +1176,73 @@ public actor Store {
         if active { attentionSend("interacting") } else { released() }
     }
 
+    /// Posted when a private task is deleted for good (`task.deleted`),
+    /// with its `agentId` and `taskId`: its conversation closes.
+    public static let taskDeleted = Notification.Name("HappyStore.taskDeleted")
+
     // MARK: New work
 
     /// The task compose opens, until its first message makes it: compose
     /// again before that opens the same one, with what was typed in it.
     private var unsent: NewTask?
 
-    /// What compose opens: a task nothing exists of yet anywhere but here,
-    /// made on the computer by its first message (`NewTask`). Opening it
-    /// makes nothing, so leaving it leaves nothing behind.
-    public func newTask() async -> NewTask {
-        if let unsent, !(await unsent.isMade) { return unsent }
-        let task = NewTask(client: client)
+    /// What compose opens. Where the server keeps task drafts, a draft task
+    /// made at once, private to the person, waiting in Recent until its first
+    /// message publishes it; compose again opens the same one while nothing
+    /// is typed in it (`drafts`), and a new one once something is, the other
+    /// kept in Recent with its words. Elsewhere a task nothing exists of yet
+    /// anywhere but here, made on the computer by its first message
+    /// (`NewTask`), so leaving it leaves nothing behind.
+    public func newTask(drafts: Drafts? = nil) async -> NewTask {
+        if let unsent {
+            if !unsent.isDraft, !(await unsent.isMade), !(await unsent.isSent) { return unsent }
+            if unsent.isDraft, !(await unsent.isSent), !settled(unsent), await drafts?.draft(await unsent.madeAgentId ?? unsent.agentId)?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                return unsent
+            }
+        }
+        let task = NewTask(client: client, draft: await client.servesTaskDrafts())
+        unsent = task
+        if task.isDraft {
+            // Made behind the screen opening it; a failure is tried again by its first message.
+            Task { _ = try? await task.make() }
+        }
+        return task
+    }
+
+    /// A draft task's row opened: the draft as the new work it still is, so
+    /// it opens on the New Tab page as compose opens it, never as an
+    /// ordinary conversation. Leaving new work empty leaves its draft in
+    /// Recent (made the moment compose opened it), and that row opened as a
+    /// plain conversation lost the Thread | Channel | DM selector for good.
+    /// The one compose holds if it is this; else the draft as the computer
+    /// keeps it, made already, which compose then opens again too. Nil for
+    /// a draft no longer one (published, archived) or unknown here.
+    public func newTask(openingDraft taskId: String) async -> NewTask? {
+        if let unsent, unsent.isDraft, unsent.identity.taskId == taskId, !(await unsent.isSent), !settled(unsent) { return unsent }
+        guard let kept = tasks.first(where: { $0["id"]?.stringValue == taskId }), kept["draft"]?.boolValue == true,
+              kept["about"].map({ $0 == .null }) ?? true,
+              kept["archivedAt"].map({ $0 == .null }) ?? true,
+              let agentId = kept["agent"]?["id"]?.stringValue else { return nil }
+        let workspaceId = kept["agent"]?["workspaceId"]?.stringValue ?? kept["workspaceId"]?.stringValue ?? ""
+        let task = NewTask(client: client, identity: Identity(taskId: taskId, workspaceId: workspaceId, agentId: agentId), draft: true)
+        await task.adopt(agentId: agentId, isPrivate: kept["private"]?.boolValue == true)
         unsent = task
         return task
+    }
+
+    /// The computer says the draft compose made is not one to open again:
+    /// its first message went from somewhere else (its row's own screen,
+    /// another device), which `NewTask.sent` never hears of, or it was
+    /// discarded elsewhere. Not read yet, it still is.
+    private func settled(_ task: NewTask) -> Bool {
+        guard let kept = tasks.first(where: { $0["id"]?.stringValue == task.identity.taskId }) else { return false }
+        // One with content is a document now, or a kind made after this app: never new work.
+        return kept["draft"]?.boolValue != true || kept["about"].map { $0 != .null } == true || kept["archivedAt"].map { $0 != .null } == true
+    }
+
+    /// The draft compose would open again was archived: the next compose makes another.
+    private func forgetUnsent(taskId: String) {
+        if unsent?.identity.taskId == taskId { unsent = nil }
     }
 
     /// Leaves a task: its row goes at once, and comes back if the computer refuses.
@@ -1061,6 +1262,7 @@ public actor Store {
     /// Archives a task or bot: its row goes at once, and comes back if the computer refuses.
     @discardableResult
     public func archive(kind: String, id: String, nodeId: String) async -> Bool {
+        if kind != "bot" { forgetUnsent(taskId: id) }
         let client = client
         return await removeAtOnce(nodeId, intent: (.archive, id, kind == "bot" ? "bot" : "task"), asking: { try await kind == "bot" ? client.archiveBot(id) : client.archiveTask(id) })
     }
@@ -1160,6 +1362,14 @@ public actor Store {
         guard let intent = titleIntents[spaceId], intent.title == title else { return }
         titleIntents.removeValue(forKey: spaceId)
         spaces[spaceId]?.title = intent.base
+        publish()
+    }
+
+    /// The channels the person is in changed (`SyncEngine`, from the
+    /// messaging list): links to them read as "#" and their names.
+    public func setChannels(_ names: [String: String]) {
+        guard names != channelNames else { return }
+        channelNames = names
         publish()
     }
 

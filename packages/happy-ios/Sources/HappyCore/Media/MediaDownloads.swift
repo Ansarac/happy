@@ -47,6 +47,9 @@ public actor MediaDownloads {
         /// Where the last range ended: the next one follows on from it.
         var cursor = 0
         var failures = 0
+        /// Stopped or cleared: its files go, so an answer still on its way
+        /// isn't written. A pause keeps it.
+        var dropped = false
         init(id: String, source: MediaSource) {
             self.id = id
             self.source = source
@@ -278,11 +281,18 @@ public actor MediaDownloads {
             }
             do {
                 let piece = try await job.source.fetch(next)
-                try Task.checkCancellation()
-                guard jobs[id] === job else { return }
+                // An answer that came is kept even when a pause cancelled
+                // the read while it was on its way, so a resume never asks
+                // for it again. Not where its files went, nor once a newer
+                // read finished the file.
+                guard !job.dropped, !store.isComplete(id) else { return }
                 if let total = piece.total { try partial.setTotal(total) }
                 guard !piece.data.isEmpty || partial.total == 0 else { throw MediaError.invalidResponse }
                 try partial.write(piece.data, at: piece.offset)
+                guard !Task.isCancelled, jobs[id] === job else {
+                    phase(id, source: job.source)
+                    return
+                }
                 job.cursor = piece.offset + piece.data.count
                 job.failures = 0
                 serveReaders(job, partial: partial)
@@ -379,6 +389,7 @@ public actor MediaDownloads {
     public func stop() {
         stopped = true
         for job in jobs.values {
+            job.dropped = true
             job.task?.cancel()
             for reader in job.readers { reader.continuation.resume(throwing: MediaError.stopped) }
             for waiter in job.finished { waiter.resume(throwing: MediaError.stopped) }
@@ -390,6 +401,7 @@ public actor MediaDownloads {
     /// Stops every read and forgets every file (Settings' Clear Media).
     public func removeAll() {
         for job in jobs.values {
+            job.dropped = true
             job.task?.cancel()
             for reader in job.readers { reader.continuation.resume(throwing: MediaError.stopped) }
             for waiter in job.finished { waiter.resume(throwing: MediaError.stopped) }
@@ -397,6 +409,26 @@ public actor MediaDownloads {
         jobs.removeAll()
         waiting.removeAll()
         store.removeAll()
+    }
+
+    /// Stops the reads of one vault's or conversation's files and forgets
+    /// them, rings too: the person may no longer read it.
+    public func remove(_ owner: MediaStore.Owner) {
+        for (id, job) in jobs where MediaStore.Owner(id) == owner {
+            job.dropped = true
+            job.task?.cancel()
+            for reader in job.readers { reader.continuation.resume(throwing: MediaError.stopped) }
+            for waiter in job.finished { waiter.resume(throwing: MediaError.stopped) }
+            jobs[id] = nil
+        }
+        waiting.removeAll { MediaStore.Owner($0) == owner }
+        store.remove(owner)
+        let prefixes = switch owner {
+        case .vault(let id): ["vault/\(id)/"]
+        case .conversation(let id): ["attachment/\(id)/", "image/\(id)/", "tool/\(id)/"]
+        }
+        for prefix in prefixes { board.clear(prefix: boardKey(prefix)) }
+        startWaiting()
     }
 
     /// Whether a read is going, for tests.

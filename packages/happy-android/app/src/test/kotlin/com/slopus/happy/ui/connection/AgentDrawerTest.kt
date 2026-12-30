@@ -16,6 +16,7 @@ import com.slopus.happy.ui.home.AccountMenuEntry
 import com.slopus.happy.ui.home.AccountMenuTags
 import com.slopus.happy.ui.node
 import com.slopus.happy.ui.assertBox
+import com.slopus.happy.ui.assertDp
 import com.slopus.happy.ui.bounds
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -43,7 +44,7 @@ class AgentDrawerTest {
         surfaces = listOf(Wire.surface("mon", "Ops", "system_monitor", mapOf(Wire.USER to "1"))),
         bots = listOf(
             Wire.bot("b1", "Happy", Wire.agent("ab1")),
-            Wire.bot("bs", "Chief", Wire.agent("abs"), orderKey = "0").with("kind", "shared"),
+            Wire.bot("bs", "Chief", Wire.agent("abs"), orderKey = "0").with("kind", "personal").with("isAdmin", true).with("systemKey", "chief_of_staff"),
         ),
         tasks = listOf(Wire.task("t1", "Fix login", Wire.agent("at1"))),
         memberships = listOf(Wire.membership("t1", "1")),
@@ -54,11 +55,26 @@ class AgentDrawerTest {
     @Test
     fun theDrawerListsHomesPlacesInItsOrderAndNoSurface() {
         val items = AgentDrawerItems.of(feed)
-        // Desktop's first group: a Surface the person joined is no item; the shared bot stays on home.
+        // Desktop's first group: a Surface the person joined is no item; the Chief of Staff stays on home, among the bots.
         assertEquals(
             listOf(MainPanelKey.FEED, MainPanelKey.ARTIFACTS, MainPanelKey.PLUGINS, MainPanelKey.PIPELINES),
             items.places.map { it.panelKey() },
         )
+    }
+
+    /** Its page, and a sidebar visit to it, only where the server shows quests; home itself lists none. */
+    @Test
+    fun aServersQuestsAreOnePlaceWhereItShowsThem() {
+        val shown = AgentFeed.derive(AgentHomeLayoutTest.catalog(bootstrap), plugins = true, pipelines = true, handbook = true, quests = true, questList = listOf(com.slopus.happy.quests.Quest("q1", "Bridge")))
+        assertEquals(
+            listOf(MainPanelKey.ARTIFACTS, MainPanelKey.PLUGINS, MainPanelKey.PIPELINES, MainPanelKey.QUESTS, MainPanelKey.HANDBOOK),
+            AgentDrawerItems.of(shown).places.map { it.panelKey() },
+        )
+        assertEquals(feed.withoutPlaces().rows, shown.withoutPlaces().rows)
+        assertEquals("nav:quests", SidebarVisits.itemOf(MainPanelKey.QUESTS, shown))
+        assertEquals("a quest's page is its task's", null, SidebarVisits.itemOf("quest:q1", shown))
+        assertTrue(AgentDrawerItems.of(feed).places.none { it.panelKey() == MainPanelKey.QUESTS })
+        assertEquals(null, SidebarVisits.itemOf(MainPanelKey.QUESTS, feed))
     }
 
     @Test
@@ -73,12 +89,9 @@ class AgentDrawerTest {
     }
 
     @Test
-    fun homeWithTheDrawerIsTheSharedBotBotsAndTasksAlone() {
+    fun homeWithTheDrawerIsTheBotsTasksAndProjects() {
         val keys = feed.withoutPlaces().rows.map { it.key }
-        assertEquals(listOf("section-places", "agent-abs", "section-bots", "agent-ab1", "section-tasks", "agent-at1"), keys)
-        // With no shared bot, the places' heading goes too.
-        val plain = AgentFeed.derive(AgentHomeLayoutTest.catalog(Wire.bootstrap(bots = listOf(Wire.bot("b1", "Happy", Wire.agent("ab1"))))))
-        assertEquals(listOf("section-bots", "agent-ab1"), plain.withoutPlaces().rows.map { it.key })
+        assertEquals(listOf("section-bots", "agent-abs", "agent-ab1", "section-tasks", "agent-at1", "section-projects", "folder-p1", "agent-ap1"), keys)
     }
 
     @Test
@@ -102,6 +115,40 @@ class AgentDrawerTest {
         rule.node(AgentDrawerTags.HEADER).performClick()
         rule.node(AccountMenuTags.entry("c2")).performClick()
         assertEquals(listOf("home", MainPanelKey.PLUGINS, "settings", "switch:c2"), picked)
+    }
+
+    /** Over a Happy Cloud server's onboarding (Kirill): the header and Logout in Settings' place, nothing else. */
+    @Test
+    fun overOnboardingItIsTheHeaderAndLogoutAlone() {
+        val picked = mutableListOf<String>()
+        val accounts = AccountMenu(listOf(AccountMenuEntry("c1", "Acme", agent = true, active = true), AccountMenuEntry("c2", "Orchard", agent = true, active = false)))
+        rule.setHappyContent {
+            AgentDrawer(
+                name = "Acme", accounts = accounts, items = AgentDrawerItems.of(feed), selected = AgentDrawerItems.HOME,
+                onSwitchAccount = { picked += "switch:$it" }, onConnect = {},
+                onHome = { picked += "home" }, onPlace = { picked += it.panelKey().orEmpty() }, onSettings = { picked += "settings" },
+                onLogout = { picked += "logout" },
+            )
+        }
+        rule.node(AgentDrawerTags.item(AgentDrawerItems.HOME)).assertDoesNotExist()
+        rule.node(AgentDrawerTags.item(MainPanelKey.PLUGINS)).assertDoesNotExist()
+        rule.node(AgentDrawerTags.SETTINGS).assertDoesNotExist()
+        rule.onNodeWithText("Logout").assertExists()
+        // What will be here: left-aligned with the header's picture, centred between the header and the foot.
+        val header = rule.node(AgentDrawerTags.HEADER).bounds
+        val words = rule.onNodeWithText("Nothing here so far. Your activity, plugins and more will appear here once you finish onboarding.", useUnmergedTree = true).bounds
+        assertDp("at the header picture's start", header.left + 12.dp, words.left)
+        val room = rule.node(AgentDrawerTags.EMPTY).bounds
+        assertDp("centred in the room", (room.top + room.bottom) / 2, (words.top + words.bottom) / 2)
+        assertTrue("between the header and the foot", room.top >= header.bottom && room.bottom <= rule.node(AgentDrawerTags.LOGOUT).bounds.top)
+        // At the foot, where Settings is.
+        val sheet = rule.node(AgentDrawerTags.SHEET).bounds
+        val logout = rule.node(AgentDrawerTags.LOGOUT).bounds
+        assertDp("Logout at the foot", sheet.bottom - 8.dp, logout.bottom)
+        rule.node(AgentDrawerTags.LOGOUT).performClick()
+        rule.node(AgentDrawerTags.HEADER).performClick()
+        rule.node(AccountMenuTags.entry("c2")).performClick()
+        assertEquals(listOf("logout", "switch:c2"), picked)
     }
 
     @Test

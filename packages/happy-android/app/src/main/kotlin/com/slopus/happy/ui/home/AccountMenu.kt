@@ -33,7 +33,6 @@ import com.slopus.happy.agent.decode
 import kotlinx.coroutines.CancellationException
 import com.slopus.happy.ui.connect.LocalAddFlow
 import com.slopus.happy.ui.connection.LocalConnect
-import com.slopus.happy.ui.connection.LocalCloudSignOut
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.slopus.happy.ui.components.Avatar
 import com.slopus.happy.ui.components.avatar.AvatarPlaceholder
@@ -63,14 +62,27 @@ data class AccountMenuEntry(
     val attention: Boolean = false,
     /** What its placeholder is picked by: a Happy account its id, an agent connection its computer's address ([AgentConnections.placeholderSeed]). */
     val seed: String = id,
+    /** An agent connection's icon, art or emoji (`config.node.avatar`), drawn on its tile; null for a picture or none. */
+    val face: com.slopus.happy.agent.EntityIconLook? = null,
+    val faceDark: String? = null,
 ) {
     /** Its placeholder's seed when it has no picture: it moves with Animated Avatars on ([AvatarPlaceholder.liveSeed]). */
-    val liveSeed: String? get() = AvatarPlaceholder.liveSeed(seed, imageUrl, thumbhash)
+    val liveSeed: String? get() = if (face != null) null else AvatarPlaceholder.liveSeed(seed, imageUrl, thumbhash)
+}
+
+/** [connection]'s icon, art or emoji, with its dark tone, as [AccountMenuEntry.face] has it. */
+internal fun serverFace(connection: com.slopus.happy.connection.AgentConnection): Pair<com.slopus.happy.agent.EntityIconLook?, String?> {
+    val face = connection.face ?: return null to null
+    return com.slopus.happy.agent.EntityIconLook.of(face) to com.slopus.happy.agent.EntityIcon.of(com.slopus.happy.agent.EntityIcon.NODE_PATH, face)?.darkColor
 }
 
 /** What Home's avatar menu lists: Happy accounts first, then agent connections, each oldest first. */
 @Immutable
-data class AccountMenu(val entries: List<AccountMenuEntry> = emptyList()) {
+data class AccountMenu(
+    val entries: List<AccountMenuEntry> = emptyList(),
+    /** Happy Cloud servers kept while they keep this phone waiting: listed apart, under the accounts, never opened ([LocalCloudWaitlist]). */
+    val waitlisted: List<AccountMenuEntry> = emptyList(),
+) {
     val active: AccountMenuEntry? get() = entries.firstOrNull { it.active }
 
     /** The check on [id], the account a page shows, also in the moment before a switch to it lands. */
@@ -105,7 +117,9 @@ fun rememberAccountMenu(graph: AppGraph): AccountMenu {
         }.toMap()
     }
     val defaultUrl = graph.serverConfig.defaultUrl
-    return remember(registry, unreadable, open, cantUnlock, agents, seeds, members, defaultUrl) {
+    val waitlist = stringResource(R.string.cloud_account_waitlist_row)
+    return remember(registry, unreadable, open, cantUnlock, agents, seeds, members, defaultUrl, waitlist) {
+        val (waiting, usable) = agents.sortedBy { it.addedAt }.partition { it.waitlisted }
         AccountMenu(
             registry.ordered.map { entry ->
                 // Still here, but its item can't be read: picked, its page opens (AppGraph.requestUnlock). The open one read already.
@@ -119,17 +133,32 @@ fun rememberAccountMenu(graph: AppGraph): AccountMenu {
                     active = registry.activeId == entry.id,
                     attention = !entry.serverConfirmed || locked,
                 )
-            } + agents.sortedBy { it.addedAt }.map { agent ->
+            } + usable.map { agent ->
                 AccountMenuEntry(
                     id = agent.id,
                     seed = seeds[agent.id] ?: agent.id,
                     name = agent.name,
                     imageUrl = agent.avatarFile?.let { "file://$it" },
                     thumbhash = agent.thumbhash,
+                    face = serverFace(agent).first,
+                    faceDark = serverFace(agent).second,
                     agent = true,
                     active = registry.activeId == agent.id,
                     attention = agent.revoked || agent.signInRequired,
                     detail = members[agent.id] ?: agent.server?.let { com.slopus.happy.ui.connection.host(it) },
+                )
+            },
+            waiting.map { agent ->
+                AccountMenuEntry(
+                    id = agent.id,
+                    seed = seeds[agent.id] ?: agent.id,
+                    name = com.slopus.happy.connection.HappyCloud.handle(agent.server) ?: agent.name,
+                    imageUrl = agent.avatarFile?.let { "file://$it" },
+                    thumbhash = agent.thumbhash,
+                    face = serverFace(agent).first,
+                    faceDark = serverFace(agent).second,
+                    agent = true,
+                    detail = waitlist,
                 )
             },
         )
@@ -139,8 +168,7 @@ fun rememberAccountMenu(graph: AppGraph): AccountMenu {
 object AccountMenuTags {
     const val BUTTON = "accountMenu.button"
     const val MENU = "accountMenu.menu"
-    const val CONNECT = "accountMenu.connect"
-    const val CLOUD_SIGN_OUT = "accountMenu.cloudSignOut"
+    const val ADD = "accountMenu.add"
     fun entry(id: String) = "accountMenu.entry.$id"
 }
 
@@ -167,8 +195,8 @@ object AccountMenuSpec {
  * title follows 12 after it. Tapped, a Material menu ([HappyDropdownMenu])
  * of every Happy account and agent connection on the phone (avatar, name,
  * the server or kind under it; the open one checked, one needing attention
- * flagged), then Connect ([LocalConnect]): Happy Cloud or Local Happy
- * while Happy Cloud is offered, else Add's scanner ([LocalAddFlow]).
+ * flagged), then Connect ([LocalConnect]): the first screen, Happy Cloud
+ * or Self Hosted.
  * Picking one switches.
  * Outside a top app bar, where the slot is not already 4 in, pass a 0 [inset].
  */
@@ -206,7 +234,7 @@ fun AccountAvatarButton(menu: AccountMenu, label: String, tag: String, onClick: 
         ) {
             if (active != null) {
                 // The button moves; the menu's rows stay still, as happy-ios's system menu does.
-                Avatar(active.seed, AccountMenuSpec.avatar, imageUri = active.imageUrl, thumbhash = active.thumbhash, animated = active.liveSeed != null)
+                Avatar(active.seed, AccountMenuSpec.avatar, imageUri = active.imageUrl, thumbhash = active.thumbhash, face = active.face, faceDark = active.faceDark, animated = active.liveSeed != null)
             } else {
                 Icon(Ionicon.PersonCircleOutline, AccountMenuSpec.avatar, colors.header.tint)
             }
@@ -224,9 +252,8 @@ fun rememberConnectAction(): () -> Unit {
 
 /**
  * The account menu's drop-down ([AccountMenuButton]'s, and the drawer
- * header's): every account (the open one checked), then Connect, and,
- * while Happy Cloud isn't offered and the account is signed in, Sign out
- * of Happy Cloud ([LocalCloudSignOut]).
+ * header's): every account (the open one checked), then Add, and
+ * nothing else: no Happy Cloud sign-in or sign-out (Steve).
  */
 @Composable
 internal fun AccountMenuDropdown(
@@ -236,12 +263,15 @@ internal fun AccountMenuDropdown(
     onSwitch: (String) -> Unit,
     onConnect: () -> Unit,
     offset: DpOffset = AccountMenuSpec.menuOffset,
-    onCloudSignOut: (() -> Unit)? = LocalCloudSignOut.current,
 ) {
     val colors = HappyTheme.colors
+    if (expanded) com.slopus.happy.analytics.OverlayShown(com.slopus.happy.analytics.Screen.AccountSwitcher)
     HappyDropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Close)
+            onDismiss()
+        },
         offset = offset,
         modifier = Modifier.testTag(AccountMenuTags.MENU),
     ) {
@@ -254,7 +284,7 @@ internal fun AccountMenuDropdown(
                 label = name,
                 labelMaxLines = 2,
                 supporting = entry.detail,
-                leading = { Avatar(entry.seed, AccountMenuSpec.rowAvatar, imageUri = entry.imageUrl, thumbhash = entry.thumbhash, animated = false) },
+                leading = { Avatar(entry.seed, AccountMenuSpec.rowAvatar, imageUri = entry.imageUrl, thumbhash = entry.thumbhash, face = entry.face, faceDark = entry.faceDark, animated = false) },
                 trailing = if (entry.attention && !entry.active) {
                     { Icon(Ionicon.AlertCircleOutline, AccountMenuSpec.attentionIcon, colors.textDestructive) }
                 } else {
@@ -262,6 +292,7 @@ internal fun AccountMenuDropdown(
                 },
                 selected = entry.active,
                 onClick = {
+                    com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.AccountSwitch)
                     onDismiss()
                     if (!entry.active) onSwitch(entry.id)
                 },
@@ -270,35 +301,39 @@ internal fun AccountMenuDropdown(
                     .testTag(AccountMenuTags.entry(entry.id)),
             )
         }
-        if (menu.entries.isNotEmpty()) HappyMenuDivider()
-        // One way to add, as iOS's account switcher: Happy Cloud or Local Happy.
+        // Waiting servers under the accounts, never ticked: each opens its waitlist page over home, nothing switches.
+        val openWaitlist = com.slopus.happy.ui.connection.LocalCloudWaitlist.current
+        for (entry in menu.waitlisted) {
+            val name = entry.name ?: stringResource(R.string.account_kind_agent)
+            HappyMenuItem(
+                label = name,
+                labelMaxLines = 2,
+                supporting = entry.detail,
+                leading = { Avatar(entry.seed, AccountMenuSpec.rowAvatar, imageUri = entry.imageUrl, thumbhash = entry.thumbhash, face = entry.face, faceDark = entry.faceDark, animated = false) },
+                selected = false,
+                onClick = {
+                    com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Open, com.slopus.happy.analytics.Place.step(com.slopus.happy.analytics.OnboardingStep.Waitlist))
+                    onDismiss()
+                    openWaitlist?.invoke(entry.id)
+                },
+                modifier = Modifier.semantics { contentDescription = listOfNotNull(name, entry.detail).joinToString(", ") }.testTag(AccountMenuTags.entry(entry.id)),
+            )
+        }
+        if (menu.entries.isNotEmpty() || menu.waitlisted.isNotEmpty()) HappyMenuDivider()
+        // One way to add, as iOS's account switcher (Steve: "+ Add", nothing of Happy Cloud's here): the same scanner entrance as first launch.
         HappyMenuItem(
-            label = stringResource(R.string.account_menu_connect),
+            label = stringResource(R.string.account_menu_add),
             leading = {
                 Box(Modifier.size(AccountMenuSpec.rowAvatar), contentAlignment = Alignment.Center) {
                     Icon(Ionicon.Add, AccountMenuSpec.addIcon, colors.text)
                 }
             },
             onClick = {
+                com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.AccountAdd)
                 onDismiss()
                 onConnect()
             },
-            modifier = Modifier.testTag(AccountMenuTags.CONNECT),
+            modifier = Modifier.testTag(AccountMenuTags.ADD),
         )
-        if (onCloudSignOut != null) {
-            HappyMenuItem(
-                label = stringResource(R.string.cloud_sign_out),
-                leading = {
-                    Box(Modifier.size(AccountMenuSpec.rowAvatar), contentAlignment = Alignment.Center) {
-                        Icon(Ionicon.LogOutOutline, AccountMenuSpec.addIcon, colors.text)
-                    }
-                },
-                onClick = {
-                    onDismiss()
-                    onCloudSignOut()
-                },
-                modifier = Modifier.testTag(AccountMenuTags.CLOUD_SIGN_OUT),
-            )
-        }
     }
 }

@@ -40,6 +40,20 @@ final class TurnLayoutsTests: XCTestCase {
         XCTAssertEqual(long.deleted, CGRect(x: 360, y: 6, width: 14, height: 20))
     }
 
+    /// A running call's clock keeps the line's far right, and only the
+    /// subject gives way to it.
+    func testARunningCallsClockIsAtTheFarRight() {
+        let row = ToolRowLayout(width: 390, verbWidth: 40.3, textWidth: 200, clockWidth: 50.4)
+        XCTAssertEqual(row.size, CGSize(width: 390, height: 32))
+        XCTAssertEqual(row.clock, CGRect(x: 323, y: 6, width: 51, height: 20))
+        XCTAssertEqual(row.text, CGRect(x: 83, y: 6, width: 234, height: 20))
+        // An edit's counts stay by its name, short of the clock.
+        let edit = ToolRowLayout(width: 390, verbWidth: 40.3, textWidth: 300, addedWidth: 20.2, deletedWidth: 14, clockWidth: 50.4)
+        XCTAssertEqual(edit.deleted, CGRect(x: 303, y: 6, width: 14, height: 20))
+        XCTAssertEqual(edit.clock, row.clock)
+        XCTAssertNil(ToolRowLayout(width: 390, verbWidth: 40.3, textWidth: 200).clock)
+    }
+
     /// Group tool calls: a run summed up is a call's 32 line, its kinds
     /// then its duration right after them.
     func testASectionSumsUpOnTheLineACallTakes() {
@@ -82,19 +96,18 @@ final class TurnLayoutsTests: XCTestCase {
 
     // MARK: How a turn ended
 
-    func testTheStatusLeadsWithItsCopyButton() {
-        let status = TurnStatusLayout(width: 390, labelWidth: 130.2, copies: true, afterStep: false)
+    func testALineCanBeLedByAGlyph() {
+        let status = TurnStatusLayout(width: 390, labelWidth: 130.2, leads: true, afterStep: false)
         XCTAssertEqual(status.size, CGSize(width: 390, height: 32))
-        XCTAssertEqual(status.copy, CGRect(x: 14, y: 6, width: 20, height: 20))
         XCTAssertEqual(status.glyph, CGRect(x: 16, y: 8, width: 16, height: 16))
         XCTAssertEqual(status.label, CGRect(x: 42, y: 4, width: 131, height: 24))
     }
 
     func testAfterAStepTheStatusKeepsFourMore() {
-        let status = TurnStatusLayout(width: 390, labelWidth: 130.2, copies: false, afterStep: true)
+        let status = TurnStatusLayout(width: 390, labelWidth: 130.2, lineHeight: 16, leads: false, afterStep: true)
         XCTAssertEqual(status.size, CGSize(width: 390, height: 36))
-        XCTAssertNil(status.copy)
-        XCTAssertEqual(status.label, CGRect(x: 16, y: 8, width: 131, height: 24))
+        XCTAssertNil(status.glyph)
+        XCTAssertEqual(status.label, CGRect(x: 16, y: 12, width: 131, height: 16))
     }
 
     // MARK: The fold control

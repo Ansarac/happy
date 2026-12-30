@@ -76,9 +76,12 @@ final class DocumentHistoryViewController: UITableViewController {
             for user in users { self.users[user.id] = user }
             self.reconfigureAll()
             for user in users {
-                guard let image = await images.picture(TeamUser.photoPath(user.id), thumbhash: user.photo?.thumbhash, pixels: 108) else { continue }
-                self.faces[user.id] = image
-                self.reconfigureAll()
+                // All asked for at once; `Images` orders them.
+                Task { [weak self] in
+                    guard let image = await images.picture(TeamUser.photoPath(user.id), thumbhash: user.photo?.thumbhash, pixels: 108), let self else { return }
+                    self.faces[user.id] = image
+                    self.reconfigureAll()
+                }
             }
         }
     }
@@ -100,7 +103,7 @@ final class DocumentHistoryViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: DocumentHistoryCell.reuse, for: indexPath) as! DocumentHistoryCell
         let change = changes[indexPath.row]
-        let when = Date(timeIntervalSince1970: change.createdAt / 1000).formatted(date: .abbreviated, time: .shortened)
+        let when = Date(timeIntervalSince1970: change.createdAt / 1000).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(AppLocalization.locale))
         let detail = indexPath.row == 0 ? "\(when) · \(Strings.Documents.current)" : "\(when) · \(Strings.Documents.size(change.size))"
         cell.show(title: author(change), detail: detail, face: change.actor.userId.flatMap { faces[$0] }, seed: change.actor.userId ?? change.actor.agentId ?? "agent")
         cell.accessibilityIdentifier = "document.history.\(change.seq)"
@@ -233,6 +236,12 @@ final class DocumentVersionViewController: UIViewController {
                 self.status.text = Strings.Documents.unavailable
             }
         }
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        // UIKit doesn't always lay the screen out again when the bar's room changes.
+        view.setNeedsLayout()
     }
 
     override func viewDidLayoutSubviews() {

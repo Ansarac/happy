@@ -53,12 +53,27 @@ public struct CloudServer: Codable, Equatable, Sendable {
     /// The server's own name for itself (its node name), when it has one.
     public var displayName: String?
     public var image: Image?
+    /// A temporary server whose onboarding chat is still open: a tap opens
+    /// the chat, not the server (docs/onboarding-chat.md in happy-cluster).
+    public var onboardingChatOpen: Bool?
+    /// The account's private server, its alone (`"private": true`; absent
+    /// on a team's). An account has at most one; it is listed first, and
+    /// without a display name it is "Personal" (docs/private-servers.md in
+    /// happy-cluster).
+    public var isPrivate: Bool?
 
-    public init(id: String, name: String, url: String, role: Role?, displayName: String? = nil, image: Image? = nil) {
+    private enum CodingKeys: String, CodingKey { case id, name, url, role, displayName, image, onboardingChatOpen = "onboarding_chat_open", isPrivate = "private" }
+
+    public init(id: String, name: String, url: String, role: Role?, displayName: String? = nil, image: Image? = nil, onboardingChatOpen: Bool? = nil, isPrivate: Bool? = nil) {
         self.id = id; self.name = name; self.url = url; self.role = role; self.displayName = displayName; self.image = image
+        self.onboardingChatOpen = onboardingChatOpen
+        self.isPrivate = isPrivate
     }
 
     public var title: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? name }
+
+    /// Its display name, if it has one of its own (not just its `name`).
+    public var ownDisplayName: String? { displayName.flatMap { $0.isEmpty || $0 == name ? nil : $0 } }
 
     /// The origin the app signs in to: built from the name and the app's
     /// own base, never taken from `url`, so the accounts service can't
@@ -86,8 +101,8 @@ public enum CloudAccountError: Error, Equatable, Sendable {
 /// with Apple or Google, a code sent by email, a test account, or the
 /// authorization code flow in the browser) gets a five-minute identity
 /// token from the accounts service, which `POST /v1/session` at the API
-/// trades for the session. The session is never stored: held in memory,
-/// and once it ends the person signs in again. Each server's own token,
+/// trades for the session. CloudDirectory keeps only its rotating refresh
+/// token in the Keychain. Each server's own token,
 /// from `serverToken`, is the lasting session there. The session's token
 /// goes only to the API, never to a server; the identity token only to
 /// `/v1/session`.
@@ -122,19 +137,49 @@ public actor CloudAccount {
 
     private var access: OAuthAccess
     private var grant: OAuthGrant
-    /// When the session's refresh token runs out, at the latest.
-    public nonisolated let expiresAt: Date
+    /// The idle deadline slides on every rotation. The picker reads it
+    /// synchronously when choosing its first screen.
+    private nonisolated let deadline: Deadline
+    public nonisolated var expiresAt: Date { deadline.value }
+    private final class Deadline: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date: Date
+        init(_ date: Date) { self.date = date }
+        var value: Date {
+            get { lock.withLock { date } }
+            set { lock.withLock { date = newValue } }
+        }
+    }
+    typealias Expired = @MainActor @Sendable (CloudAccountStore.Version) -> Void
+    private var binding: (store: CloudAccountStore, version: CloudAccountStore.Version, expired: Expired)?
+    private var needsSave = false
     private let http: any HTTPTransport
     private let tokens: OAuthTokenClient
     private let now: @Sendable () -> Date
 
-    init(access: OAuthAccess, grant: OAuthGrant, http: any HTTPTransport, now: @escaping @Sendable () -> Date) {
+    init(access: OAuthAccess, grant: OAuthGrant, http: any HTTPTransport, now: @escaping @Sendable () -> Date,
+         binding: (CloudAccountStore, CloudAccountStore.Version, Expired)? = nil) {
+        self.binding = binding
         self.access = access
         self.grant = grant
-        expiresAt = now().addingTimeInterval(grant.refreshToken == nil ? (access.expiresAt ?? now()).timeIntervalSince(now()) : Self.lifetime)
+        deadline = Deadline(grant.refreshToken == nil ? access.expiresAt ?? now() : now().addingTimeInterval(Self.lifetime))
         self.http = http
         tokens = OAuthTokenClient(http: http, now: now)
         self.now = now
+    }
+
+    init(restoring token: String, store: CloudAccountStore, version: CloudAccountStore.Version,
+         http: any HTTPTransport, now: @escaping @Sendable () -> Date, expired: @escaping Expired) {
+        var grant = Self.session
+        grant.refreshToken = token
+        self.init(access: OAuthAccess(token: "", expiresAt: .distantPast), grant: grant, http: http, now: now, binding: (store, version, expired))
+    }
+
+    func keep(_ me: CloudMe, in store: CloudAccountStore, expired: @escaping Expired) async throws -> CloudDirectory.Entry {
+        guard !ended, binding == nil, let token = grant.refreshToken else { throw CloudAccountError.invalidResponse }
+        let version = try await store.install(me, token: token)
+        binding = (store, version, expired)
+        return CloudDirectory.Entry(version: version, me: me, session: self)
     }
 
     /// Whether the session is still worth using, with a minute to spare
@@ -155,7 +200,7 @@ public actor CloudAccount {
     static func start(identity: String, http: any HTTPTransport, now: @escaping @Sendable () -> Date) async throws -> CloudAccount {
         let response = try await http.send(HTTPRequest(method: "POST", url: URL(string: HappyCloud.api + "/v1/session")!,
                                                        headers: ["Accept": "application/json", "Content-Type": "application/json"],
-                                                       body: try JSONEncoder().encode(["id_token": identity])))
+                                                       body: try JSONEncoder().encode(["id_token": identity])).cloudCredentials())
         guard (200..<300).contains(response.status) else { throw refusal(response, endsPass: false) }
         let (access, grant) = try OAuthTokenClient(http: http, now: now).accept(response.body, previous: session, typed: false)
         return CloudAccount(access: access, grant: grant, http: http, now: now)
@@ -236,28 +281,31 @@ public actor CloudAccount {
 
     #if DEBUG
     /// An account from an access token alone, for the harness's screenshots
-    /// and the screens' tests. It has nothing to refresh with.
-    public static func preview(token: String, expiresAt: Date? = nil, http: any HTTPTransport = NoRedirectURLSessionTransport()) -> CloudAccount {
-        CloudAccount(access: OAuthAccess(token: token, expiresAt: expiresAt ?? Date().addingTimeInterval(3600)), grant: session, http: http, now: Date.init)
+    /// and the screens' tests. Without `refreshToken` it can neither renew
+    /// nor be saved in a `CloudDirectory`.
+    public static func preview(token: String, refreshToken: String? = nil, expiresAt: Date? = nil,
+                               http: any HTTPTransport = NoRedirectURLSessionTransport()) -> CloudAccount {
+        var grant = session
+        grant.refreshToken = refreshToken
+        return CloudAccount(access: OAuthAccess(token: token, expiresAt: expiresAt ?? Date().addingTimeInterval(3600)), grant: grant, http: http, now: Date.init)
     }
     #endif
 
-    /// Forgets the account grant earlier builds kept in the Keychain: the
-    /// account has no refresh token now.
+    /// Retire the legacy singleton grant. Saved directory accounts use a
+    /// separate service scoped to the current deployment.
     public static func forgetKeptGrant(backend: any KeychainBackend) {
         backend.delete(KeychainItemQuery(service: "happy-ios:cloud-account", account: Data("account".utf8), generic: Data("account".utf8)))
     }
 
-    /// Who is signed in: `GET /v1/me`'s account, whose email the sign-in's
-    /// label keeps (`CloudLastSignIn`) and Your servers names.
+    /// Who is signed in: `GET /v1/me`'s account, for an invite's sign-in's label.
     public func me() async throws -> CloudMe {
         struct Response: Decodable { let account: CloudMe }
         return try await call("GET", "/v1/me", as: Response.self).account
     }
 
-    public func servers() async throws -> [CloudServer] {
-        struct Response: Decodable { let servers: [CloudServer] }
-        return try await call("GET", "/v1/servers", as: Response.self).servers
+    /// `GET /v1/servers`, whole: the list, the waitlist's setting and the account.
+    public func home() async throws -> CloudHome {
+        try await call("GET", "/v1/servers", as: CloudHome.self)
     }
 
     public enum Availability: Equatable, Sendable { case available, taken, reserved, invalid }
@@ -270,9 +318,17 @@ public actor CloudAccount {
         switch answer.reason { case "taken": return .taken; case "reserved": return .reserved; default: return .invalid }
     }
 
-    public func create(_ name: String) async throws -> CloudServer {
+    /// A fresh key for one create the person asked for (`idempotency_key`):
+    /// a lowercase UUID v4, made when the create starts and sent unchanged
+    /// on every retry of it, so a lost answer never makes a second server.
+    public static func idempotencyKey() -> String { UUID().uuidString.lowercased() }
+
+    /// Makes the server `name`; for one this account already made, that
+    /// server. `idempotencyKey` (`idempotencyKey()`) is the create's: the
+    /// same key again answers the server it made.
+    public func create(_ name: String, idempotencyKey: String) async throws -> CloudServer {
         struct Response: Decodable { let server: CloudServer }
-        return try await call("POST", "/v1/servers", body: ["name": name], as: Response.self).server
+        return try await call("POST", "/v1/servers", body: ["name": name, "idempotency_key": idempotencyKey], as: Response.self).server
     }
 
     /// What `invite` offers, before it is taken and before anyone signs
@@ -342,6 +398,8 @@ public actor CloudAccount {
     public func signOut() async {
         guard !ended else { return }
         ended = true
+        deadline.value = .distantPast
+        refreshing?.cancel()
         await Self.revoke(grant, http: http)
     }
 
@@ -357,6 +415,19 @@ public actor CloudAccount {
         return try tokens.accept(response.body, previous: grant, typed: false)
     }
 
+    /// Whether the account may use `server`, asked with a token for it
+    /// (`serverToken`; `CloudServer.Access.ask`), and that token, which
+    /// signs in to an active one. A token the server refuses is replaced
+    /// once.
+    public func admission(to server: CloudServer) async throws -> (access: CloudServer.Access, token: (OAuthAccess, OAuthGrant)) {
+        guard let origin = server.origin else { throw CloudAccountError.invalidResponse }
+        for _ in 0..<2 {
+            let token = try await serverToken(for: server)
+            if let access = try await CloudServer.Access.ask(origin, token: token.0.token, http: http) { return (access, token) }
+        }
+        throw CloudAccountError.refused(status: 401, code: "unauthorized", message: nil)
+    }
+
     private func call<T: Decodable>(_ method: String, _ path: String, body: [String: String]? = nil, as: T.Type) async throws -> T {
         let response = try await send(method, url: URL(string: HappyCloud.api + path)!, body: try body.map { try JSONEncoder().encode($0) })
         guard let value = try? JSONDecoder().decode(T.self, from: response.body) else { throw CloudAccountError.invalidResponse }
@@ -365,57 +436,105 @@ public actor CloudAccount {
 
     /// One request under the session. An access token about to run out is
     /// refreshed first; a 401 refreshes it once and repeats the request. The
-    /// API refusing the refresh, a second 401, or the session running out
-    /// ends the account; a refresh that fails on the network keeps it.
-    private func send(_ method: String, url: URL, body: Data? = nil, accept: String = "application/json",
+    /// API explicitly rejecting the refresh grant ends the saved session.
+    /// A gateway error or a resource 401 cannot discard the refresh token.
+    func send(_ method: String, url: URL, body: Data? = nil, accept: String = "application/json", headers extra: [String: String] = [:],
                       refuse: (HTTPResponse) -> any Error = { refusal($0) }) async throws -> HTTPResponse {
-        guard !ended, isLive(at: now()) else { throw CloudAccountError.signInRequired }
-        if let expiry = access.expiresAt, expiry.timeIntervalSince(now()) <= 60 { try await refresh(after: access.token) }
-        var used = access.token
-        var response = try await send(method, url: url, body: body, accept: accept, token: used)
+        guard OAuthOrigin(url.absoluteString) == OAuthOrigin(HappyCloud.api), url.user == nil, url.password == nil else {
+            throw OAuthError.crossOrigin
+        }
+        try await renew()
+        let used = access.token
+        var response = try await send(method, url: url, body: body, accept: accept, headers: extra, token: used)
         if response.status == 401 {
             try await refresh(after: used)
-            used = access.token
-            response = try await send(method, url: url, body: body, accept: accept, token: used)
-            if response.status == 401 { ended = true }
+            response = try await send(method, url: url, body: body, accept: accept, headers: extra, token: access.token)
+            if response.status == 401, binding != nil { throw Self.refusal(response, endsPass: false) }
         }
         guard (200..<300).contains(response.status) else { throw refuse(response) }
         return response
     }
 
-    private func send(_ method: String, url: URL, body: Data?, accept: String, token: String) async throws -> HTTPResponse {
-        var headers = ["Accept": accept, "Authorization": "Bearer \(token)"]
+    private func send(_ method: String, url: URL, body: Data?, accept: String, headers extra: [String: String], token: String) async throws -> HTTPResponse {
+        var headers = extra.merging(["Accept": accept, "Authorization": "Bearer \(token)"]) { $1 }
         if body != nil { headers["Content-Type"] = "application/json" }
-        return try await http.send(HTTPRequest(method: method, url: url, headers: headers, body: body))
+        let response = try await http.send(HTTPRequest(method: method, url: url, headers: headers, body: body).cloudCredentials())
+        guard !ended else { throw CloudAccountError.signInRequired }
+        return response
     }
 
-    /// Whether the session ended: refused at refresh, or refused again
-    /// right after one.
+    /// Explicit sign-out and an invalid grant end this session.
     private var ended = false
-    private var refreshing: Task<(OAuthAccess, OAuthGrant), any Error>?
+    private var refreshing: Task<Void, any Error>?
 
-    /// A new access token at the API's `/token`, unless one came since
-    /// `used` was sent; concurrent requests share one refresh, and a
-    /// rotated refresh token replaces the old one.
-    private func refresh(after used: String) async throws {
+    /// Restore has an empty bearer and must refresh before any request.
+    /// A foreground refresh and on-demand callers share this same flight.
+    func renew(force: Bool = false) async throws {
         guard !ended else { throw CloudAccountError.signInRequired }
-        guard access.token == used else { return }
-        let task = refreshing ?? Task { [tokens, grant] in try await tokens.refresh(grant) }
-        refreshing = task
-        do {
-            let (next, rotated) = try await task.value
-            if refreshing == task { refreshing = nil }
-            access = next
-            grant = rotated
-        } catch {
-            if refreshing == task { refreshing = nil }
-            if error is CancellationError || (error as? OAuthError) == .network { throw error }
-            ended = true
-            throw CloudAccountError.signInRequired
+        if let refreshing { return try await refreshing.value }
+        if force || needsSave || access.token.isEmpty || (access.expiresAt?.timeIntervalSince(now()) ?? .infinity) <= 60 {
+            try await refresh(after: access.token)
         }
     }
 
-    private static func refusal(_ response: HTTPResponse, endsPass: Bool = true) -> CloudAccountError {
+    func renewalDelay() -> TimeInterval {
+        if needsSave { return 1 }
+        return max(1, min(3600, (access.expiresAt?.timeIntervalSince(now()) ?? 3600) - 60))
+    }
+
+    private func expire() async {
+        guard !ended else { return }
+        ended = true
+        if let binding {
+            deadline.value = .distantPast
+            try? await binding.store.rotate(binding.version, token: nil)
+            await binding.expired(binding.version)
+        }
+    }
+
+    private func refresh(after used: String) async throws {
+        guard !ended else { throw CloudAccountError.signInRequired }
+        if let refreshing { return try await refreshing.value }
+        guard access.token == used else { return }
+        let task = Task { try await self.rotate() }
+        refreshing = task
+        try await task.value
+    }
+
+    /// The task owns both the exchange and the commit. Waiters never apply
+    /// a completed result themselves. Retry a failed Keychain write with the
+    /// replacement token in memory, never by spending the old one again.
+    private func rotate() async throws {
+        defer { refreshing = nil }
+        guard !ended else { throw CloudAccountError.signInRequired }
+        if !needsSave {
+            let result: (OAuthAccess, OAuthGrant)
+            do { result = try await tokens.refresh(grant) }
+            catch OAuthError.server("invalid_grant", _) {
+                await expire()
+                throw CloudAccountError.signInRequired
+            } catch OAuthError.refreshUnavailable {
+                throw CloudAccountError.signInRequired
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // A malformed response or transient provider error does not
+                // prove revocation. Never send or commit a rejected token.
+                throw OAuthError.network
+            }
+            guard !ended else { throw CloudAccountError.signInRequired }
+            (access, grant) = result
+            deadline.value = now().addingTimeInterval(Self.lifetime)
+            needsSave = binding != nil
+        }
+        if let binding {
+            try await binding.store.rotate(binding.version, token: grant.refreshToken)
+            guard !ended else { throw CloudAccountError.signInRequired }
+            needsSave = false
+        }
+    }
+
+    static func refusal(_ response: HTTPResponse, endsPass: Bool = true) -> CloudAccountError {
         if response.status == 401, endsPass { return .signInRequired }
         struct Failure: Decodable { let code: String?; let error: String? }
         let failure = try? JSONDecoder().decode(Failure.self, from: response.body)

@@ -66,10 +66,19 @@ public struct MessageStatusLayout: Equatable, Sendable {
     public var overhang: CGFloat { mark.maxX - size.width }
 
     /// `time` is the measured time text, `scale` the text size's multiplier.
-    public init(time: CGSize, scale: CGFloat = 1) {
+    /// Without `marks` (another person's message) the box is the time
+    /// alone, and every mark is an empty frame at its end.
+    public init(time: CGSize, scale: CGFloat = 1, marks: Bool = true) {
         typealias M = Metrics
         let s = scale > 0 ? scale : 1
         let timeEnd = M.gap + time.width
+        guard marks else {
+            size = CGSize(width: timeEnd, height: time.height)
+            self.time = CGRect(x: M.gap, y: M.timeY, width: time.width, height: time.height)
+            let end = CGRect(x: timeEnd, y: 0, width: 0, height: 0)
+            (clock, sentCheck, readCheck) = (end, end, end)
+            return
+        }
         // The marks' extent past the time: the second check's far end.
         let reach = (M.slot + M.overhang) * s
         let overhang = min(M.overhang * s, M.overhang)
@@ -100,13 +109,18 @@ public struct MessageStatusLayout: Equatable, Sendable {
 
     /// `text`: the content's size without the box. `trailing`: how wide
     /// its last line is, nil where the box can't share it (a code block
-    /// or a list ends the text).
-    public func place(text: CGSize, trailing: CGFloat?, available: CGFloat) -> Placement {
+    /// or a list ends the text). `lift`: how far its glyphs are raised
+    /// off the line's foot (a line taller than the font sets them up by
+    /// its `baselineOffset`); Telegram's text has none.
+    public func place(text: CGSize, trailing: CGFloat?, available: CGFloat, lift: CGFloat = 0) -> Placement {
         if let trailing, trailing + size.width <= available {
             let width = max(text.width, trailing + size.width)
-            // It rides up onto the last line, its foot a point under the line's.
+            // It rides up onto the last line as Telegram's date does: the
+            // box's foot on the glyphs' line foot, so the time, drawn
+            // `timeY` down in it, ends a point under the words' (its
+            // baseline about 2 under theirs).
             return Placement(content: CGSize(width: width, height: text.height),
-                             frame: CGRect(x: width - size.width, y: text.height - size.height + 1, width: size.width, height: size.height),
+                             frame: CGRect(x: width - size.width, y: text.height - lift - size.height, width: size.width, height: size.height),
                              inline: true)
         }
         let width = max(text.width, size.width)
@@ -137,5 +151,7 @@ public enum MessageDelivery: Equatable, Sendable {
     case sending
     case received
     case accepted
+    /// Two checks in the read ink: a person other than its author read it.
+    case read
     case failed
 }

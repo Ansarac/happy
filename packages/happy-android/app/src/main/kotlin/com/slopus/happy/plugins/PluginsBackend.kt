@@ -12,8 +12,10 @@ import com.slopus.happy.chat.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /**
@@ -26,14 +28,18 @@ interface PluginsBackend {
     /** The catalog and installations; null where the connection has no plugins at all (`404`/`501`). */
     suspend fun read(): PluginsSnapshot?
 
-    /** Installs [plugin] and answers the new installation's ID. */
-    suspend fun install(plugin: Plugin): String
+    /** Installs [plugin] and answers the new installation's ID: the person's [own], the team's (false), or as the plugin says (null). */
+    suspend fun install(plugin: Plugin, own: Boolean? = null): String
 
     /** Removes an installation with its secrets; one already gone counts as removed. */
     suspend fun remove(installationId: String)
 
-    /** Signs an installation in with a fields method. */
-    suspend fun configure(installationId: String, methodId: String, values: Map<String, String>)
+    /**
+     * Signs an installation in with a fields method. Null once it is done;
+     * the ID of the OAuth method to go on with when what the form names
+     * signs people in (`409 sign_in_required`).
+     */
+    suspend fun configure(installationId: String, methodId: String, values: Map<String, String>): String?
 
     /** Starts an OAuth sign-in and answers the `https` page to send the person to. */
     suspend fun connect(installationId: String, methodId: String): String
@@ -43,6 +49,18 @@ interface PluginsBackend {
 
     /** The accounts an installation signed in to; empty where the server doesn't say. */
     suspend fun connections(installationId: String): List<PluginConnection>
+
+    /**
+     * How much of each tool group [installationId] lets agents use by
+     * default, by group ID; null where the server doesn't say (no store
+     * groups, or a host without them).
+     */
+    suspend fun toolGroups(installationId: String): Map<String, GroupState>? = null
+
+    /** Lets agents use exactly [groupIds]' tools by default. */
+    suspend fun setToolGroups(installationId: String, groupIds: List<String>) {
+        throw PluginsException(PluginRefusal.Unsupported)
+    }
 
     /** Whether [event] may have changed what [read] answers. */
     fun changes(event: AgentEvent): Boolean
@@ -82,11 +100,17 @@ class ClusterPlugins(
             plugins = plugins,
             installations = installations + ownFeatures(listing, installations),
             canManage = listed?.get("canManage").bool ?: canManage(),
+            memberInstallations = listed?.get("memberInstallations").arr.orEmpty().mapNotNull { it.obj?.let(::memberInstallation) },
+            custom = catalog["customPlugins"].arr.orEmpty().mapNotNull { it.obj?.let(::custom) }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }),
         )
     }
 
-    override suspend fun install(plugin: Plugin): String = refusals {
-        val answer = client.decode<JsonObject>("POST", INSTALLATIONS, buildJsonObject { put("plugin", plugin.id) })
+    override suspend fun install(plugin: Plugin, own: Boolean?): String = refusals {
+        val body = buildJsonObject {
+            put("plugin", plugin.id)
+            own?.let { put("private", it) }
+        }
+        val answer = client.decode<JsonObject>("POST", INSTALLATIONS, body)
         answer["installation"].obj?.get("id").str ?: throw PluginsException(PluginRefusal.Failed)
     }
 
@@ -98,8 +122,8 @@ class ClusterPlugins(
         }
     }
 
-    override suspend fun configure(installationId: String, methodId: String, values: Map<String, String>) {
-        refusals {
+    override suspend fun configure(installationId: String, methodId: String, values: Map<String, String>): String? = refusals {
+        try {
             client.send(
                 "POST",
                 "${installation(installationId)}/configure",
@@ -108,6 +132,9 @@ class ClusterPlugins(
                     putJsonObject("values") { values.forEach { (key, value) -> put(key, value) } }
                 },
             )
+            null
+        } catch (e: AgentApiException) {
+            e.body.obj?.get("method").str?.takeIf { e.status == 409 && e.code == "sign_in_required" && it.isNotEmpty() } ?: throw e
         }
     }
 
@@ -130,6 +157,31 @@ class ClusterPlugins(
         }
     } catch (e: AgentApiException) {
         if (e.status == 404 || e.status == 405 || e.status == 501) emptyList() else throw e
+    }
+
+    override suspend fun toolGroups(installationId: String): Map<String, GroupState>? = try {
+        val defaults = client.decode<JsonObject>("GET", "${installation(installationId)}/default-tools")["defaults"].obj
+        defaults?.get("groups").arr?.mapNotNull { element ->
+            val group = element.obj ?: return@mapNotNull null
+            val id = group["id"].str ?: return@mapNotNull null
+            id to when (group["state"].str) {
+                "on" -> GroupState.On
+                "off" -> GroupState.Off
+                else -> GroupState.Partial
+            }
+        }?.toMap()?.takeIf { it.isNotEmpty() }
+    } catch (e: AgentApiException) {
+        if (e.status == 404 || e.status == 405 || e.status == 501) null else throw e
+    }
+
+    override suspend fun setToolGroups(installationId: String, groupIds: List<String>) {
+        refusals {
+            client.send(
+                "PUT",
+                "${installation(installationId)}/default-tools",
+                buildJsonObject { putJsonArray("groups") { groupIds.forEach { add(JsonPrimitive(it)) } } },
+            )
+        }
     }
 
     override fun changes(event: AgentEvent): Boolean = event.type == AgentEvent.HELLO || event.type == "plugins.changed" ||
@@ -169,6 +221,120 @@ class ClusterPlugins(
                 // A feature plugin is the person's own: theirs installed or not, never twice.
                 multiInstance = json["kind"].str != FEATURE,
                 feature = json["kind"].str == FEATURE,
+                store = json["store"].obj?.let(::store),
+                install = json["install"].obj?.let(::install),
+                sharing = PluginSharing.of(json["sharing"].str).takeIf { json["kind"].str != FEATURE },
+            )
+        }
+
+        /** One of `customPlugins`; one without an installation ID, from before they had it, is left out. */
+        fun custom(json: JsonObject): CustomPlugin? {
+            val id = json["id"].str?.takeIf { it.isNotEmpty() } ?: return null
+            return CustomPlugin(
+                id = id,
+                installationId = json["installationId"].str?.takeIf { it.isNotEmpty() } ?: return null,
+                name = json["name"].str?.takeIf { it.isNotEmpty() } ?: id,
+                description = json["description"].str.orEmpty(),
+                image = image(json["image"]),
+                own = json["owner"].str == "me",
+            )
+        }
+
+        fun install(json: JsonObject): PluginInstall? {
+            val state = when (json["state"].str) {
+                "notInstalled" -> PluginInstall.State.NotInstalled
+                "needsSetup" -> PluginInstall.State.NeedsSetup
+                "ready" -> PluginInstall.State.Ready
+                else -> return null
+            }
+            return PluginInstall(state, json["installationId"].str?.takeIf { it.isNotEmpty() })
+        }
+
+        /** `plugin.store`; one without its tagline or category is no store page. */
+        fun store(json: JsonObject): PluginStore? {
+            val tagline = json["tagline"].str?.takeIf { it.isNotBlank() } ?: return null
+            val category = json["category"].obj ?: return null
+            val publisher = json["publisher"].obj
+            val pricing = json["pricing"].obj
+            return PluginStore(
+                tagline = tagline,
+                category = StoreCategory(
+                    id = category["id"].str ?: return null,
+                    title = category["title"].str ?: category["id"].str.orEmpty(),
+                    order = category["order"].num?.toInt() ?: Int.MAX_VALUE,
+                ),
+                publisher = StorePublisher(
+                    name = publisher?.get("name").str.orEmpty(),
+                    url = publisher?.get("url").str?.takeIf { it.startsWith("https://") },
+                    builtIn = publisher?.get("builtIn").bool == true,
+                ),
+                pricing = StorePricing(
+                    kind = when (pricing?.get("kind").str) {
+                        "payPerUse" -> StorePricing.Kind.PayPerUse
+                        "ownAccount" -> StorePricing.Kind.OwnAccount
+                        else -> StorePricing.Kind.Free
+                    },
+                    note = pricing?.get("note").str?.takeIf { it.isNotBlank() },
+                ),
+                about = json["about"].str.orEmpty(),
+                facts = json["facts"].arr.orEmpty().mapNotNull { element ->
+                    val fact = element.obj ?: return@mapNotNull null
+                    StoreFact(fact["label"].str ?: return@mapNotNull null, fact["value"].str ?: return@mapNotNull null, fact["detail"].str?.takeIf { it.isNotBlank() })
+                },
+                previews = json["previews"].arr.orEmpty().mapNotNull { element ->
+                    val preview = element.obj ?: return@mapNotNull null
+                    StorePreview(preview["platform"].str == "phone", asset(preview["image"]) ?: return@mapNotNull null, preview["caption"].str?.takeIf { it.isNotBlank() })
+                },
+                featured = json["featured"].obj?.let { featured ->
+                    asset(featured["image"])?.let { StoreFeatured(featured["eyebrow"].str.orEmpty(), featured["headline"].str.orEmpty(), it) }
+                },
+                toolGroups = json["toolGroups"].arr.orEmpty().mapNotNull { element ->
+                    val group = element.obj ?: return@mapNotNull null
+                    ToolGroup(
+                        id = group["id"].str ?: return@mapNotNull null,
+                        title = group["title"].str.orEmpty(),
+                        description = group["description"].str.orEmpty(),
+                        icon = group["icon"].str.orEmpty(),
+                        tools = group["tools"].arr.orEmpty().mapNotNull { tool ->
+                            val entry = tool.obj ?: return@mapNotNull null
+                            val name = entry["name"].str ?: return@mapNotNull null
+                            GroupTool(name, entry["title"].str?.takeIf { it.isNotBlank() } ?: name, entry["description"].str?.takeIf { it.isNotBlank() })
+                        },
+                    )
+                },
+                methods = json["methods"].arr.orEmpty().mapNotNull { element ->
+                    val method = element.obj ?: return@mapNotNull null
+                    StoreMethod(
+                        id = method["id"].str ?: return@mapNotNull null,
+                        summary = method["summary"].str.orEmpty(),
+                        recommended = method["recommended"].bool == true,
+                        setupGuide = method["setupGuide"].obj?.let { guide ->
+                            SetupGuide(
+                                markdown = guide["markdown"].str.orEmpty(),
+                                link = guide["link"].obj?.let { link ->
+                                    val url = link["url"].str?.takeIf { it.startsWith("https://") } ?: return@let null
+                                    GuideLink(link["label"].str ?: url, url)
+                                },
+                                assets = guide["assets"].arr.orEmpty().mapNotNull(::asset),
+                            )
+                        },
+                    )
+                },
+            )
+        }
+
+        /** A store asset, served by digest from the plugin pictures' route. */
+        fun asset(json: JsonElement?): StoreAsset? {
+            val asset = json.obj ?: return null
+            val digest = asset["digest"].str?.takeIf { it.isNotEmpty() } ?: return null
+            return StoreAsset(
+                name = asset["name"].str.orEmpty(),
+                video = asset["kind"].str == "video",
+                image = PluginImage("/v0/plugins/images/${AgentClient.escape(digest)}", asset["thumbhash"].str?.takeIf { it.isNotEmpty() }),
+                mime = asset["mime"].str.orEmpty(),
+                width = asset["width"].num?.toInt()?.takeIf { it > 0 } ?: 1,
+                height = asset["height"].num?.toInt()?.takeIf { it > 0 } ?: 1,
+                poster = asset(asset["poster"]),
             )
         }
 
@@ -190,7 +356,7 @@ class ClusterPlugins(
             val id = json["id"].str?.takeIf { it.isNotEmpty() } ?: return null
             val label = json["label"].str?.takeIf { it.isNotEmpty() } ?: id
             return when (json["type"].str) {
-                "oauth" -> PluginAuthMethod.OAuth(id, label, json["scopes"].arr.orEmpty().mapNotNull { it.str })
+                "oauth" -> PluginAuthMethod.OAuth(id, label, json["scopes"].arr.orEmpty().mapNotNull { it.str }, json["after"].str?.takeIf { it.isNotEmpty() })
                 "fields" -> PluginAuthMethod.Fields(
                     id,
                     label,
@@ -229,8 +395,28 @@ class ClusterPlugins(
                 image = image(json["image"]),
                 available = json["available"].bool != false,
                 feature = json["kind"].str == FEATURE,
+                presentedName = json["presentation"].obj?.get("name").str?.takeIf { it.isNotEmpty() },
+                ownerUserId = json["ownerUserId"].str?.takeIf { it.isNotEmpty() },
+                enabled = json["enabled"].bool != false,
+                connectedTo = connectedTo(json),
+                connectedBy = json["connectedBy"].obj?.let { by ->
+                    Connector(by["userId"].str?.takeIf { it.isNotEmpty() } ?: return@let null, by["name"].str?.takeIf { it.isNotEmpty() } ?: return@let null)
+                },
             )
         }
+
+        private fun connectedTo(json: JsonObject): List<String> = json["connectedTo"].arr.orEmpty().mapNotNull { it.str?.takeIf(String::isNotEmpty) }
+
+        fun memberInstallation(json: JsonObject): MemberInstallation? = MemberInstallation(
+            pluginKey = json["plugin"].str?.takeIf { it.isNotEmpty() } ?: return null,
+            userId = json["userId"].str?.takeIf { it.isNotEmpty() } ?: return null,
+            name = json["name"].str?.takeIf { it.isNotEmpty() },
+            status = if (json["status"].str == "active") InstallationStatus.Active else InstallationStatus.NeedsSetup,
+            enabled = json["enabled"].bool != false,
+            label = json["label"].str?.takeIf { it.isNotEmpty() },
+            presentedName = json["presentation"].obj?.get("name").str?.takeIf { it.isNotEmpty() },
+            connectedTo = connectedTo(json),
+        )
 
         /** A refusal as a [PluginsException]; an unreachable server or a garbled answer is [PluginRefusal.Failed]. */
         suspend fun <T> refusals(block: suspend () -> T): T = try {

@@ -48,7 +48,7 @@ import org.robolectric.annotation.GraphicsMode
  * "The sidebar's chrome"): the bar holds the account and its name alone;
  * search is a 36 field 8 under the list's top, 16 in, scrolling with it,
  * that holds still with Cancel beside it while open; settings is a 48
- * circle at the foot's start, compose a 48 "New task" pill at its end,
+ * circle at the foot's start, compose a 48 "New Tab" pill at its end,
  * both 16 off the sides and foot; the row the main panel shows is selected.
  */
 @RunWith(AndroidJUnit4::class)
@@ -90,7 +90,7 @@ class SidebarChromeTest {
         assertDp("compose 16 off the foot", 800 - 16, compose.bottom)
         assertDp("a 48 pill", 48, compose.height)
         assertTrue("compose clears settings by 12: $compose", compose.left >= 16.dp + 48.dp + 12.dp)
-        rule.onNode(hasTestTag(SidebarTags.COMPOSE)).assertTextContains("New task").performClick()
+        rule.onNode(hasTestTag(SidebarTags.COMPOSE)).assertTextContains("New Tab").performClick()
         rule.node(SidebarTags.SETTINGS).performClick()
         assertEquals(1, composed)
         assertEquals(1, settings)
@@ -147,7 +147,7 @@ class SidebarChromeTest {
         rule.node(AgentSearchTags.FIELD).performTextInput("re")
         rule.waitForIdle()
         val results = rule.node(AgentSearchTags.RESULTS).bounds
-        assertDp("results 4 under the field", open.bottom + 4.dp, results.top)
+        assertDp("the scopes, then the results, right under the field", open.bottom, results.top)
         // The bot whose subtask is "Review the PR"; a subtask is never a result of its own, as on the computer.
         rule.onNode(hasTestTag(AgentSearchTags.result("agent:ab1")) and hasAnyAncestorTag(AgentSearchTags.RESULTS), useUnmergedTree = true).assertExists()
 
@@ -157,7 +157,7 @@ class SidebarChromeTest {
         assertEquals(0, rule.onAllNodesWithTagCount(AgentSearchTags.RESULTS))
     }
 
-    /** The foot's "New task" takes the main panel, so an open search gives it back first (iOS `compose`). */
+    /** The foot's "New Tab" takes the main panel, so an open search gives it back first (iOS `compose`). */
     @Test
     fun newTaskEndsAnOpenSearch() {
         show()

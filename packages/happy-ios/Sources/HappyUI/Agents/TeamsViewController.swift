@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
@@ -8,6 +9,8 @@ import UIKit
 /// what it gives and which teams it holds or sits inside; New Team for
 /// those who may manage teams. A team opens its page.
 final class TeamsViewController: DirectoryPageViewController {
+    override var analyticsScreen: AnalyticsEvent.Screen? { .teams }
+
     static func offered(_ session: Session) -> Bool { session.isCloud }
 
     private var creating = false
@@ -19,6 +22,7 @@ final class TeamsViewController: DirectoryPageViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "teams"
+        navigationItem.rightBarButtonItem = SettingsLinks.shareItem(.roles, title: Strings.Teams.title, session: session, from: self)
     }
 
     override func makeRows() -> [[SettingsRow]] {
@@ -53,7 +57,7 @@ final class TeamsViewController: DirectoryPageViewController {
             guard let self else { return }
             navigationController?.pushViewController(TeamViewController(session: session, team: team), animated: true)
         }
-        return row
+        return Self.wearing(team, row, faces: faces)
     }
 
     /// "4 people · 2 permissions · Holds Contractors · Inside Design", as
@@ -73,13 +77,16 @@ final class TeamsViewController: DirectoryPageViewController {
         guard managesTeams, !creating else { return }
         Task { @MainActor [weak self] in
             guard let self, let typed = await Alerts.prompt(Strings.Teams.newTeam, Strings.Teams.newTeamMessage, placeholder: Strings.Teams.namePlaceholder,
-                                                            keyboard: .default, capitalization: .words, confirmTitle: Strings.Teams.create, on: self) else { return }
+                                                            keyboard: .default, capitalization: .words, confirmTitle: Strings.Teams.create, on: self,
+                                                            dialog: .teamCreate) else { return }
             let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return }
             creating = true
             reload()
+            let attempt = Analytics.shared.configStarted(.teamCreate, on: .teamCreate)
             do {
                 let team = try await session.client.createTeam(name: name)
+                attempt.succeeded()
                 creating = false
                 directory.reread()
                 reload()
@@ -88,6 +95,7 @@ final class TeamsViewController: DirectoryPageViewController {
                     navigationController?.pushViewController(TeamViewController(session: session, team: team), animated: true)
                 }
             } catch {
+                attempt.ended(error)
                 creating = false
                 reload()
                 refused(Strings.Teams.notSaved, error, missing: Strings.Teams.missing)
@@ -96,13 +104,15 @@ final class TeamsViewController: DirectoryPageViewController {
     }
 }
 
-/// One team's page: its mark, name and what it is; Rename for a custom
+/// One team's page: its mark, name and what it is; Edit (its name and picture) for a custom
 /// team, for those who may manage teams; its people, each directly in it
 /// or through a team inside it, a tap offering their profile and, for one
 /// directly in a custom team, taking them out; Add People; the teams
 /// inside it; and Delete Team. Owners and Members change with the
 /// server's people, so their page only reads.
 final class TeamViewController: DirectoryPageViewController {
+    override var analyticsScreen: AnalyticsEvent.Screen? { .team }
+
     let teamId: String
     /// What the list knew of it, drawn until its page is read.
     private let known: Team
@@ -123,6 +133,8 @@ final class TeamViewController: DirectoryPageViewController {
     private var team: Team { directory.team?.team ?? known }
     /// Renaming: a custom team, for those who may manage teams.
     private var changeable: Bool { managesTeams && !team.builtIn }
+    /// Its Edit: a built-in team keeps its name, but takes a picture.
+    private var editable: Bool { managesTeams && (!team.builtIn || team.servesImage) }
     /// Who is in it, and deleting it, also need the reader to hold what it
     /// gives (docs/teams.md 3.5): unknown until the teams are read.
     private var peopleChangeable: Bool {
@@ -142,11 +154,11 @@ final class TeamViewController: DirectoryPageViewController {
         let meta = TeamsViewController.meta(team, among: directory.teams ?? [team])
         head.subtitle = team.description.isEmpty ? meta : "\(team.description)\n\(meta)"
         head.subtitleLines = 0
-        var headCard = [head]
-        if changeable {
-            var rename = SettingsRow(id: "team-rename", title: Text.rename, icon: ("create-outline", .action), accessory: .none)
+        var headCard = [Self.wearing(team, head, faces: faces)]
+        if editable {
+            var rename = SettingsRow(id: "team-rename", title: team.servesImage ? Strings.EntityIcons.edit : Text.rename, icon: ("create-outline", .action), accessory: .none)
             if saving.contains("rename") { rename.valueView = Self.spinner() }
-            else { rename.action = { [weak self] in self?.askRename() } }
+            else { rename.action = { [weak self] in self?.edit() } }
             headCard.append(rename)
         }
         headCard[headCard.count - 1].footer = team.builtIn ? Text.builtInNote : nil
@@ -192,7 +204,7 @@ final class TeamViewController: DirectoryPageViewController {
                 let nested = directory.teams?.first { $0.id == id }
                 var row = SettingsRow(id: "team-inside-\(id)", title: nested?.name ?? id, icon: nested.map(Self.teamIcon) ?? ("people-outline", .gray), accessory: .none)
                 row.subtitle = nested?.memberCount.map(Text.people)
-                return row
+                return Self.wearing(nested, row, faces: faces)
             }
             inside[0].header = Text.teamsInside
             inside[inside.count - 1].footer = Text.teamsInsideNote
@@ -220,16 +232,22 @@ final class TeamViewController: DirectoryPageViewController {
         let name = person.userId.flatMap { directory.users[$0]?.name } ?? person.name ?? Strings.Members.noName
         let sheet = UIAlertController(title: name, message: nil, preferredStyle: .actionSheet)
         if let userId = person.userId {
-            sheet.addAction(UIAlertAction(title: Strings.Members.viewProfile, style: .default) { [weak self] _ in self?.openProfile(userId: userId, name: person.name) })
+                sheet.addAction(UIAlertAction(title: Strings.Members.viewProfile, style: .default) { [weak self] _ in
+                Analytics.shared.controlUsed(.memberOpen, on: .team, target: .screen(.memberProfile))
+                self?.openProfile(userId: userId, name: person.name)
+            })
         }
-        sheet.addAction(UIAlertAction(title: Text.takeOut(of: team.name), style: .destructive) { [weak self] _ in self?.takeOut(person.accountId) })
-        sheet.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel))
+        sheet.addAction(UIAlertAction(title: Text.takeOut(of: team.name), style: .destructive) { [weak self] _ in
+            Analytics.shared.controlUsed(.teamRemoveMember, on: .team)
+            self?.takeOut(person.accountId)
+        })
+        sheet.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel) { _ in Analytics.shared.controlUsed(.cancel, on: .team) })
         present(sheet: sheet, at: "team-person-\(person.accountId)")
     }
 
     func takeOut(_ accountId: String) {
         guard peopleChangeable else { return }
-        write("person-\(accountId)", failure: Strings.Teams.notSaved) { client, teamId in
+        write("person-\(accountId)", .teamMemberRemove, failure: Strings.Teams.notSaved) { client, teamId in
             try await client.setPerson(accountId, in: teamId, false)
         }
     }
@@ -249,11 +267,15 @@ final class TeamViewController: DirectoryPageViewController {
     /// which it says. What was sent before the picker closed is read back.
     func add(_ accountIds: [String], while going: () -> Bool) async -> Bool {
         let client = session.client, teamId = teamId
+        let attempt = Analytics.shared.configStarted(.teamMemberAdd, on: .teamAddMember)
+        // Backed out before all were in.
+        defer { attempt.cancelled() }
         for accountId in accountIds {
             guard going() else { break }
             do {
                 directory.settle(try await client.setPerson(accountId, in: teamId, true))
             } catch {
+                attempt.ended(error)
                 directory.reread()
                 if let top = navigationController?.topViewController, top.viewIfLoaded?.window != nil {
                     Alerts.show(Strings.Teams.notAdded, Self.words(error, missing: Strings.Teams.missing), on: top)
@@ -261,17 +283,53 @@ final class TeamViewController: DirectoryPageViewController {
                 return false
             }
         }
+        attempt.succeeded()
         directory.reread()
         return true
     }
 
     // MARK: The team
 
+    private lazy var entityIcons: EntityIconActions = {
+        let actions = EntityIconActions(session: session, controller: self)
+        actions.changed = { [weak self] _ in self?.directory.reread() }
+        return actions
+    }()
+
+    /// Its name and picture together, as anything else's Edit; its name
+    /// alone on a server that keeps no pictures for teams.
+    private func edit() {
+        guard editable, saving.isEmpty else { return }
+        guard team.servesImage else { return askRename() }
+        entityIcons.choose(editSubject)
+    }
+
+    var editSubject: EntityIconActions.Subject {
+        let team = team
+        return .init(target: .team(team.id), name: team.name, renamable: changeable, mark: team.mark ?? .glyph("people-outline"),
+                     markTint: (Palette.tileBlue, Palette.tileBlueFill), removable: team.imageDigest != nil,
+                     rename: { [weak self] name in try await self?.save(name: name) })
+    }
+
+    /// The picker's new name: a refusal is thrown to it, which says it.
+    private func save(name: String) async throws {
+        let attempt = Analytics.shared.configStarted(.teamRename, on: .teamRename)
+        do {
+            _ = try await session.client.renameTeam(team, to: name)
+            attempt.succeeded()
+            directory.reread()
+        } catch {
+            attempt.ended(error)
+            directory.reread()
+            throw error
+        }
+    }
+
     private func askRename() {
         typealias Text = Strings.Teams
         Task { @MainActor [weak self] in
             guard let self, let typed = await Alerts.prompt(Text.renameTitle, nil, placeholder: Text.namePlaceholder, text: team.name, keyboard: .default,
-                                                            capitalization: .words, confirmTitle: Text.save, on: self) else { return }
+                                                            capitalization: .words, confirmTitle: Text.save, on: self, dialog: .teamRename) else { return }
             let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, name != team.name else { return }
             rename(to: name)
@@ -283,10 +341,13 @@ final class TeamViewController: DirectoryPageViewController {
         let team = team
         saving.insert("rename")
         reload()
+        let attempt = Analytics.shared.configStarted(.teamRename, on: .teamRename)
         Task { @MainActor [weak self] in
             do {
                 _ = try await self?.session.client.renameTeam(team, to: name)
+                attempt.succeeded()
             } catch {
+                attempt.ended(error)
                 self?.refused(Strings.Teams.notSaved, error, missing: Strings.Teams.missing)
             }
             self?.saving.remove("rename")
@@ -301,7 +362,8 @@ final class TeamViewController: DirectoryPageViewController {
         typealias Text = Strings.Teams
         let confirmed = team
         Task { @MainActor [weak self] in
-            guard let self, await Alerts.confirm(Text.deleteTitle(confirmed.name), Text.deleteMessage, confirmTitle: Text.delete, destructive: true, on: self) else { return }
+            guard let self, await Alerts.confirm(Text.deleteTitle(confirmed.name), Text.deleteMessage, confirmTitle: Text.delete, destructive: true, on: self,
+                                                 dialog: .teamDeleteConfirm) else { return }
             delete(confirmed)
         }
     }
@@ -310,11 +372,14 @@ final class TeamViewController: DirectoryPageViewController {
         guard peopleChangeable, saving.isEmpty else { return }
         saving.insert("delete")
         reload()
+        let attempt = Analytics.shared.configStarted(.teamDelete, on: .teamDeleteConfirm)
         Task { @MainActor [weak self] in
             do {
                 try await self?.session.client.deleteTeam(team)
+                attempt.succeeded()
                 self?.leave()
             } catch {
+                attempt.ended(error)
                 guard let self else { return }
                 saving.remove("delete")
                 directory.reread()
@@ -324,15 +389,19 @@ final class TeamViewController: DirectoryPageViewController {
         }
     }
 
-    private func write(_ key: String, failure: String, _ change: @escaping @Sendable (AgentClient, String) async throws -> TeamPage) {
+    private func write(_ key: String, _ action: AnalyticsEvent.ConfigAction, failure: String,
+                       _ change: @escaping @Sendable (AgentClient, String) async throws -> TeamPage) {
         saving.insert(key)
         reload()
         let client = session.client, teamId = teamId
+        let attempt = Analytics.shared.configStarted(action, on: .team)
         Task { @MainActor [weak self] in
             do {
                 let page = try await change(client, teamId)
+                attempt.succeeded()
                 self?.directory.settle(page)
             } catch {
+                attempt.ended(error)
                 self?.refused(failure, error, missing: Strings.Teams.missing)
                 self?.directory.reread()
             }
@@ -345,6 +414,8 @@ final class TeamViewController: DirectoryPageViewController {
 /// Add People: the server's people not in the team yet, a tap checking
 /// each; Add, in the bar, puts them in and goes back.
 final class TeamAddPeopleViewController: SettingsPageViewController {
+    override var analyticsScreen: AnalyticsEvent.Screen? { .teamAddMember }
+
     private weak var teamPage: TeamViewController?
     private let candidates: [MemberRow]
     private let users: [String: TeamUser]
@@ -405,6 +476,7 @@ final class TeamAddPeopleViewController: SettingsPageViewController {
 
     @objc func add() {
         guard !chosen.isEmpty, !adding, let page = teamPage else { return }
+        Analytics.shared.controlUsed(.teamAddMember, on: .teamAddMember)
         adding = true
         updateBar()
         reload()

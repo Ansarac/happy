@@ -64,8 +64,6 @@ class AppFlowTest {
             secureStoreKeys = SoftwareKeys(),
             databaseName = null,
         )
-        // Happy Cloud off: no toggle, and Start pairs a computer.
-        graph.happyCloud.set(false)
         rule.setContent { HappyApp(graph) }
     }
 
@@ -80,11 +78,15 @@ class AppFlowTest {
         rule.waitUntilAtLeastOneExists(hasTestTag(HomeTags.LINK), 5_000)
         assertTrue(graph.auth.state.value is AuthState.SignedIn)
 
-        rule.onNodeWithContentDescription("Settings").performClick()
+        // A phone's Settings is its drawer's, behind home's ☰: the bar has no gear.
+        rule.onNodeWithTag(HomeTags.SETTINGS).assertDoesNotExist()
+        rule.onNodeWithTag(com.slopus.happy.ui.tablet.MainPanelTags.DRAWER).performClick()
+        rule.waitUntilAtLeastOneExists(hasTestTag(com.slopus.happy.ui.connection.AgentDrawerTags.SETTINGS), 5_000)
+        rule.onNodeWithTag(com.slopus.happy.ui.connection.AgentDrawerTags.SETTINGS).performClick()
         rule.onNodeWithTag(com.slopus.happy.ui.settings.SettingsPageTags.REMOVE).performScrollTo().performClick()
         rule.onNode(hasText("Logout") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
 
-        rule.waitUntilAtLeastOneExists(hasTestTag(StartTags.CONNECT), 5_000)
+        rule.waitUntilAtLeastOneExists(hasTestTag(StartTags.CONTINUE), 5_000)
         assertEquals(AuthState.SignedOut, graph.auth.state.value)
         assertNull(graph.store.profile())
     }
@@ -96,10 +98,7 @@ class AppFlowTest {
         server.addSession("s1", updatedAt = 100)
         server.setSettings(buildJsonObject { put("analyticsOptOut", true) }, version = 2)
 
-        // Start's ways in are the next screen's ⋮.
-
-        rule.onNodeWithTag(StartTags.CONNECT).performClick()
-
+        rule.onNodeWithTag(StartTags.CONTINUE).performClick()
         rule.onNodeWithContentDescription("More").performClick()
         rule.onNodeWithText("Restore Happy CLI account").performClick()
         rule.onNodeWithText("Use a secret key instead").performClick()
@@ -114,8 +113,7 @@ class AppFlowTest {
 
     @Test
     fun aWrongSecretKeyShowsTheError() {
-        // Start's ways in are the next screen's ⋮.
-        rule.onNodeWithTag(StartTags.CONNECT).performClick()
+        rule.onNodeWithTag(StartTags.CONTINUE).performClick()
         rule.onNodeWithContentDescription("More").performClick()
         rule.onNodeWithText("Restore Happy CLI account").performClick()
         rule.onNodeWithText("Use a secret key instead").performClick()
@@ -128,7 +126,7 @@ class AppFlowTest {
     /** A right key that can't reach the server says so, not that the key is wrong. */
     @Test
     fun aRestoreThatCannotReachTheServerSaysSoNotThatTheKeyIsWrong() {
-        rule.onNodeWithTag(StartTags.CONNECT).performClick()
+        rule.onNodeWithTag(StartTags.CONTINUE).performClick()
         rule.onNodeWithContentDescription("More").performClick()
         rule.onNodeWithText("Restore Happy CLI account").performClick()
         rule.onNodeWithText("Use a secret key instead").performClick()
@@ -136,7 +134,7 @@ class AppFlowTest {
             .performTextReplacement(SecretKeyBackup.format(encodeBase64(server.secret, Base64Variant.Url)))
         server.close()
         rule.onNodeWithText("Restore").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("Network error occurred"), 10_000)
+        rule.waitUntilAtLeastOneExists(hasText("Happy couldn’t connect. Check your connection and try again."), 10_000)
         rule.onNodeWithText("Invalid secret key. Please check and try again.").assertDoesNotExist()
         assertEquals(AuthState.SignedOut, graph.auth.state.value)
     }
@@ -146,10 +144,11 @@ class AppFlowTest {
     fun aFailedRestoreSaysWhichStepFailed() {
         assertEquals(R.string.connect_invalid_secret_key, restoreFailureMessage(SignInError.InvalidToken))
         assertEquals(R.string.connect_invalid_secret_key, restoreFailureMessage(SignInError.Rejected))
-        assertEquals(R.string.errors_network_error, restoreFailureMessage(SignInError.Unreachable))
-        assertEquals(R.string.errors_server_error, restoreFailureMessage(SignInError.ServerError))
-        assertEquals(R.string.errors_server_error, restoreFailureMessage(SignInError.RateLimited))
-        assertEquals(R.string.errors_server_error, restoreFailureMessage(SignInError.InvalidResponse))
+        // Never the server's fault: out of reach and a 5xx are the connection's.
+        assertEquals(R.string.network_unknown, restoreFailureMessage(SignInError.Unreachable))
+        assertEquals(R.string.network_unknown, restoreFailureMessage(SignInError.ServerError))
+        assertEquals(R.string.computer_sign_in_error_rate_limited, restoreFailureMessage(SignInError.RateLimited))
+        assertEquals(R.string.cloud_failed, restoreFailureMessage(SignInError.InvalidResponse))
         assertEquals(R.string.errors_token_storage_failed, restoreFailureMessage(SignInError.StorageFailed))
         assertEquals(R.string.errors_unknown_error, restoreFailureMessage(SignInError.Unknown))
     }

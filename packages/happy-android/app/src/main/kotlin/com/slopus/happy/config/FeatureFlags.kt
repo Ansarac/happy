@@ -27,7 +27,14 @@ class FeatureFlags {
         /** The Happy CLI home's migration card (ui/migration). */
         const val DIRECT_CONNECTION_MIGRATION_NOTE = "direct-connection-migration-note"
 
-        /** Happy Cloud's ways in, on top of the build's default ([HappyCloudSetting.remote]). */
-        const val HAPPY_CLOUD_ONBOARDING = "happy-cloud-onboarding"
+        /**
+         * Happy Desktop's Local onboarding shows one universal QR
+         * (`https://link.happy.page/#1/direct?…`) in place of its store
+         * download and in-app code. The phone reads both always; nothing gates reading them.
+         */
+        const val DESKTOP_LOCAL_ONE_QR = "desktop-local-one-qr"
+
+        /** The first screen a new install is given: `computer-first` or `login-first` (`WelcomeAssignment`). iOS's too. */
+        const val MOBILE_ONBOARDING = "mobile-onboarding"
     }
 }

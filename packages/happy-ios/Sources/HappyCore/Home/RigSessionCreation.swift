@@ -71,8 +71,9 @@ public struct RigSessionCreation: Equatable, Sendable {
             )
         }
 
+        // An older computer still lists the retired modes: they are not offered.
         let published: [Mode] = (metadata["operatingModes"]?.arrayValue ?? []).compactMap { mode in
-            guard mode.objectValue != nil, let key = Self.nonEmpty(mode["code"]) else { return nil }
+            guard mode.objectValue != nil, let key = Self.nonEmpty(mode["code"]), !HappyAgentPermission.isRetired(key) else { return nil }
             return Mode(
                 key: key,
                 name: Self.nonEmpty(mode["value"]) ?? key,
@@ -92,7 +93,7 @@ public struct RigSessionCreation: Equatable, Sendable {
         }
         // The harness's own first mode, not the display-sorted one: a sort
         // that ranks Full access above Default must not decide the fallback.
-        let publishedPermission = Self.nonEmpty(defaults?["permissionMode"])
+        let publishedPermission = HappyAgentPermission.normalized(Self.nonEmpty(defaults?["permissionMode"]))
         let defaultPermissionMode = publishedPermission.flatMap { key in modes.contains { $0.key == key } ? key : nil }
             ?? published.first?.key
 
@@ -181,12 +182,12 @@ public struct RigSpawnConfiguration: Equatable, Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .notAvailable: "This machine is not available for Rig session creation."
-            case .missingDirectory: "A Rig session directory is required."
-            case .missingRequestId: "A Rig client request ID is required."
-            case .modelUnavailable: "The selected Rig model is unavailable."
-            case .permissionUnavailable: "The selected Rig permission mode is unavailable."
-            case .effortUnavailable: "The selected Rig reasoning level is unavailable for this model."
+            case .notAvailable: L.native_rigSessionCreation_thisMachineIsNot
+            case .missingDirectory: L.native_rigSessionCreation_aRigSessionDirectory
+            case .missingRequestId: L.native_rigSessionCreation_aRigClientRequest
+            case .modelUnavailable: L.native_rigSessionCreation_theSelectedRigModel
+            case .permissionUnavailable: L.native_rigSessionCreation_theSelectedRigPermission
+            case .effortUnavailable: L.native_rigSessionCreation_theSelectedRigReasoning
             }
         }
     }
@@ -205,7 +206,7 @@ public struct RigSpawnConfiguration: Equatable, Sendable {
         guard !clientRequestId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.missingRequestId }
         let key = modelKey ?? creation.defaultModelKey
         guard let model = creation.models.first(where: { $0.key == key }) else { throw Failure.modelUnavailable }
-        guard let permission = permissionMode ?? creation.defaultPermissionMode,
+        guard let permission = HappyAgentPermission.normalized(permissionMode) ?? creation.defaultPermissionMode,
               creation.permissionModes.contains(where: { $0.key == permission }) else { throw Failure.permissionUnavailable }
         guard let effort = effort ?? creation.defaultEffort(forModel: model.key),
               model.thinkingLevels.contains(effort) else { throw Failure.effortUnavailable }
@@ -247,7 +248,7 @@ public enum HappyAgentSpawnTarget: Equatable, Sendable {
 
     public enum Failure: Error, Equatable, LocalizedError {
         case workspaceUnavailable
-        public var errorDescription: String? { "The selected Happy Agent workspace is no longer available." }
+        public var errorDescription: String? { L.native_rigSessionCreation_theSelectedHappyAgent }
     }
 
     /// `resolveHappyAgentSpawnTarget`: nil for a plain directory. Once a

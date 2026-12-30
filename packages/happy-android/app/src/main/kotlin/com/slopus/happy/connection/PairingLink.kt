@@ -30,6 +30,10 @@ class AgentConnectionException(val reason: Reason) : Exception(reason.message) {
         ProfileRequired("Add your name to keep using this server.", R.string.team_server_profile_required),
         /** A team server's sign-in expired and couldn't be refreshed (edge SSO): sign in again. */
         SignInRequired("Your sign-in to this server has expired. Sign in again.", R.string.team_server_error_sign_in_required),
+        /** A Happy Cloud server on its waitlist refused the request (`403 server_waitlisted`); the sign-in stands. */
+        ServerWaitlisted("We'll let you in as soon as there's room. Check back soon.", R.string.cloud_waitlist_body),
+        /** A banned Happy Cloud server refused the request (`403 server_banned`); the sign-in stands. */
+        ServerBanned("This Happy Cloud server has been suspended. Contact support if you think this is a mistake.", R.string.cloud_banned_body),
     }
 }
 
@@ -51,10 +55,14 @@ class PairingLink private constructor(
 
     companion object {
         const val PREFIX = "happy://direct?"
+        const val WEB_PREFIX = "${com.slopus.happy.agent.HappyShareLinks.PREFIX}1/direct?"
+
+        /** The system camera, scanner and paste all feed the same bundle to the pairing verifier. */
+        fun canonical(text: String): String = if (text.startsWith(WEB_PREFIX)) PREFIX + text.removePrefix(WEB_PREFIX) else text
 
         /** Throws [AgentConnectionException]: InvalidCode, UpdateRequired or Expired. */
         fun parse(raw: String, nowMillis: Long = System.currentTimeMillis()): PairingLink {
-            val text = raw.trim()
+            val text = canonical(raw.trim())
             fun invalid(): Nothing = throw AgentConnectionException(AgentConnectionException.Reason.InvalidCode)
             if (!text.startsWith(PREFIX) || text.length > 16384) invalid()
             val bytes = CanonicalBase64Url.decode(text.removePrefix(PREFIX)) ?: invalid()

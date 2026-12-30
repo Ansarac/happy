@@ -2,6 +2,8 @@ package com.slopus.happy.ui.components
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
@@ -20,11 +22,39 @@ object MaterialSymbols {
         ImageVector.Builder("CameraFlashAuto", 24.dp, 24.dp, 24f, 24f)
             .addPath(addPathNodes("M7,2v11h3v9l7,-12h-4l4,-8H7z"), fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 1.5f).build()
     }
+    /** iOS's `arrow.up.left.and.arrow.down.right`, slimmed: two thin corner arrows, no frame. */
+    val OpenInFull: ImageVector by lazy {
+        ImageVector.Builder("OpenInFull", 24.dp, 24.dp, 24f, 24f)
+            .addPath(
+                addPathNodes("M14.5,5H19V9.5M19,5L13.75,10.25M9.5,19H5V14.5M5,19L10.25,13.75"),
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+                strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
+            ).build()
+    }
+    /** [OpenInFull] turned back in: iOS's `arrow.down.right.and.arrow.up.left`. */
+    val CloseFullscreen: ImageVector by lazy {
+        ImageVector.Builder("CloseFullscreen", 24.dp, 24.dp, 24f, 24f)
+            .addPath(
+                addPathNodes("M18.25,10.25H13.75V5.75M13.75,10.25L19,5M5.75,13.75H10.25V18.25M10.25,13.75L5,19"),
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+                strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
+            ).build()
+    }
     val CameraFlashOff: ImageVector by lazy { icon("CameraFlashOff", "M3.27,2L2,3.27 7,8.27V13h3v9l3.58,-6.14L20.73,23 22,21.73 3.27,2zM17,10h-4l4,-8H7v1.18l8.45,8.45L17,10z") }
     val ArrowBack: ImageVector by lazy { icon("ArrowBack", "M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z", mirrored = true) }
     /** iPadOS's `sidebar.left`: a window with its leading column ruled off. */
     val Sidebar: ImageVector by lazy {
         icon("Sidebar", "M19,4H5C3.9,4 3,4.9 3,6v12c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2zM5,18V6h3v12H5zM19,18h-9V6h9v12z", mirrored = true)
+    }
+    /** [Sidebar] at the end: the column beside a document or todo list. */
+    val SidebarEnd: ImageVector by lazy {
+        icon("SidebarEnd", "M19,4H5C3.9,4 3,4.9 3,6v12c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2zM5,18V6h9v12H5zM19,18h-3V6h3v12z", mirrored = true)
     }
     /** The navigation drawer's button. */
     val Menu: ImageVector by lazy { icon("Menu", "M3,18h18v-2H3v2zM3,13h18v-2H3v2zM3,6v2h18V6H3z") }
@@ -53,6 +83,25 @@ object MaterialSymbols {
     }
     val ExpandMore: ImageVector by lazy { icon("ExpandMore", "M16.59,8.59L12,13.17 7.41,8.59 6,10l6,6 6,-6z") }
     val Check: ImageVector by lazy { icon("Check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z") }
+    /** Material Icons' filled bolt: a model its account runs Ultrafast. */
+    val Bolt: ImageVector by lazy { icon("Bolt", "M11,21h-1l1,-7H7.5c-0.58,0 -0.57,-0.32 -0.38,-0.66 0.19,-0.34 0.05,-0.08 0.07,-0.12C8.48,10.94 10.42,7.54 13,3h1l-1,7h3.51c0.4,0 0.62,0.19 0.4,0.66C12.97,17.55 11,21 11,21z") }
+    /** Ours, not Material's, as iOS's `LineIcon.keyboard`: rounded, seven round keys and a space bar, in happy-outline's stroke, which it stands in for. */
+    val Keyboard: ImageVector by lazy {
+        val ink = SolidColor(Color.Black)
+        ImageVector.Builder("Keyboard", 24.dp, 24.dp, 24f, 24f)
+            .addPath(
+                addPathNodes("M6.25,5H17.75A4,4 0,0 1,21.75 9V15A4,4 0,0 1,17.75 19H6.25A4,4 0,0 1,2.25 15V9A4,4 0,0 1,6.25 5ZM9,15.1H15"),
+                stroke = ink, strokeLineWidth = 1.5f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            )
+            .addPath(
+                addPathNodes(
+                    listOf(6.5f to 9.1f, 10.17f to 9.1f, 13.83f to 9.1f, 17.5f to 9.1f, 8.33f to 12.1f, 12f to 12.1f, 15.67f to 12.1f)
+                        .joinToString("") { (x, y) -> "M${x - 0.95f},${y}a0.95,0.95 0,1 1,1.9 0a0.95,0.95 0,1 1,-1.9 0Z" },
+                ),
+                fill = ink,
+            )
+            .build()
+    }
     val Add: ImageVector by lazy { icon("Add", "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z") }
     val ArrowUpward: ImageVector by lazy { icon("ArrowUpward", "M4,12l1.41,1.41L11,7.83V20h2V7.83l5.58,5.59L20,12l-8,-8 -8,8z") }
     val Lock: ImageVector by lazy {

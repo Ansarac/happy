@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
@@ -86,13 +87,15 @@ class CloudEmailStepViewController: CloudStageViewController, CloudSignInStep, U
 /// asks the accounts service to email a one-time code
 /// (`POST /v1/auth/email/start`), then the code step.
 final class CloudEmailViewController: CloudEmailStepViewController {
+    override var onboardingStep: AnalyticsEvent.OnboardingStep? { .email }
     /// When Send code can be used again after a `429`.
     private(set) var sendAt: Date?
 
-    /// `email` fills the field in: the last sign-in's (`CloudLastSignIn`).
+    /// `email` fills the field in: the last email sign-in's (`CloudLastSignIn`).
     init(context: AppContext, http: any HTTPTransport, email: String? = nil) {
         super.init(context: context, http: http, scene: .closedLock, field: CloudField(prefix: nil, placeholder: Strings.CloudEmail.emailPlaceholder),
-                   title: Strings.CloudEmail.emailTitle, body: Strings.CloudEmail.emailMessage, primary: Strings.CloudEmail.send)
+                   title: Strings.CloudEmail.emailTitle, body: L.onboarding_welcomeEmailBody,
+                   primary: Strings.CloudEmail.send)
         field.text.text = email
     }
 
@@ -101,7 +104,7 @@ final class CloudEmailViewController: CloudEmailStepViewController {
         view.accessibilityIdentifier = "cloud-email-step"
         primary.accessibilityIdentifier = "cloud-email-send"
         field.text.accessibilityIdentifier = "cloud-email-address"
-        field.text.accessibilityLabel = "Email address"
+        field.text.accessibilityLabel = L.native_cloudOnboarding_emailLabel
         field.text.keyboardType = .emailAddress
         field.text.textContentType = .emailAddress
         field.text.returnKeyType = .send
@@ -121,15 +124,19 @@ final class CloudEmailViewController: CloudEmailStepViewController {
     /// The primary button's action; it leaves `isLoading` to the button.
     func send() async {
         let email = address
+        Analytics.shared.controlUsed(.emailSendCode, on: .email)
         guard !email.isEmpty else { return say(Strings.CloudEmail.emailMissing) }
         guard email.contains("@") else { return say(Strings.CloudEmail.invalidEmail) }
         say(nil)
+        Analytics.shared.cloudSignInStarted(provider: .email)
         do {
             try await CloudAccount.startEmailSignIn(email: email, http: http)
+            guard CloudScreens.isShown(self) else { return Analytics.shared.cloudSignInCancelled(provider: .email) }
             let code = CloudEmailCodeViewController(context: context, email: email, http: http, sentAt: now())
             code.now = now
             CloudScreens.pushTyping(code, on: navigationController)
         } catch {
+            Analytics.shared.cloudSignInFailed(error, provider: .email)
             say(Strings.CloudEmail.failure(error))
             if let ends = waitEnds(error) { sendAt = ends; tick() }
         }
@@ -152,6 +159,7 @@ final class CloudEmailViewController: CloudEmailStepViewController {
 /// code, which waits a minute after each code sent, its title counting
 /// down; then Change email, the way out of the step, back to the address.
 final class CloudEmailCodeViewController: CloudEmailStepViewController {
+    override var onboardingStep: AnalyticsEvent.OnboardingStep? { .emailCode }
     static let length = EmailCode.length
     /// Between codes sent.
     static let resendInterval: TimeInterval = 60
@@ -166,6 +174,16 @@ final class CloudEmailCodeViewController: CloudEmailStepViewController {
     private(set) var verifyAt: Date?
     /// What the field held after the last edit.
     private var entered = ""
+    // The first verification continues Send code. After a failure, each retry is a new attempt.
+    private var waitingForCode = true
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if waitingForCode && !CloudScreens.isShown(self) {
+            waitingForCode = false
+            Analytics.shared.cloudSignInCancelled(provider: .email)
+        }
+    }
 
     init(context: AppContext, email: String, http: any HTTPTransport, sentAt: Date) {
         self.email = email
@@ -188,7 +206,11 @@ final class CloudEmailCodeViewController: CloudEmailStepViewController {
         field.text.keyboardType = .numberPad
         field.text.textContentType = .oneTimeCode
         field.text.clearButtonMode = .never
-        tertiary?.onTap = { [weak self] in self?.navigationController?.popViewController(animated: true) }
+        tertiary?.onTap = { [weak self] in
+            Analytics.shared.controlUsed(.emailCodeChangeEmail, on: .emailCode)
+            self?.placeLeavesByOwnControl()
+            self?.navigationController?.popViewController(animated: true)
+        }
         primary.action = { [weak self] in await self?.verify() }
         secondary?.action = { [weak self] in await self?.resend() }
     }
@@ -225,12 +247,16 @@ final class CloudEmailCodeViewController: CloudEmailStepViewController {
     func verify() async {
         let code = code
         guard code.count == Self.length else { return }
+        Analytics.shared.controlUsed(.emailCodeVerify, on: .emailCode)
+        if !waitingForCode { Analytics.shared.cloudSignInStarted(provider: .email) }
+        waitingForCode = false
         say(nil)
         do {
             let account = try await CloudAccount.signIn(email: email, code: code, http: http)
-            view.endEditing(true)
-            CloudScreens.signedIn(account, method: .email, context: context, from: self)
+            // The keyboard stays while the servers are read, and goes down with the push; Verify spins until then.
+            if await CloudScreens.signedIn(account, method: .email, context: context, from: self) { await CloudScreens.gone(self) }
         } catch {
+            Analytics.shared.cloudSignInFailed(error, provider: .email)
             say(Strings.CloudEmail.failure(error))
             if let ends = waitEnds(error) { verifyAt = ends } else { clear() }
             tick()
@@ -240,6 +266,7 @@ final class CloudEmailCodeViewController: CloudEmailStepViewController {
     /// Resend code's action: another code to the same address, and a
     /// minute's wait again, which its title counts down from at once.
     func resend() async {
+        Analytics.shared.controlUsed(.emailCodeResend, on: .emailCode)
         say(nil)
         do {
             try await CloudAccount.startEmailSignIn(email: email, http: http)

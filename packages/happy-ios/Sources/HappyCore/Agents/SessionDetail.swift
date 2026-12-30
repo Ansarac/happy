@@ -11,11 +11,16 @@ extension AgentWire {
         public var subtask: Bool?
         public var createdAt: Double?
         public var archivedAt: Double?
+        /// On Happy Cloud, when its archive began while it cleans up first.
+        public var archivingAt: Double?
         /// Its own lifetime input and output tokens; only children carry it.
         public var totalTokens: Int?
         public var subagents: AgentSubagents?
+        /// The member who started it, a subtask's or subagent's included;
+        /// nil for one the server seeded.
+        public var creatorUserId: String?
 
-        public init(id: String, title: String? = nil, status: String = "idle", parentAgentId: String? = nil, subtask: Bool? = nil, createdAt: Double? = nil, archivedAt: Double? = nil, totalTokens: Int? = nil, subagents: AgentSubagents? = nil) {
+        public init(id: String, title: String? = nil, status: String = "idle", parentAgentId: String? = nil, subtask: Bool? = nil, createdAt: Double? = nil, archivedAt: Double? = nil, totalTokens: Int? = nil, subagents: AgentSubagents? = nil, archivingAt: Double? = nil, creatorUserId: String? = nil) {
             self.id = id
             self.title = title
             self.status = status
@@ -23,8 +28,10 @@ extension AgentWire {
             self.subtask = subtask
             self.createdAt = createdAt
             self.archivedAt = archivedAt
+            self.archivingAt = archivingAt
             self.totalTokens = totalTokens
             self.subagents = subagents
+            self.creatorUserId = creatorUserId
         }
     }
 
@@ -101,6 +108,7 @@ public struct SessionDetail: Equatable, Sendable {
     public var subtask: Bool
     public var working: Bool
     public var createdAt: Double?
+    public var creatorUserId: String?
     /// Input and output tokens over every model the subtree used, as
     /// desktop counts a child's; nil before any was recorded.
     public var tokens: Int?
@@ -116,13 +124,14 @@ public struct SessionDetail: Equatable, Sendable {
         subtask = detail.agent.subtask == true
         working = detail.agent.status != "idle"
         createdAt = detail.agent.createdAt
+        creatorUserId = detail.agent.creatorUserId
         let models = (detail.usage ?? [:]).values.flatMap(\.values)
         tokens = models.isEmpty ? nil : Int(models.reduce(0) { $0 + ($1.input ?? 0) + ($1.output ?? 0) })
         subagentsRunning = detail.agent.subagents?.running ?? 0
         subagentsTotal = detail.agent.subagents?.total ?? (detail.subagents?.count ?? 0)
         mode = detail.mode
         let children = (detail.subagents ?? []).map {
-            Child(id: $0.id, title: $0.title, status: $0.status, archived: $0.archivedAt != nil, tokens: $0.totalTokens)
+            Child(id: $0.id, title: $0.title, status: $0.status, archived: $0.archivedAt != nil || $0.archivingAt != nil, tokens: $0.totalTokens)
         }
         running = children.filter(\.running)
         completed = children.filter { !$0.running }
@@ -203,7 +212,7 @@ public enum Family {
         guard let index = rows.firstIndex(where: { $0.id == id }) else { return [] }
         let depth = rows[index].depth
         let topLevel = depth == 0
-        func opens(_ row: Row) -> Bool { (row.kind == .space || row.kind == .session) && row.targetKind != "surface" && row.agentId != nil }
+        func opens(_ row: Row) -> Bool { (row.kind == .space || row.kind == .session) && !row.isSurface && row.agentId != nil }
         func boundary(_ row: Row) -> Bool { (row.kind == .section || row.kind == .separator) && row.depth == 0 }
         // The parent, and where its children start.
         var parent: Int?

@@ -30,6 +30,7 @@ struct GenUITraits: Hashable, Sendable {
 struct GenUIPlan: @unchecked Sendable {
     let width: CGFloat
     let root: GenUIPlaced
+    let viewers: [String: [GenUIViewerItem]]
     var size: CGSize { root.frame.size }
 }
 
@@ -46,6 +47,8 @@ struct GenUIPlaced: @unchecked Sendable {
 enum GenUIMark {
     /// Nothing of its own: it only holds its children.
     case group
+    /// A capped chart's control, which expands it in place or folds it back.
+    case expand(GenUIExpandMark)
     case surface(GenUISurface)
     /// One device pixel of the divider colour.
     case hairline
@@ -59,6 +62,8 @@ enum GenUIMark {
     case spark([Double], ink: ColorToken)
     case plot(GenUIPlotShape)
     case image(GenUIImage, radius: CGFloat)
+    /// A widget's web page, and its title as drawn until that is.
+    case html(GenUIHTML, title: NSAttributedString, radius: CGFloat)
     /// Content wider than the frame that scrolls sideways; its children
     /// are in the content's space.
     case scroll(GenUIScrollMark)
@@ -68,6 +73,20 @@ enum GenUIMark {
     case button(GenUIButtonMark)
     /// A code block's own copy control, with its glyph in `rect`.
     case copy(String, rect: CGRect)
+    /// A form field (`input`): its children are its parts.
+    case input(GenUIInputMark)
+    /// A typed field's box, a dropdown's or a select's "Other" box, where
+    /// the native control sits (`GenUIFormControls`).
+    case field(GenUIFieldMark)
+    /// A toggle's switch, native too.
+    case toggle(name: String)
+    /// One option of a select: a list row, a chip or a picture card. Its
+    /// words and picture are its children; its pick is drawn from the form.
+    case option(GenUIOptionMark)
+    /// The line under a field: its help, or what is wrong with it.
+    case fieldNote(GenUIFieldNoteMark)
+    /// The line under a form's card: its state, or why it wasn't sent.
+    case formStatus(TextEnvironment?)
 }
 
 struct GenUISurface {
@@ -84,6 +103,9 @@ struct GenUITextMark {
     let links: [(range: NSRange, url: String)]
     /// What VoiceOver reads.
     let plain: String
+    /// The part of `layout` this mark draws, at its frame's origin; nil for all
+    /// of it. A piece past the first is not read by VoiceOver.
+    var part: CGRect?
 }
 
 struct GenUIScrollMark {
@@ -104,54 +126,103 @@ struct GenUIPressMark {
     var label: String
 }
 
+struct GenUIExpandMark {
+    /// The chart's own key, which the host keeps while it is expanded.
+    var plot: String
+    var expanded: Bool
+    /// What is drawn of it, in the control's space; the rest takes the finger.
+    var plate: CGRect
+}
+
 struct GenUIButtonMark {
     var action: GenUIAction
     var group: String?
     var label: String
     var surface: GenUISurface
+    /// The main button's label in the card's own ink, for when it was chosen
+    /// or sent and lies on the accent's soft fill; nil for any other button.
+    var chosen: GenUITextMark?
 }
 
 /// Lays one document out, at any width, from any thread. Each width's plan
 /// is made once; the document's elements are read once.
 final class GenUIPlanner: @unchecked Sendable {
     let traits: GenUITraits
-    private let root: GenUIElement
+    let document: GenUIRenderDocument
+    private let tree: GenUINode
+    private let framesForm: Bool
+    private let statusInset: CGFloat
+    private let standsAlone: Bool
     private let lock = NSLock()
-    private var plans: [CGFloat: GenUIPlan] = [:]
+    private struct Shown: Hashable { var width: CGFloat; var expanded: Set<String> }
+    private var plans: [Shown: GenUIPlan] = [:]
+    /// The document's elements by which of its charts are expanded.
+    private var roots: [Set<String>: GenUIElement] = [:]
 
-    init(document: GenUIRenderDocument, traits: GenUITraits) {
+    /// `framed`: the whole document in one card, as a direct message draws
+    /// it; a root that is a card already is that card, never a second one.
+    /// A framed form has the line its state is told on under its card,
+    /// as tall whatever the state (FORMS.md, RENDER.md M2), `statusInset`
+    /// in from the card's edge where something else draws that edge too.
+    /// `standsAlone`: that card is on a chat's wallpaper, in no bubble: a
+    /// bubble's ground and corners.
+    init(document: GenUIRenderDocument, traits: GenUITraits, framed: Bool = false, statusInset: CGFloat = 0, standsAlone: Bool = false) {
+        self.standsAlone = standsAlone
         self.traits = traits
-        let context = GenUIPlanContext(document: document, traits: traits)
-        let place = GenUIPlace(inCard: false, bleed: traits.bleed)
-        if let tree = document.tree() {
-            root = GenUIElements.make(tree, context: context, place: place)
-        } else {
-            root = GenUITextElement(key: "fallback", GenUIText([GenUISpan(document.fallback)], role: .body), place: place, context: context)
-        }
+        self.document = document
+        let drawn = document.tree()
+        var tree = drawn ?? GenUINode(key: "fallback", kind: .text(GenUIText([GenUISpan(document.fallback)], role: .body)))
+        if framed, !tree.isCard { tree = GenUINode(key: "#frame", kind: .box(GenUIBox(role: .card), [tree])) }
+        self.tree = tree
+        framesForm = framed && drawn != nil && document.isForm
+        self.statusInset = statusInset
+        roots[[]] = root([])
     }
 
-    func plan(width: CGFloat) -> GenUIPlan {
+    private func root(_ expanded: Set<String>) -> GenUIElement {
+        if let root = roots[expanded] { return root }
+        let context = GenUIPlanContext(document: document, traits: traits, expanded: expanded)
+        let made = GenUIElements.make(tree, context: context, place: GenUIPlace(inCard: false, bleed: traits.bleed))
+        let root = framesForm ? GenUIFormFrameElement(card: made, context: context, inset: statusInset) : made
+        roots[expanded] = root
+        return root
+    }
+
+    /// `expanded` are the charts the person opened past their `maxHeight`,
+    /// by key: their screen's to keep, and part of what the height follows.
+    func plan(width: CGFloat, expanded: Set<String> = []) -> GenUIPlan {
         let width = max(0, width)
         lock.lock()
         defer { lock.unlock() }
-        if let plan = plans[width] { return plan }
+        let shown = Shown(width: width, expanded: expanded)
+        if let plan = plans[shown] { return plan }
+        let root = root(expanded)
         let size = root.measure(width)
-        let plan = GenUIPlan(width: width, root: root.place(CGRect(x: 0, y: 0, width: width, height: size.height), below: 0))
-        plans[width] = plan
+        var placed = root.place(CGRect(x: 0, y: 0, width: width, height: size.height), below: 0)
+        if standsAlone, case .surface(var surface) = placed.mark {
+            surface.fill = Palette.agentBubble
+            surface.radius = MessageLayout.Metrics.messagingRadius
+            placed.mark = .surface(surface)
+        }
+        let plan = GenUIPlan(width: width, root: placed, viewers: document.viewers)
+        plans[shown] = plan
         return plan
     }
 
-    func height(width: CGFloat) -> CGFloat { plan(width: width).size.height }
+    func height(width: CGFloat, expanded: Set<String> = []) -> CGFloat { plan(width: width, expanded: expanded).size.height }
 }
 
 /// What every element of one document shares while it is laid out.
 final class GenUIPlanContext: @unchecked Sendable {
     let document: GenUIRenderDocument
     let traits: GenUITraits
+    /// The charts drawn past their `maxHeight`, by key.
+    let expanded: Set<String>
 
-    init(document: GenUIRenderDocument, traits: GenUITraits) {
+    init(document: GenUIRenderDocument, traits: GenUITraits, expanded: Set<String> = []) {
         self.document = document
         self.traits = traits
+        self.expanded = expanded
     }
 
     var environment: TextEnvironment? { traits.text }
@@ -164,6 +235,8 @@ struct GenUIPlace {
     var inCard: Bool
     /// How far a carousel may run past the column on each side.
     var bleed: CGFloat
+    /// The one child of a card with no padding, which clips it to its own corners.
+    var flush = false
     /// First among its siblings: a section draws no hairline above it.
     var first = true
     /// In a grid: whether the cell's column aligns to the end. Nil elsewhere.
@@ -223,18 +296,31 @@ class GenUIElement: @unchecked Sendable {
     }
 }
 
+extension GenUINode {
+    var isCard: Bool {
+        if case .box(let box, _) = kind { return box.role == .card }
+        return false
+    }
+
+    var isPage: Bool {
+        if case .html = kind { return true }
+        return false
+    }
+}
+
 /// Builds the layout for a node.
 enum GenUIElements {
     static func make(_ node: GenUINode, context: GenUIPlanContext, place: GenUIPlace) -> GenUIElement {
         switch node.kind {
         case .box(let box, let children): GenUIBoxElement(key: node.key, box, children, context: context, place: place)
         case .grid(let grid, let children): GenUIGridElement(key: node.key, grid, children, context: context, place: place)
-        case .scroll(let shape, let children): GenUIScrollElement(key: node.key, shape: shape, children, context: context, place: place)
+        case .scroll(let shape, let most, let children): GenUIScrollElement(key: node.key, shape: shape, most: most, children, context: context, place: place)
         case .switcher(let compact, let regular): GenUISwitchElement(key: node.key, compact: compact, regular: regular, context: context, place: place)
         case .press(let press, let children): GenUIPressElement(key: node.key, press, children, context: context, place: place)
         case .text(let text): GenUITextElement(key: node.key, text, place: place, context: context)
         case .icon(let icon): GenUIIconElement(key: node.key, icon)
         case .image(let image): GenUIImageElement(key: node.key, image, context: context)
+        case .html(let page): GenUIHTMLElement(key: node.key, page, inFlush: place.flush, context: context)
         case .pill(let pill): GenUIPillElement(key: node.key, pill, context: context)
         case .button(let button): GenUIButtonElement(key: node.key, button, context: context)
         case .bar(let bar): GenUIBarElement(key: node.key, bar)
@@ -242,6 +328,7 @@ enum GenUIElements {
         case .spark(let spark): GenUISparkElement(key: node.key, spark)
         case .plot(let plot): GenUIPlotElement(key: node.key, plot, context: context)
         case .code(let code): GenUICodeElement(key: node.key, code, context: context)
+        case .input(let input): GenUIInputElement(key: node.key, input, context: context)
         }
     }
 }

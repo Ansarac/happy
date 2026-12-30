@@ -38,6 +38,17 @@ final class ChatPlanView: UIView {
     var band: CGRect? {
         didSet { if band != oldValue { placeChunks() } }
     }
+    /// The room between the row and the screen's edges: a sideways strip as
+    /// wide as the row runs on through it (`ScreenStrip`).
+    var sides = LayoutInsets.zero {
+        didSet {
+            guard sides != oldValue else { return }
+            for view in chunkViews.values { view.sides = sides }
+            guard chunks.isEmpty, let plan, plan.crossesScreen else { return }
+            self.plan = nil
+            apply(plan)
+        }
+    }
     private var chunks: [(plan: ChatRowPlan, frame: CGRect)] = []
     private var chunkViews: [Int: ChatPlanView] = [:]
     private var chunksPlaced: (mount: Range<Int>, keep: Range<Int>)?
@@ -46,18 +57,19 @@ final class ChatPlanView: UIView {
     var onChunksPlaced: (() -> Void)?
     /// A chunk of a tall plan: touches go through it to the row's other chunks.
     private var passesTouches = false
-    /// The pictures, recordings, pages and Gen UI the plan shows now.
+    /// The pictures, recordings and Gen UI the plan shows now.
     var mediaViews: [UIView] {
-        (media as [UIView] + pages as [UIView] + genUIs as [UIView]).filter { !$0.isHidden }
+        (media.filter { $0.item?.thumbnail != true } as [UIView] + genUIs as [UIView]).filter { !$0.isHidden }
             + chunkViews.keys.sorted().flatMap { chunkViews[$0]?.mediaViews ?? [] }
     }
-    private var boxes: [UIView] = []
+    private var boxes: [ChatBoxView] = []
     private var texts: [ChatTextView] = []
     /// Text taller than `ChatTextTiling.threshold`, drawn a tile at a time.
     private var tiledTexts: [ChatTiledTextView] = []
     private var icons: [UIImageView] = []
     private var spinners: [UIActivityIndicatorView] = []
     private var timers: [ChatElapsedLabel] = []
+    private var clocks: [ChatToolClockLabel] = []
     private var pulses: [ChatPulseView] = []
     private var shimmers: [ChatShimmerView] = []
     private var sheens: [ChatSheenView] = []
@@ -69,16 +81,18 @@ final class ChatPlanView: UIView {
     private var mermaids: [ChatMermaidView] = []
     private var media: [ChatMediaView] = []
     private var fileStatuses: [ChatFileStatusView] = []
-    private var pages: [InlinePageView] = []
     private var genUIs: [GenUIBlockView] = []
     private var deliveries: [ChatDeliveryView] = []
     private var toolLines: [ChatToolLineView] = []
+    private var faces: [ChatFaceView] = []
+    private var covers: [ChatCoverView] = []
+    private var stickers: [StickerView] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         // CGColor borders don't follow the appearance by themselves.
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             guard let plan = self.plan else { return }
             self.plan = nil
             self.apply(plan)
@@ -131,6 +145,7 @@ final class ChatPlanView: UIView {
             view.drawsStaticContent = drawsStaticContent
             view.drawsTextOffMain = drawsTextOffMain
             view.passesTouches = true
+            view.sides = sides
             view.frame = CGRect(origin: .zero, size: chunks[index].plan.size)
             view.onAction = { [weak self] action in self?.onAction?(action) }
             view.apply(chunks[index].plan)
@@ -174,16 +189,19 @@ final class ChatPlanView: UIView {
         var mermaidIndex = 0
         var mediaIndex = 0
         var fileStatusIndex = 0
-        var pageIndex = 0
         var genUIIndex = 0
         var deliveryIndex = 0
         var toolLineIndex = 0
+        var clockIndex = 0
+        var faceIndex = 0
+        var coverIndex = 0
+        var stickerIndex = 0
         var order: [UIView] = []
         for item in items {
             switch item {
             case .box(let box):
                 guard drawsStaticContent else { continue }
-                let view = take(&boxes, &boxIndex) { UIView() }
+                let view = take(&boxes, &boxIndex) { ChatBoxView() }
                 style(view, box)
                 order.append(view)
             case .text(let layout, let frame) where ChatTextTiling.tiles(height: frame.height):
@@ -221,6 +239,11 @@ final class ChatPlanView: UIView {
                 view.setLayoutFrame(frame)
                 view.environment = text
                 view.since = since
+                order.append(view)
+            case .clock(let clock, let frame):
+                let view = take(&clocks, &clockIndex) { ChatToolClockLabel() }
+                view.setLayoutFrame(frame)
+                view.clock = clock
                 order.append(view)
             case .shimmer(let text, let frame):
                 let view = take(&shimmers, &shimmerIndex) { ChatShimmerView() }
@@ -269,11 +292,12 @@ final class ChatPlanView: UIView {
                 let view = take(&scrollers, &scrollerIndex) { ChatScrollerView() }
                 // A code block's or table's words, like the row's.
                 view.content.drawsTextOffMain = drawsTextOffMain
-                view.setLayoutFrame(frame)
+                let strip = ScreenStrip(frame: frame, rowWidth: plan?.size.width ?? 0, sides: vertical ? .zero : sides)
+                view.setLayoutFrame(strip.frame)
                 view.layer.cornerRadius = radius
                 view.layer.cornerCurve = .continuous
                 view.vertical = vertical
-                view.apply(content, key: key)
+                view.apply(content, key: key, strip: strip)
                 order.append(view)
             case .attachment(let attachment, let frame):
                 let view = take(&attachments, &attachmentIndex) { ChatAttachmentView() }
@@ -305,17 +329,12 @@ final class ChatPlanView: UIView {
                 view.setLayoutFrame(frame)
                 view.apply(status)
                 order.append(view)
-            case .embed(.page(let page), let frame):
-                let view = take(&pages, &pageIndex) { InlinePageView() }
-                view.setLayoutFrame(frame)
-                view.apply(page)
-                order.append(view)
-            case .embed(.genUI(let embed), let frame):
+            case .embed(.genUIMessage(let embed), let frame):
                 let view = take(&genUIs, &genUIIndex) { GenUIBlockView() }
                 view.setLayoutFrame(frame)
                 view.apply(embed)
                 order.append(view)
-            case .embed(.genUIMessage(let embed), let frame):
+            case .embed(.widget(let embed), let frame):
                 let view = take(&genUIs, &genUIIndex) { GenUIBlockView() }
                 view.setLayoutFrame(frame)
                 view.apply(embed)
@@ -330,6 +349,21 @@ final class ChatPlanView: UIView {
                 view.setLayoutFrame(frame)
                 view.apply(line)
                 order.append(view)
+            case .face(let face, let frame):
+                let view = take(&faces, &faceIndex) { ChatFaceView() }
+                view.setLayoutFrame(frame)
+                view.apply(face)
+                order.append(view)
+            case .cover(let cover, let frame):
+                let view = take(&covers, &coverIndex) { ChatCoverView() }
+                view.setLayoutFrame(frame)
+                view.apply(cover)
+                order.append(view)
+            case .sticker(let sticker, let frame):
+                let view = take(&stickers, &stickerIndex) { StickerView() }
+                view.setLayoutFrame(frame)
+                view.apply(sticker)
+                order.append(view)
             }
         }
         for view in boxes[boxIndex...] { view.isHidden = true }
@@ -343,6 +377,7 @@ final class ChatPlanView: UIView {
             view.stopAnimating()
             view.isHidden = true
         }
+        for view in clocks[clockIndex...] { view.clock = nil }
         for view in timers[timerIndex...] {
             view.since = nil
             view.isHidden = true
@@ -385,10 +420,6 @@ final class ChatPlanView: UIView {
             view.apply(nil)
             view.isHidden = true
         }
-        for view in pages[pageIndex...] {
-            view.apply(nil)
-            view.isHidden = true
-        }
         for view in genUIs[genUIIndex...] { view.isHidden = true }
         for view in deliveries[deliveryIndex...] {
             view.apply(nil)
@@ -398,21 +429,31 @@ final class ChatPlanView: UIView {
             view.apply(nil)
             view.isHidden = true
         }
+        for view in faces[faceIndex...] {
+            view.apply(nil)
+            view.isHidden = true
+        }
+        for view in covers[coverIndex...] {
+            view.apply(nil)
+            view.isHidden = true
+        }
+        for view in stickers[stickerIndex...] {
+            view.apply(nil)
+            view.isHidden = true
+        }
         for view in order {
             view.isHidden = false
             bringSubviewToFront(view)
         }
     }
 
-    private func style(_ view: UIView, _ box: ChatBox) {
+    private func style(_ view: ChatBoxView, _ box: ChatBox) {
         view.setLayoutFrame(box.frame)
-        view.backgroundColor = box.fill.map { UIColor($0) } ?? .clear
         view.alpha = box.alpha
-        view.layer.cornerRadius = box.radius
-        view.layer.maskedCorners = box.corners
-        view.layer.cornerCurve = .continuous
-        view.layer.borderWidth = box.borderWidth
+        // One whose corners each have their own radius draws its edge along them (`shape`).
+        view.layer.borderWidth = box.radii == nil ? box.borderWidth : 0
         view.layer.borderColor = box.border.map { UIColor($0).resolvedColor(with: traitCollection).cgColor }
+        view.shape(box, traits: traitCollection)
     }
 
     private func take<View: UIView>(_ pool: inout [View], _ index: inout Int, make: () -> View) -> View {
@@ -434,6 +475,12 @@ final class ChatPlanView: UIView {
         return plan.hits.first { !$0.hold && $0.frame.contains(point) }?.action
     }
 
+    /// Plays the sticker `id` once more.
+    func playSticker(_ id: String) {
+        stickers.first { !$0.isHidden && $0.item?.id == id }?.play()
+        for view in chunkViews.values { view.playSticker(id) }
+    }
+
     /// The long-press target under `point` (in this view), if any, with
     /// its frame in this view.
     func hold(at point: CGPoint) -> ChatHit? {
@@ -444,8 +491,25 @@ final class ChatPlanView: UIView {
         return plan?.hits.first { $0.hold && $0.frame.contains(point) }
     }
 
+    /// The picture, recording or file under `point` (in this view), as a
+    /// long press finds it for its Share menu: its tap's hit, held.
+    func mediaHold(at point: CGPoint) -> ChatHit? {
+        if let scroller = scroller(at: point), var hit = scroller.content.mediaHold(at: scroller.content.convert(point, from: self)) {
+            hit.frame = scroller.content.convert(hit.frame, to: self)
+            return hit
+        }
+        guard var hit = plan?.hits.first(where: { hit in
+            guard !hit.hold, hit.frame.contains(point), case .openMedia = hit.action else { return false }
+            return true
+        }) else { return nil }
+        hit.hold = true
+        return hit
+    }
+
     /// The sideways strip under `point`; what it shows is in front.
-    private func scroller(at point: CGPoint) -> ChatScrollerView? {
+    func scrollsSideways(at point: CGPoint) -> Bool { scroller(at: point) != nil }
+
+    func scroller(at point: CGPoint) -> ChatScrollerView? {
         // A chunk lies over the whole row: its points are the row's.
         scrollers.first { !$0.isHidden && $0.frame.contains(point) } ?? chunkViews.values.lazy.compactMap { $0.scroller(at: point) }.first
     }
@@ -477,16 +541,17 @@ extension ChatDrawItem {
     var markFrame: CGRect {
         switch self {
         case .box(let box), .pulse(let box): box.frame
-        case .text(_, let frame), .icon(_, _, let frame, _), .spinner(let frame, _, _), .shimmer(_, let frame), .sheen(_, let frame, _), .elapsed(_, let frame, _),
+        case .text(_, let frame), .icon(_, _, let frame, _), .spinner(let frame, _, _), .shimmer(_, let frame), .sheen(_, let frame, _), .elapsed(_, let frame, _), .clock(_, let frame),
              .diff(_, let frame, _, _, _, _), .diffHeader(_, _, let frame), .scroller(_, let frame, _, _), .attachment(_, let frame),
-             .webImage(_, let frame, _), .mermaid(_, let frame), .media(_, let frame), .fileStatus(_, let frame), .embed(_, let frame), .delivery(_, let frame), .toolLine(_, let frame): frame
+             .webImage(_, let frame, _), .mermaid(_, let frame), .media(_, let frame), .fileStatus(_, let frame), .embed(_, let frame), .delivery(_, let frame), .toolLine(_, let frame),
+             .face(_, let frame), .cover(_, let frame), .sticker(_, let frame): frame
         }
     }
 }
 
 /// HorizontalScrollView inside a row: a plan of its own, wider than the
-/// strip that shows it, scrolled sideways. Like React Native's horizontal
-/// ScrollView it shows its indicator and always bounces sideways.
+/// strip that shows it, scrolled sideways. It always bounces sideways, and
+/// shows its indicator but for a table, whose cut-off cards say it scrolls.
 /// `vertical` makes it PermissionFooter's ScrollView instead: taller than
 /// its frame, scrolled up and down, with no indicator.
 final class ChatScrollerView: UIScrollView {
@@ -496,7 +561,6 @@ final class ChatScrollerView: UIScrollView {
     var vertical = false {
         didSet {
             guard vertical != oldValue else { return }
-            showsHorizontalScrollIndicator = !vertical
             alwaysBounceHorizontal = !vertical
         }
     }
@@ -528,16 +592,25 @@ final class ChatScrollerView: UIScrollView {
 
     /// Shows `plan`; `key` names the strip, and a new one starts scrolled
     /// to the start.
-    func apply(_ plan: ChatRowPlan, key: String) {
+    func apply(_ plan: ChatRowPlan, key: String, strip: ScreenStrip) {
+        // How far it was scrolled, whatever sides it ran through.
+        var scrolled = contentOffset.x + contentInset.left
         if key != self.key {
             self.key = key
+            scrolled = 0
             contentOffset = .zero
         }
+        let insets = UIEdgeInsets(strip.insets)
+        if contentInset != insets {
+            contentInset = insets
+            horizontalScrollIndicatorInsets = insets
+        }
+        showsHorizontalScrollIndicator = !vertical && plan.id != ChatRowPlan.tableId
         contentSize = plan.size
         content.frame = CGRect(origin: .zero, size: plan.size)
         content.apply(plan)
-        let maxX = max(0, plan.size.width - bounds.width)
-        if contentOffset.x > maxX { contentOffset.x = maxX }
+        let x = min(scrolled - insets.left, strip.offsets(contentWidth: plan.size.width).upperBound)
+        if contentOffset.x != x { contentOffset.x = x }
         let maxY = max(0, plan.size.height - bounds.height)
         if contentOffset.y > maxY { contentOffset.y = maxY }
     }
@@ -607,7 +680,7 @@ final class ChatElapsedLabel: UILabel {
 
 /// PermissionFooter's loading ring: its opacity runs 0.18 → 0.52 → 0.18,
 /// 720 ms each way.
-final class ChatPulseView: UIView {
+final class ChatPulseView: ChatBoxView {
     private static let key = "pulse"
 
     override init(frame: CGRect) {
@@ -644,6 +717,72 @@ final class ChatPulseView: UIView {
             stopPulsing()
             startPulsing()
         }
+    }
+}
+/// A plan's box: a plain view with round corners, or, with each corner
+/// its own radius (`ChatBox.radii`), that shape filled, with its shadow.
+class ChatBoxView: UIView {
+    private var shapeLayer: CAShapeLayer?
+    private var edgeLayer: CAShapeLayer?
+
+    private func edge(_ box: ChatBox, radii: MessageLayout.Corners, bounds: CGRect, traits: UITraitCollection) {
+        guard let border = box.border, box.borderWidth > 0 else {
+            edgeLayer?.isHidden = true
+            return
+        }
+        let edge = edgeLayer ?? {
+            let made = CAShapeLayer()
+            made.fillColor = nil
+            layer.addSublayer(made)
+            edgeLayer = made
+            return made
+        }()
+        edge.isHidden = false
+        edge.frame = bounds
+        edge.path = radii.path(in: bounds.insetBy(dx: box.borderWidth / 2, dy: box.borderWidth / 2))
+        edge.lineWidth = box.borderWidth
+        edge.strokeColor = UIColor(border).resolvedColor(with: traits).cgColor
+    }
+
+    func shape(_ box: ChatBox, traits: UITraitCollection) {
+        let bounds = CGRect(origin: .zero, size: box.frame.size)
+        if let radii = box.radii {
+            let path = radii.path(in: bounds)
+            let shape = shapeLayer ?? {
+                let made = CAShapeLayer()
+                layer.insertSublayer(made, at: 0)
+                shapeLayer = made
+                return made
+            }()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shape.isHidden = false
+            shape.frame = bounds
+            shape.path = path
+            shape.fillColor = box.fill.map { UIColor($0).resolvedColor(with: traits).cgColor }
+            // The border lies inside the shape, as a layer's own does.
+            edge(box, radii: radii, bounds: bounds, traits: traits)
+            CATransaction.commit()
+            backgroundColor = .clear
+            layer.cornerRadius = 0
+            if let depth = box.depth {
+                layer.shadowPath = path
+                layer.shadowColor = UIColor(depth).resolvedColor(with: traits).cgColor
+                layer.shadowOpacity = 1
+                layer.shadowOffset = CGSize(width: 0, height: 1)
+                layer.shadowRadius = traits.userInterfaceStyle == .dark ? 0 : 0.5
+            } else {
+                layer.shadowOpacity = 0
+            }
+            return
+        }
+        shapeLayer?.isHidden = true
+        edgeLayer?.isHidden = true
+        layer.shadowOpacity = 0
+        backgroundColor = box.fill.map { UIColor($0) } ?? .clear
+        layer.cornerRadius = box.radius
+        layer.maskedCorners = box.corners
+        layer.cornerCurve = .continuous
     }
 }
 #endif

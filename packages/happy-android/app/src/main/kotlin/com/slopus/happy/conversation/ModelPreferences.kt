@@ -50,7 +50,7 @@ data class ModelPreferences(
             val provider = serving.firstOrNull { it.id == providerId } ?: serving.firstOrNull { it.id == defaults?.providerId } ?: serving.firstOrNull() ?: continue
             val model = provider.models.first { it.modelId == modelId }
             val tier = memory.lastOrNull { it.providerId == provider.id && it.modelId == modelId }?.serviceTier?.takeIf(model::offersTier)
-            return Mode(provider.id, modelId, effortFor(model) ?: defaults?.effort ?: defaultEffort, tier, permission)
+            return Mode(provider.id, modelId, effortFor(model) ?: defaults?.effort ?: DEFAULT_EFFORT, tier, permission)
         }
         defaults ?: return null
         val model = catalog.model(defaults.providerId, defaults.modelId)
@@ -126,8 +126,9 @@ data class ModelPreferences(
         const val DEFAULT_EFFORT = "medium"
         private const val MEMORY_ENTRIES = 256
         private const val MEMORY_BYTES = 48 * 1024
-        private val EFFORTS = setOf("off", "on", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
-        private val ACCESS_MODES = setOf("auto", "workspace_write", "read_only", "full_access")
+        private val EFFORTS = setOf("off", "on", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+        /** Any other, a retired one included, is `auto`. */
+        private val ACCESS_MODES = HappyAgentPermission.MODES.toSet()
 
         private fun JsonElement?.text(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
 

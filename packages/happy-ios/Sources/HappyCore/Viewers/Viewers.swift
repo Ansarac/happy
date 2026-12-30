@@ -2,33 +2,66 @@ import Foundation
 import HappyWire
 
 /// What a person can be looking at: an agent's conversation, a Surface or
-/// an artifact, a todo list or document included (happy-agent `API.md`,
-/// Viewers).
+/// an artifact, a todo list or document included, a Space or an
+/// automaton (happy-agent `API.md`, Viewers). An older server passes over
+/// a type it doesn't know.
 public enum ViewerTarget: Hashable, Sendable, Codable {
     case agent(String)
+    /// A cluster's vault; a Happy Agent's is a Surface.
+    case vault(String)
     case surface(String)
     case artifact(String)
+    case space(String)
+    case automaton(String)
 
-    private enum CodingKeys: String, CodingKey { case type, id }
+    private enum CodingKeys: String, CodingKey { case type, id, vaultId }
+
+    /// The wire's `type` and `id`.
+    public var type: String {
+        switch self {
+        case .agent: "agent"
+        case .vault: "vault"
+        case .surface: "surface"
+        case .artifact: "artifact"
+        case .space: "space"
+        case .automaton: "automaton"
+        }
+    }
+
+    public var id: String {
+        switch self {
+        case .agent(let id), .vault(let id), .surface(let id), .artifact(let id), .space(let id), .automaton(let id): id
+        }
+    }
+
+    public init?(type: String, id: String) {
+        switch type {
+        case "agent": self = .agent(id)
+        case "vault": self = .vault(id)
+        case "surface": self = .surface(id)
+        case "artifact": self = .artifact(id)
+        case "space": self = .space(id)
+        case "automaton": self = .automaton(id)
+        default: return nil
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // A cluster answers a vault as a `surface` with its `vaultId`.
+        if let vault = try container.decodeIfPresent(String.self, forKey: .vaultId) { self = .vault(vault); return }
         let id = try container.decode(String.self, forKey: .id)
-        switch try container.decode(String.self, forKey: .type) {
-        case "agent": self = .agent(id)
-        case "surface": self = .surface(id)
-        case "artifact": self = .artifact(id)
-        default: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unknown viewer target")
+        let type = try container.decode(String.self, forKey: .type)
+        guard let target = ViewerTarget(type: type, id: id) else {
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "Unknown viewer target")
         }
+        self = target
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .agent(let id): try container.encode("agent", forKey: .type); try container.encode(id, forKey: .id)
-        case .surface(let id): try container.encode("surface", forKey: .type); try container.encode(id, forKey: .id)
-        case .artifact(let id): try container.encode("artifact", forKey: .type); try container.encode(id, forKey: .id)
-        }
+        try container.encode(type, forKey: .type)
+        try container.encode(id, forKey: .id)
     }
 }
 
@@ -139,17 +172,40 @@ struct ViewersAnswer: Decodable, Sendable {
     }
 }
 
+/// Whether the person is in the app, on which kind of device: what makes
+/// them online to everyone else (`viewersPresence`).
+public struct ViewerActivity: Equatable, Sendable {
+    public var active: Bool
+    public var device: UserEnvironment.DeviceKind
+    /// This device's id, the environment report's own, for a server that
+    /// keeps the person's last active device (`userLocation`); else nil.
+    public var deviceId: String?
+
+    public init(active: Bool, device: UserEnvironment.DeviceKind, deviceId: String? = nil) {
+        self.active = active
+        self.device = device
+        self.deviceId = deviceId
+    }
+}
+
 extension AgentClient {
-    /// Says everything this stream looks at now, replacing what it said
-    /// before; answers who else looks at each, in the order asked.
-    public func putViewers(streamId: String, targets: [ViewerTarget]) async throws -> [(target: ViewerTarget, viewers: [Viewer])] {
-        let body = JSONValue.object(["targets": .array(targets.map { target in
-            switch target {
-            case .agent(let id): .object(["type": .string("agent"), "id": .string(id)])
-            case .surface(let id): .object(["type": .string("surface"), "id": .string(id)])
-            case .artifact(let id): .object(["type": .string("artifact"), "id": .string(id)])
-            }
-        })])
+    /// The PUT's body. `activity` is left out for a server that doesn't
+    /// take it: it refuses a field it doesn't know.
+    static func viewersBody(_ targets: [ViewerTarget], activity: ViewerActivity?) -> JSONValue {
+        var body: [String: JSONValue] = ["targets": .array(targets.map { .object(["type": .string($0.type), "id": .string($0.id)]) })]
+        if let activity {
+            body["active"] = .bool(activity.active)
+            body["deviceKind"] = .string(activity.device.rawValue)
+            if let deviceId = activity.deviceId { body["deviceId"] = .string(deviceId) }
+        }
+        return .object(body)
+    }
+
+    /// Says everything this stream looks at now, and whether the person is
+    /// in the app, replacing what it said before; answers who else looks
+    /// at each, in the order asked.
+    public func putViewers(streamId: String, targets: [ViewerTarget], activity: ViewerActivity? = nil) async throws -> [(target: ViewerTarget, viewers: [Viewer])] {
+        let body = Self.viewersBody(targets, activity: activity)
         let answer = try await decode(ViewersAnswer.self, "PUT", "/v0/viewers/streams/\(Self.escape(streamId))", json: body)
         return answer.targets
     }

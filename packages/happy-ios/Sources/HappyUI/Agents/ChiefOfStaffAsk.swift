@@ -15,29 +15,35 @@ enum ChiefOfStaffAsk {
     /// Staff to be found: the active `chief_of_staff` bot's, else the
     /// sidebar's or home's Happy row's. Without `ask`, nothing is typed in.
     static func chat(session: Session, snapshot: Snapshot, ask: ChatPrefill? = nil) -> UIViewController? {
+        guard let agentId = agentId(session: session, snapshot: snapshot) else { return nil }
         let home = session.home.allRows
-        let happy = snapshot.rows.first { $0.isHappy && $0.agentId != nil } ?? snapshot.allRows.first { $0.isHappy && $0.agentId != nil }
-            ?? home.first { $0.isHappy && $0.agentId != nil }
-        guard let agentId = snapshot.happyAgentId ?? happy?.agentId else { return nil }
         let row = snapshot.rows.first { $0.agentId == agentId } ?? snapshot.allRows.first { $0.agentId == agentId } ?? home.first { $0.agentId == agentId }
         session.warm.tap(agentId)
         return ChatViewController(
             session: session,
             agentId: agentId,
-            title: row?.label ?? Strings.Start.logo,
+            title: row?.label ?? session.chiefName,
             spaceId: row?.spaceId,
             intro: nil,
             prefill: ask
         )
     }
 
+    /// The Chief of Staff's conversation's ID, or nil where none is to be found.
+    static func agentId(session: Session, snapshot: Snapshot) -> String? {
+        let happy = snapshot.rows.first { $0.isHappy && $0.agentId != nil } ?? snapshot.allRows.first { $0.isHappy && $0.agentId != nil }
+            ?? session.home.allRows.first { $0.isHappy && $0.agentId != nil }
+        return snapshot.happyAgentId ?? happy?.agentId
+    }
+
     /// Pushes the Chief of Staff's conversation over `controller` with
     /// `ask` typed in. With none to be found, the same words open a new
     /// task instead, as home's compose opens it.
-    static func open(_ ask: ChatPrefill, session: Session, from controller: UIViewController) {
+    /// `admin`: the ask is an admin's work (`bots.manage`); a widget's isn't.
+    static func open(_ ask: ChatPrefill, session: Session, from controller: UIViewController, admin: Bool = true) {
         guard !opening, let navigation = controller.navigationController else { return }
         // Nothing typed into a conversation the person's role can't write to.
-        guard session.gate.allowsSending(toChiefOfStaff: true) else { return }
+        guard session.gate.allowsSending(toChiefOfStaff: admin) else { return }
         if let chat = chat(session: session, snapshot: session.snapshot, ask: ask) {
             navigation.pushViewController(chat, animated: true)
             return
@@ -46,11 +52,11 @@ enum ChiefOfStaffAsk {
         let store = session.store
         Task { @MainActor in
             defer { opening = false }
-            let task = await store.newTask()
+            let chat = await NewWork.chat(session, task: store.newTask(drafts: session.drafts), prefill: ask)
             // Gone from the screen meanwhile: nothing is pushed over another.
             guard navigation.topViewController === controller else { return }
             Haptics.play(.newWork)
-            navigation.pushViewController(NewWork.chat(session, task: task, prefill: ask), animated: true)
+            navigation.pushViewController(chat, animated: true)
         }
     }
 

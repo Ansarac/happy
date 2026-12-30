@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,7 +50,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
-import com.slopus.happy.ui.components.LoadingIndicator
+import com.slopus.happy.genui.Action
+import com.slopus.happy.agent.AgentLinkStatus
+import com.slopus.happy.browser.BrowserLink
+import com.slopus.happy.connection.untilAnswered
+import com.slopus.happy.connection.whileStarted
+import com.slopus.happy.ui.browser.rememberNetworkAvailable
+import com.slopus.happy.ui.components.ConnectionWait
+import com.slopus.happy.ui.components.LocalLinkReturns
+import com.slopus.happy.ui.components.rememberLinkReturns
 import com.slopus.happy.artifacts.ArtifactFile
 import com.slopus.happy.artifacts.ArtifactMedia
 import com.slopus.happy.artifacts.ArtifactMediaItem
@@ -60,6 +69,7 @@ import com.slopus.happy.chat.markdown.parseMarkdownDocument
 import com.slopus.happy.references.HappyReferences
 import com.slopus.happy.references.References
 import androidx.compose.runtime.produceState
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -77,11 +87,17 @@ import com.slopus.happy.ui.genui.GenUiState
 import com.slopus.happy.ui.genui.rememberGenUiResults
 import com.slopus.happy.ui.genui.rememberGenUiSecretForm
 import com.slopus.happy.ui.genui.rememberGenUiArtifactHost
+import com.slopus.happy.ui.genui.genUiArtifactDocument
 import com.slopus.happy.ui.components.Alert
 import com.slopus.happy.ui.connection.BarIconButton
 import com.slopus.happy.ui.components.AlertButton
 import com.slopus.happy.ui.components.HappyAlert
 import com.slopus.happy.ui.components.Icon
+import com.slopus.happy.ui.components.HappyDropdownMenu
+import com.slopus.happy.ui.components.HappyMenuDivider
+import com.slopus.happy.ui.components.HappyMenuItem
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.material3.IconButton
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.media.MediaSizeText
 import com.slopus.happy.ui.conversation.MediaOpening
@@ -99,6 +115,7 @@ object ArtifactTags {
     const val DOCUMENT = "artifact.document"
     const val PICTURE = "artifact.picture"
     const val OPEN = "artifact.open"
+    const val EXPORT = "artifact.export"
     const val OPEN_RING = "artifact.open.ring"
     const val OPEN_STATUS = "artifact.open.status"
     const val DIFF_BAR = "artifact.diff.bar"
@@ -141,7 +158,11 @@ class ArtifactActions(
      * page submits the element with (null: none); null where the computer
      * doesn't report `capabilities.plugins`.
      */
-    val onOpenPlugin: ((pluginId: String, submit: String?) -> Unit)? = null,
+    val onOpenPlugin: ((plugin: Action.Plugin, submit: String?) -> Unit)? = null,
+    /** Opens a computer link through its computer; null where the server's links are off. */
+    val onOpenComputer: ((link: com.slopus.happy.links.PlaceLink.Computer, agentId: String?) -> Unit)? = null,
+    /** Opens the connection's Billing for a Gen UI `billing` button (Settings, where it isn't offered); null where there is no connection. */
+    val onOpenBilling: (() -> Unit)? = null,
     /** Where a Gen UI version's action results are read and submitted; null where there is no computer. */
     val genUiActions: GenUiActionApi? = null,
     /** What the Happy links in a document read as now (its connection's); null leaves them as the loader read them. */
@@ -150,8 +171,11 @@ class ArtifactActions(
     val resolve: (text: String, references: References) -> String = { text, _ -> text },
     /** An app's own link in a document (a reference, a Happy URL, a share link), opened in the app; false for any other. */
     val openApp: (String) -> Boolean = { false },
-    /** The bar's More menu, before Delete ([ArtifactMenu]'s picture items); null for none. */
-    val more: (@Composable () -> Unit)? = null,
+    /**
+     * The bar's More menu ([ArtifactMenu], adding the picture's items between
+     * [ArtifactMenuItems] `start` and `end`); null draws those alone.
+     */
+    val more: (@Composable (start: ArtifactMenuItems?, end: ArtifactMenuItems?) -> Unit)? = null,
 )
 
 /**
@@ -171,12 +195,18 @@ fun ArtifactScreen(
     media: ArtifactMedia?,
     computer: String,
     actions: ArtifactActions,
-    /** Its versions: History in the bar, and a banner over an older one; null for a linked file or one not read yet. */
+    /** Its versions: History in the More menu, and a banner over an older one; null for a linked file or one not read yet. */
     history: ArtifactHistory? = null,
+    /** The files of the version on screen: Files in the More menu, each one savable (desktop's file list). */
+    files: List<com.slopus.happy.artifacts.ArtifactFile> = emptyList(),
+    /** The agent connection's link: what waits for it is tried at once when it is back. */
+    agentStatus: AgentLinkStatus? = null,
 ) {
+    val link = BrowserLink.of(agentStatus, rememberNetworkAvailable())
     var viewing by remember { mutableStateOf<Pair<List<ArtifactMediaItem>, Int>?>(null) }
     var missing by remember { mutableStateOf(false) }
     var versions by remember { mutableStateOf(false) }
+    var filesOpen by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(DeleteStep.None) }
     val scope = rememberCoroutineScope()
     val named = title.ifBlank { stringResource(R.string.artifact_untitled) }
@@ -186,13 +216,35 @@ fun ArtifactScreen(
         title.ifBlank { stringResource(R.string.artifact_untitled) },
         actions.onBack,
         ArtifactTags.SCREEN,
+        solid = ui is ArtifactUi.Page,
         actions = {
             if (ui is ArtifactUi.Page && ui.app == null) BrowserControls(browser)
             // A page shares its link from the browser's own menu.
             val link = actions.shareLink?.takeIf { ui !is ArtifactUi.Page && ui !is ArtifactUi.Message }?.invoke()
-            if (link != null) {
-                val context = LocalContext.current
-                val haptics = LocalHapticFeedback.current
+            val context = LocalContext.current
+            val haptics = LocalHapticFeedback.current
+            // The artifact's file, as every file's bar offers it: a document's Markdown, a file the phone can't show.
+            val export = remember(ui, actions.artifactKey) {
+                when (ui) {
+                    is ArtifactUi.Document -> com.slopus.happy.ui.conversation.FileExport.ofBytes(
+                        context, "${actions.artifactKey}-doc", ui.path.substringAfterLast('/').ifEmpty { "$named.md" }, "text/markdown",
+                    ) { ui.text.toByteArray() }
+                    is ArtifactUi.Openable -> com.slopus.happy.ui.conversation.FileExport.ofBytes(
+                        context, "${actions.artifactKey}-${ui.file.path.hashCode()}", ui.file.name, ui.file.mimeType,
+                    ) { actions.fileReader(ui.file) { _, _ -> } }
+                    is ArtifactUi.Model -> com.slopus.happy.ui.conversation.FileExport.ofBytes(
+                        context, "${actions.artifactKey}-${ui.file.path.hashCode()}", ui.file.name, ui.file.mimeType,
+                    ) { actions.fileReader(ui.file) { _, _ -> } }
+                    else -> null
+                }
+            }
+            if (export != null) com.slopus.happy.ui.conversation.MediaExportButton(export, tag = ArtifactTags.EXPORT)
+            // Share: the Share menu on its link (Copy link, Send to…, Share); Copy link alone outside an account's stack.
+            val sheet = com.slopus.happy.ui.shares.LocalShareSheet.current
+            val shareable = link?.let { com.slopus.happy.ui.shares.ShareSheet.shareableOf(it, named) }?.takeIf { sheet != null }
+            if (shareable != null) {
+                BarIconButton(Ionicon.Share, stringResource(R.string.share_sheet_share), { sheet?.open(shareable) }, Modifier.testTag(ArtifactMenuTags.SHARE))
+            } else if (link != null) {
                 BarIconButton(
                     Ionicon.LinkOutline,
                     stringResource(R.string.share_link_copy_artifact),
@@ -200,26 +252,35 @@ fun ArtifactScreen(
                     Modifier.testTag(ArtifactTags.COPY_LINK),
                 )
             }
-            if (history?.hasVersions == true) {
-                BarIconButton(Ionicon.TimeOutline, stringResource(R.string.artifact_history), { versions = true }, Modifier.testTag(ArtifactHistoryTags.ACTION))
-            }
-            if (ui !is ArtifactUi.Message && ui != ArtifactUi.Loading) actions.more?.invoke()
+            // Desktop's More: Copy link and History, the picture's items, then Delete past a divider.
+            val ready = ui !is ArtifactUi.Message && ui != ArtifactUi.Loading && ui != ArtifactUi.Waiting
+            val showsHistory = history?.hasVersions == true
+            val deletes = actions.onDelete != null && ready
+            val listsFiles = ready && files.isNotEmpty()
+            // Its link is the bar's Share (or Copy link); More keeps the rest.
+            val start: ArtifactMenuItems? = if (!showsHistory && !listsFiles) null else ({ close ->
+                if (showsHistory) HappyMenuItem(stringResource(R.string.artifact_history), onClick = { close(); versions = true }, modifier = Modifier.testTag(ArtifactHistoryTags.ACTION))
+                if (listsFiles) HappyMenuItem(stringResource(R.string.common_files), onClick = { close(); filesOpen = true }, modifier = Modifier.testTag(ArtifactFilesTags.ACTION))
+            })
             // A deleted or unreadable one has nothing left to delete.
-            if (actions.onDelete != null && ui !is ArtifactUi.Message && ui != ArtifactUi.Loading) {
-                BarIconButton(
-                    Ionicon.TrashOutline,
+            val end: ArtifactMenuItems? = if (!deletes) null else ({ close ->
+                HappyMenuItem(
                     stringResource(R.string.common_delete),
-                    { if (deleting != DeleteStep.Running) deleting = DeleteStep.Asking },
-                    Modifier.testTag(ArtifactTags.DELETE),
+                    onClick = { close(); if (deleting != DeleteStep.Running) deleting = DeleteStep.Asking },
+                    destructive = true,
+                    modifier = Modifier.testTag(ArtifactTags.DELETE),
                 )
-            }
+            })
+            val more = actions.more
+            if (more != null && ready) more(start, end) else if (start != null || end != null) ArtifactMoreMenu(start, end)
         },
     ) {
         Column(Modifier.fillMaxSize()) {
             if (history?.older == true) ArtifactOlderBanner(history)
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                when (ui) {
-                    ArtifactUi.Loading -> LoadingIndicator(Modifier.testTag(PlaceTags.LOADER))
+                CompositionLocalProvider(LocalLinkReturns provides rememberLinkReturns(link)) { when (ui) {
+                    ArtifactUi.Loading, ArtifactUi.Waiting ->
+                        ConnectionWait(waiting = ui == ArtifactUi.Waiting, offline = link == BrowserLink.NoNetwork, modifier = Modifier.testTag(PlaceTags.LOADER))
                     is ArtifactUi.Message -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         PlaceMessage(stringResource(if (ui.deleted) R.string.artifact_deleted else R.string.artifact_unavailable))
                     }
@@ -244,27 +305,30 @@ fun ArtifactScreen(
                     is ArtifactUi.Gallery -> if (media != null) ArtifactGallery(ui.items, media) { index -> viewing = ui.items to index }
                     // An app goes full screen over everything; closing it leaves the artifact.
                     is ArtifactUi.Page -> if (ui.app != null) {
-                        ArtifactAppPage(browser, ui.prepare, computer, ui.app, onClose = actions.onBack, onOpenElsewhere = actions.onOpenWeb, artifactLink = actions.artifactLink)
+                        ArtifactAppPage(browser, ui.prepare, computer, ui.app, onClose = actions.onBack, onOpenElsewhere = actions.onOpenWeb, artifactLink = actions.artifactLink, agentStatus = agentStatus)
                     } else {
-                        BrowserView(browser, prepare = ui.prepare, computer = computer, onOpenElsewhere = actions.onOpenWeb, artifactLink = actions.artifactLink)
+                        BrowserView(browser, prepare = ui.prepare, computer = computer, agentStatus = agentStatus, onOpenElsewhere = actions.onOpenWeb, artifactLink = actions.artifactLink, persistent = true)
                     }
                     is ArtifactUi.Openable -> ArtifactOpenable(ui.file, actions)
+                    is ArtifactUi.Model -> ArtifactModel(ui.file, ui.format, actions)
                     is ArtifactUi.GenUi -> if (media != null) {
                         // The chat's card of this version shares it: a secret saved here is marked there.
                         val state = remember(ui) { GenUiState.of(actions.genUiSecrets?.computer, media.artifactId, ui.version) }
                         val results = rememberGenUiResults(actions.genUiActions, media.artifactId, ui.version, ui.origin)
                         val secrets = rememberGenUiSecretForm(actions.genUiSecrets, media.artifactId, ui.version, state, results)
                         val host = rememberGenUiArtifactHost(
-                            ui, media, actions.onOpenWeb, onView = { items, index -> viewing = items to index }, secrets = secrets, onPlugin = actions.onOpenPlugin, results = results,
+                            ui, media, actions.onOpenWeb, onView = { items, index -> viewing = items to index }, secrets = secrets, onPlugin = actions.onOpenPlugin, onOpenComputer = actions.onOpenComputer, results = results,
+                            onBilling = actions.onOpenBilling,
                         )
-                        GenUiArtifactView(ui, host, state)
+                        GenUiArtifactView(ui, host, state, document = genUiArtifactDocument(ui, results))
                         secrets?.Sheet()
                     }
-                }
+                } }
             }
         }
     }
     if (versions && history != null) ArtifactHistorySheet(history) { versions = false }
+    if (filesOpen) ArtifactFilesSheet(files, actions.artifactKey, read = { file -> actions.fileReader(file) { _, _ -> } }) { filesOpen = false }
     val shown = viewing
     if (shown != null && media != null) ArtifactViewer(shown.first, shown.second, media) { viewing = null }
     val delete = actions.onDelete
@@ -482,5 +546,80 @@ private fun ArtifactOpenable(file: ArtifactFile, actions: ArtifactActions) {
     }
 }
 
+/**
+ * A 3D model of the version, read whole (its ring and how much of how much
+ * is here while it comes, read again while its connection fails, Retry if it
+ * can't be had), then turned in the hand in
+ * the model viewer ([com.slopus.happy.ui.files.ModelViewer]).
+ */
+@Composable
+private fun ArtifactModel(file: ArtifactFile, format: String, actions: ArtifactActions) {
+    val colors = HappyTheme.colors
+    var attempt by remember(file) { mutableStateOf(0) }
+    var read by remember(file) { mutableStateOf<Pair<Long, Long>?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val returns = LocalLinkReturns.current
+    val bytes by androidx.compose.runtime.produceState<Result<ByteArray>?>(null, file, attempt) {
+        value = null
+        value = try {
+            Result.success(lifecycle.whileStarted { untilAnswered(returns) { actions.fileReader(file) { done, total -> read = done to total } } })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    val model = bytes?.getOrNull()
+    if (model != null) {
+        com.slopus.happy.ui.files.ModelViewer(model, file.name, format, Modifier.fillMaxSize())
+        return
+    }
+    val failed = bytes?.isFailure == true
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 56.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val ring = if (failed) MediaRingState.Failed else read?.takeIf { it.second > 0 }?.let { MediaRingState.Progress((it.first.toFloat() / it.second).coerceIn(0f, 1f)) } ?: MediaRingState.Waiting
+        MediaRing(
+            state = ring,
+            onClick = { if (failed) attempt++ },
+            label = stringResource(if (failed) R.string.common_retry else R.string.conversation_media_reading),
+            modifier = Modifier.size(64.dp).testTag(ArtifactTags.OPEN_RING),
+            disc = if (colors.dark) UploadRingSpec.fileDiscDark else UploadRingSpec.fileDisc,
+        )
+        Text(file.name, style = happyTextStyle(fontSize = 17, lineHeight = 22), color = colors.text, textAlign = TextAlign.Center)
+        Text(
+            if (failed) stringResource(R.string.model_viewer_failed, file.name)
+            else read?.let { (done, total) -> MediaSizeText.progress(done, total) } ?: stringResource(R.string.model_viewer_opening, file.name),
+            style = happyTextStyle(fontSize = 15, lineHeight = 21).copy(fontFeatureSettings = "tnum"),
+            color = colors.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.testTag(ArtifactTags.OPEN_STATUS),
+        )
+        if (failed) Button(onClick = { attempt++ }) { Text(stringResource(R.string.common_retry)) }
+    }
+}
+
 /** Where deleting the artifact is: asked, under way, or failed and saying so. */
 private enum class DeleteStep { None, Asking, Running, Failed }
+
+/** A run of the artifact's More menu items, each closing the menu. */
+typealias ArtifactMenuItems = @Composable ColumnScope.(close: () -> Unit) -> Unit
+
+/** The More menu where there is no [ArtifactMenu]: [start], a divider, then [end]. */
+@Composable
+private fun ArtifactMoreMenu(start: ArtifactMenuItems?, end: ArtifactMenuItems?) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp).testTag(ArtifactMenuTags.MORE)) {
+            Icon(Ionicon.EllipsisVertical, 24.dp, HappyTheme.colors.text, contentDescription = stringResource(R.string.conversation_composer_more))
+        }
+        HappyDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            val close = { expanded = false }
+            start?.invoke(this, close)
+            if (start != null && end != null) HappyMenuDivider()
+            end?.invoke(this, close)
+        }
+    }
+}

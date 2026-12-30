@@ -3,6 +3,7 @@ package com.slopus.happy.conversation
 import com.slopus.happy.chat.arr
 import com.slopus.happy.chat.bool
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -42,7 +43,7 @@ data class KeptConversation(
     val checked: Boolean = true,
 ) {
     fun json(): JsonObject = buildJsonObject {
-        put("version", if (checked) VERSION else UNCHECKED)
+        put("version", if (checked) VERSION else 3)
         put("runs", JsonArray(runs.map(::runJson)))
         put("pending", JsonArray(pending.map(::messageJson)))
         put("hasMore", hasMore)
@@ -58,15 +59,16 @@ data class KeptConversation(
         /**
          * 2: file blocks keep their kind, size on screen and thumbhash; 3: a message keeps why an agent wrote it
          * and a pipeline run's result. A phone that kept them without reads them again. 4: messages were checked
-         * against the protocol as they came; a 3 still shows, unchecked, until the computer's history is read whole.
+         * against the protocol as they came. 5: a forward keeps its cards, and presented media whether the agent only
+         * looked at it. A 3 or 4 still shows, unchecked, until the computer's history is read whole.
          */
-        private const val VERSION = 4
-        private const val UNCHECKED = 3
+        private const val VERSION = 5
+        private val UNCHECKED = setOf("3", "4")
 
         fun parse(value: JsonObject?): KeptConversation? {
             val o = value ?: return null
             val version = (o["version"] as? JsonPrimitive)?.content
-            if (version != VERSION.toString() && version != UNCHECKED.toString()) return null
+            if (version != VERSION.toString() && version !in UNCHECKED) return null
             return KeptConversation(
                 checked = version == VERSION.toString(),
                 runs = o["runs"].arr?.mapNotNull { Run.parse(it, checked = false) } ?: return null,
@@ -101,18 +103,28 @@ data class KeptConversation(
                 message.senderAgentExplanation?.let { put("senderAgentExplanation", it) }
                 message.pipelineRun?.let { put("pipelineRun", it) }
                 message.genUiAction?.let { put("genUiAction", it) }
+                message.genUiForm?.let { put("genUiForm", it) }
+                message.forwarded?.let { put("forwarded", it.toJson()) }
+                message.replyTo?.let { put("replyTo", it.toJson()) }
+                // A reply that couldn't be read stays one, its framing out of sight.
+                if (message.forwarded == null && message.replyTo == null && message.framing > 0) {
+                    put("replyTo", JsonObject(emptyMap()))
+                    put("quotedBlocks", message.framing)
+                }
                 message.userId?.let { put("userId", it) }
             }
             message.failure?.let { put("failure", it) }
             message.error?.let { put("error", it) }
             message.undisplayable?.let { put("undisplayable", it) }
             if (message.localId) put("localId", true)
+            message.reactions?.putInto(this)
         }
 
-        private fun blockJson(block: Block): JsonObject = when (block) {
+        internal fun blockJson(block: Block): JsonObject = when (block) {
             is Block.Text -> buildJsonObject { put("type", "text"); put("text", block.text) }
             is Block.Reasoning -> buildJsonObject { put("type", "reasoning"); put("text", block.text) }
             is Block.Image -> buildJsonObject { put("type", "image"); put("mimeType", block.mimeType); put("data", block.data) }
+            is Block.ImageBlob -> buildJsonObject { put("type", "image"); put("mimeType", block.mimeType); put("blob", block.blob) }
             is Block.File -> buildJsonObject {
                 put("type", "file")
                 put("attachment", block.attachment)
@@ -124,6 +136,8 @@ data class KeptConversation(
                 block.height?.let { put("height", it) }
                 block.thumbhash?.let { put("thumbhash", it) }
                 block.scale?.let { put("scale", it) }
+                if (block.animated) put("animated", true)
+                block.sticker?.let { put("sticker", it.json()) }
             }
             is Block.ToolCall -> buildJsonObject {
                 put("type", "tool_call")
@@ -131,6 +145,9 @@ data class KeptConversation(
                 put("name", block.name)
                 put("status", block.status)
                 block.presentation?.let { put("presentation", presentationJson(it)) }
+                if (block.detailsOmitted) put("detailsOmitted", true)
+                block.form?.let { put("form", it) }
+                block.formRef?.let { put("formRef", it) }
                 block.arguments?.let { put("arguments", it) }
                 // As history's omitToolData: a presented call's result is read again when opened.
                 val result = block.result?.takeIf { block.presentation == null }
@@ -147,6 +164,12 @@ data class KeptConversation(
                 block.elevated?.let { put("elevated", it) }
             }
             is Block.Compaction -> buildJsonObject { put("type", "compaction"); put("status", block.status) }
+            is Block.Configuration -> buildJsonObject {
+                put("type", "configuration")
+                put("before", block.before?.json() ?: JsonNull)
+                put("after", block.after.json())
+                put("beforeMessageId", block.beforeMessageId?.let(::JsonPrimitive) ?: JsonNull)
+            }
             is Block.Unknown -> buildJsonObject { put("type", block.type) }
         }
 
@@ -188,11 +211,13 @@ data class KeptConversation(
             is Presentation.Media -> buildJsonObject {
                 put("type", "media")
                 put("items", JsonArray(presentation.items.map(::mediaJson)))
+                if (presentation.read) put("read", true)
                 if (presentation.columns > 0) putJsonObject("layout") { put("type", "columns"); put("columns", presentation.columns) }
             }
             is Presentation.GenUi -> buildJsonObject {
                 put("type", "gen_ui")
                 presentation.document?.let { put("document", it) }
+                presentation.widget?.let { widget -> putJsonObject("widget") { put("id", widget.id); put("name", widget.name) } }
             }
             is Presentation.Artifact -> buildJsonObject {
                 put("type", "artifact")
@@ -201,6 +226,12 @@ data class KeptConversation(
                 presentation.title?.let { put("title", it) }
                 presentation.version?.let { put("version", it) }
                 presentation.shows?.let { put("shows", it) }
+            }
+            is Presentation.Link -> buildJsonObject {
+                put("type", "link")
+                presentation.link?.let { put("link", it) }
+                put("title", presentation.title)
+                presentation.computerName?.let { put("computerName", it) }
             }
             is Presentation.UserInput -> buildJsonObject {
                 put("type", "user_input")
@@ -279,6 +310,8 @@ data class KeptConversation(
             item.scale?.let { put("scale", it) }
             item.thumbhash?.let { put("thumbhash", it) }
             item.size?.let { put("size", it) }
+            if (item.animated) put("animated", true)
+            item.sticker?.let { put("sticker", it.json()) }
         }
 
         private fun agentJson(agent: AgentInfo): JsonObject = buildJsonObject {
@@ -289,6 +322,7 @@ data class KeptConversation(
             put("status", agent.status)
             agent.pendingQuestionId?.let { put("pendingQuestionId", it) }
             agent.archivedAt?.let { put("archivedAt", it) }
+            agent.archivingAt?.let { put("archivingAt", it) }
             agent.createdAt?.let { put("createdAt", it) }
             agent.updatedAt?.let { put("updatedAt", it) }
             putJsonObject("subagents") { put("running", agent.subagentsRunning); put("total", agent.subagentsTotal) }

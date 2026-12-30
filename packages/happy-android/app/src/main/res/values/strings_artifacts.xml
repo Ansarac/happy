@@ -61,6 +61,7 @@
     <string name="artifact_kind_video">Video</string>
     <string name="artifact_kind_document">File</string>
     <string name="artifact_kind_unknown">Artifact</string>
+    <string name="artifact_kind_model">3D model</string>
     <!-- Desktop's happyAgentArtifactTypeLabel: a product name, the same in every language. -->
     <string name="artifact_kind_gen_ui" translatable="false">Gen UI</string>
     <!-- An HTML artifact that asks to run as an app (happy-page-mode: app): its card's kind. -->
@@ -80,10 +81,15 @@
     <string name="reference_unavailable_agent">an unavailable agent</string>
     <string name="reference_unavailable_workspace">an unavailable workspace</string>
     <string name="reference_unavailable_project">an unavailable project</string>
+    <string name="reference_unavailable_quest">an unavailable quest</string>
     <string name="reference_unavailable_service">an unavailable service</string>
     <string name="reference_unavailable_user">an unavailable user</string>
     <string name="reference_unavailable_surface">an unavailable surface</string>
+    <string name="reference_unavailable_vault">an unavailable vault</string>
+    <string name="reference_unavailable_channel">an unavailable channel</string>
     <string name="reference_unavailable">an unavailable reference</string>
+    <string name="reference_no_access_agent">an agent you don\'t have access to</string>
+    <string name="reference_no_access_agent_note">You don\'t have access to this conversation.</string>
 
     <!-- An artifact's version history (ui/artifacts/ArtifactHistory.kt) -->
     <string name="artifact_history">History</string>
@@ -108,7 +114,7 @@
     <string name="feed_all">All</string>
     <string name="feed_highlights">Highlights</string>
     <string name="feed_highlights_empty_title">No highlights yet</string>
-    <string name="feed_highlights_empty">Artifacts and new tasks appear here.</string>
+    <string name="feed_highlights_empty">Highlights are artifacts with a picture or summary, from tasks you’re in. Switch to All to see everything on your team.</string>
     <string name="feed_show_more">Show more</string>
     <string name="feed_mark_all_read">Mark All Read</string>
     <string name="feed_empty">Nothing has happened yet. New tasks, bots, documents, todo lists and artifacts show up here, with every change to them.</string>
@@ -166,9 +172,6 @@
     <string name="artifact_name">Name</string>
     <string name="artifact_create_failed">It couldn’t be made.</string>
     <string name="artifact_rename_failed">It couldn’t be renamed.</string>
-    <string name="artifact_picture_choose">Choose picture…</string>
-    <string name="artifact_picture_change">Change picture…</string>
-    <string name="artifact_picture_remove">Remove picture</string>
     <string name="artifact_picture_failed">The picture couldn’t be changed.</string>
     <string name="feed_team_view">Team</string>
     <string name="feed_team_empty_title">Nothing from the team yet</string>

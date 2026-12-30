@@ -1,5 +1,6 @@
 package com.slopus.happy.sync
 
+import com.slopus.happy.conversation.HappyAgentPermission
 import com.slopus.happy.crypto.PayloadCipher
 import com.slopus.happy.data.HappyStore
 import com.slopus.happy.data.SessionRecord
@@ -179,19 +180,31 @@ class SessionComposer(
      * The composer's text changed. A Happy CLI draft stays on this device; a
      * Happy Agent draft is stamped now and written after a pause in typing,
      * or at once when the text is empty (rigComposer.ts `rigComposerSetText`).
+     * False when the session is gone: nothing holds the text then.
      */
-    suspend fun setText(sessionId: String, text: String) = withContext(dispatcher) {
+    suspend fun setText(sessionId: String, text: String): Boolean = withContext(dispatcher) {
         load()
-        val session = store.session(sessionId) ?: return@withContext
+        val session = store.session(sessionId) ?: return@withContext false
         val metadata = SessionMetadata.parse(session.metadataJson)
         val mirror = mirrorOf(sessionId)
         if (!metadata.isRigV1()) {
-            update(sessionId) { it.copy(draft = text.ifEmpty { null }) }
-            return@withContext
+            return@withContext update(sessionId) { it.copy(draft = text.ifEmpty { null }) }
         }
-        if ((mirror.draft ?: "") == text) return@withContext
-        update(sessionId) { it.copy(draft = text, draftUpdatedAt = stampFor(mirror, metadata)) }
+        if ((mirror.draft ?: "") == text) return@withContext true
+        if (!update(sessionId) { it.copy(draft = text, draftUpdatedAt = stampFor(mirror, metadata)) }) return@withContext false
         schedule(sessionId, if (text.isEmpty()) 0 else DRAFT_DEBOUNCE_MS)
+        true
+    }
+
+    /**
+     * Puts [text] over what the session's draft holds, and keeps both. True
+     * once it is stored; when the session is gone (false) or the write throws,
+     * the draft is as it was, so asking again never puts it there twice.
+     */
+    suspend fun prepend(sessionId: String, text: String): Boolean = withContext(dispatcher) {
+        load()
+        val draft = mirrorOf(sessionId).draft
+        setText(sessionId, if (draft.isNullOrBlank()) text else "$text\n\n$draft")
     }
 
     /**
@@ -229,7 +242,6 @@ class SessionComposer(
 
     private fun load() {
         if (loaded) return
-        loaded = true
         for ((sessionId, json) in store.composers()) {
             val entry = try {
                 HappyJson.decodeFromString(Entry.serializer(), json)
@@ -240,6 +252,8 @@ class SessionComposer(
             }
             entries[sessionId] = entry
         }
+        // Only now: after a read that threw, a draft on disk must not pass for none and be written over.
+        loaded = true
         publish()
     }
 
@@ -304,7 +318,7 @@ class SessionComposer(
         val base = mirror.copy(draft = text, draftUpdatedAt = remoteStamp)
         if (keepClearedMode) return base
         return base.copy(
-            permissionMode = mode?.permissionMode,
+            permissionMode = mode?.permissionMode?.let(HappyAgentPermission::normalized),
             modelMode = mode?.let { qualifyRigModelKey(it.providerId, it.modelId) },
             effortLevel = mode?.effort,
             serviceTier = mode?.serviceTier,
@@ -314,16 +328,17 @@ class SessionComposer(
 
     private fun mirrorOf(sessionId: String) = entries[sessionId]?.mirror ?: ComposerMirror()
 
-    private fun update(sessionId: String, change: (ComposerMirror) -> ComposerMirror) {
+    private fun update(sessionId: String, change: (ComposerMirror) -> ComposerMirror): Boolean {
         val entry = entries[sessionId] ?: Entry()
-        store(sessionId, entry.copy(mirror = change(entry.mirror)))
-        publish()
+        return store(sessionId, entry.copy(mirror = change(entry.mirror))).also { publish() }
     }
 
-    private fun store(sessionId: String, entry: Entry) {
-        if (entries[sessionId] == entry) return
+    /** On disk first, so what is held here is never ahead of it. False when the session is gone. */
+    private fun store(sessionId: String, entry: Entry): Boolean {
+        if (entries[sessionId] == entry) return true
+        if (!store.saveComposer(sessionId, HappyJson.encodeToString(Entry.serializer(), entry))) return false
         entries[sessionId] = entry
-        store.saveComposer(sessionId, HappyJson.encodeToString(Entry.serializer(), entry))
+        return true
     }
 
     private fun publish() {
@@ -589,12 +604,14 @@ class SessionComposer(
                 put("serviceTier", serviceTier)
                 put(
                     "permissionMode",
-                    mirror.permissionMode
-                        ?: mode?.permissionMode
-                        ?: metadata?.currentOperatingModeCode
-                        ?: metadata?.permissionMode
-                        ?: metadata?.session?.permissionMode
-                        ?: "",
+                    HappyAgentPermission.normalized(
+                        mirror.permissionMode
+                            ?: mode?.permissionMode
+                            ?: metadata?.currentOperatingModeCode
+                            ?: metadata?.permissionMode
+                            ?: metadata?.session?.permissionMode
+                            ?: "",
+                    ),
                 )
             }
         }

@@ -71,9 +71,8 @@ describe('linkedWorktreeGitAccess', () => {
 
     it('gives nothing to the main checkout or a directory outside any repository', () => {
         expect(linkedWorktreeGitAccess(main)).toBeNull();
-        const plain = join(root, 'plain');
-        mkdirSync(plain);
-        expect(linkedWorktreeGitAccess(plain)).toBeNull();
+        // Not under root: the test scratch directory is inside this repository.
+        expect(linkedWorktreeGitAccess('/')).toBeNull();
     });
 
     it('refuses a .git file that points at another worktree (no backlink)', () => {

@@ -43,6 +43,25 @@ enum SidebarLineChanges {
         inkBounds(text(count: count)).width.rounded(.up)
     }
 
+    /// A draft task's marker, in the same lane, face and grey as a count.
+    nonisolated static var draftText: NSAttributedString {
+        NSAttributedString(string: Strings.TaskDrafts.marker, attributes: [.font: Fonts.ui(.medium, size: Metrics.labelSize), .foregroundColor: UIColor(Palette.settingsSecondary)])
+    }
+
+    nonisolated static var draftWidth: CGFloat {
+        inkBounds(draftText).width.rounded(.up)
+    }
+
+    nonisolated static func drawDraft(in box: CGRect, scale: CGFloat = 3) {
+        guard box.width > 0, let context = UIGraphicsGetCurrentContext() else { return }
+        let text = draftText
+        let ink = inkBounds(text)
+        context.saveGState()
+        context.clip(to: box)
+        SidebarTypography.draw(text, in: box, scale: scale, originX: box.maxX - ink.maxX)
+        context.restoreGState()
+    }
+
     nonisolated static func draw(count: Int, in box: CGRect, scale: CGFloat = 3) {
         guard box.width > 0, let context = UIGraphicsGetCurrentContext() else { return }
         let text = text(count: count)
@@ -82,7 +101,7 @@ final class SidebarLineChangesView: UIView {
         super.init(frame: frame)
         isOpaque = false
         contentMode = .redraw
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: Self, _) in view.setNeedsDisplay() }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (view: Self, _) in view.setNeedsDisplay() }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     override func draw(_ rect: CGRect) { SidebarLineChanges.draw(changes, in: bounds, scale: traitCollection.displayScale) }

@@ -8,13 +8,25 @@ import CoreGraphics
 // and AgentInputAttachmentStrip.tsx (iOS values).
 
 extension Palette {
-    /// The frosted material's flat tint over its blur (MobileGlass.tsx
-    /// `surfaceOverlay`, frosted): rgba(255,255,255,0.82) and
-    /// rgba(20,20,22,0.82).
+    /// The frosted material's tint over its blur, a step off the chat's
+    /// ground so the card reads as its own surface (Rex's sheet, #1C1D21
+    /// on near black): #F2F2F5 and #232428, nearly opaque.
     public static let composerFrostedOverlay = ColorToken(
-        light: RGBA(red: 1, green: 1, blue: 1, alpha: 0.82),
-        dark: RGBA(red: 20 / 255, green: 20 / 255, blue: 22 / 255, alpha: 0.82)
+        light: RGBA(red: 242 / 255, green: 242 / 255, blue: 245 / 255, alpha: 0.94),
+        dark: RGBA(red: 35 / 255, green: 36 / 255, blue: 40 / 255, alpha: 0.94)
     )
+    /// The card's hairline rim: dark on light, light on dark.
+    public static let composerRim = ColorToken(
+        light: RGBA(red: 0, green: 0, blue: 0, alpha: 0.08),
+        dark: RGBA(red: 1, green: 1, blue: 1, alpha: 0.09)
+    )
+    /// A round button or option on the card, a step above its fill
+    /// (Rex's #2A2E31 buttons on #1C1D21).
+    public static let composerControl = ColorToken("#FFFFFF", "#36373C")
+    public static let composerControlPressed = ColorToken("#E5E5EA", "#45464B")
+    /// The round button on the glass card: a step darker in light, lighter
+    /// in dark, where white would vanish into the glass.
+    public static let composerGlassControl = ColorToken("#EBEBEE", "#46474D")
     /// `mobilePrimaryButtonInactive`: send with nothing to send.
     public static let composerPrimaryInactive = ColorToken("#D1D1D6", "#3A3A3C")
     /// `mobileStopButton`: button.primary.background in light, #F5F5F5 in
@@ -44,9 +56,9 @@ extension Palette {
     /// The wide composer's send (`sendButton`): theme.colors.button.primary
     /// `background` with text (`sendButtonActive`), `disabled` without
     /// (`sendButtonInactive`), and its `tint` for the arrow and spinner.
-    public static let composerSendFill = ColorToken("#000000")
-    public static let composerSendDisabled = ColorToken("#C0C0C0")
-    public static let composerSendIcon = ColorToken("#FFFFFF")
+    public static let composerSendFill = ColorToken("#000000", role: .composerSendBackground)
+    public static let composerSendDisabled = ColorToken("#C0C0C0", role: .buttonPrimaryDisabled)
+    public static let composerSendIcon = ColorToken("#FFFFFF", role: .composerSendIcon)
     /// LocalBlurHalo's default `dimColor` over its blur, behind the
     /// suggestion list.
     public static let composerHaloDim = ColorToken(
@@ -54,16 +66,16 @@ extension Palette {
         dark: RGBA(red: 0, green: 0, blue: 0, alpha: 0.10)
     )
     /// theme.colors.radio.inactive.
-    public static let radioInactive = ColorToken("#C0C0C0", "#48484A")
+    public static let radioInactive = ColorToken("#C0C0C0", "#48484A", role: .radioInactive)
 
     /// useSessionStatus's colours: the same in both appearances.
-    public static let sessionStatusDisconnected = ColorToken("#999999")
+    public static let sessionStatusDisconnected = ColorToken("#999999", role: .statusDisconnected)
     public static let sessionStatusAttention = ColorToken("#FF9500")
     public static let sessionStatusThinking = ColorToken("#007AFF")
-    public static let sessionStatusOnline = ColorToken("#34C759")
+    public static let sessionStatusOnline = ColorToken("#34C759", role: .statusConnected)
 
     public static let composer: [ColorToken] = [
-        composerFrostedOverlay, composerPrimaryInactive, composerStopFill, composerStopIcon,
+        composerFrostedOverlay, composerRim, composerControl, composerControlPressed, composerGlassControl, composerPrimaryInactive, composerStopFill, composerStopIcon,
         composerNewSessionPrimaryFill, composerNewSessionPrimaryIcon, composerPrimaryFlash, glassOverlay,
         glassShadow, composerSendFill, composerSendDisabled, composerSendIcon, composerHaloDim, radioInactive,
         sessionStatusDisconnected, sessionStatusAttention, sessionStatusThinking, sessionStatusOnline,

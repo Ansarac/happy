@@ -238,7 +238,16 @@ final class HostedSplitShellTests: XCTestCase {
 
         try await until("the owl read") { scene.isLoaded }
         guard !UIAccessibility.isReduceMotionEnabled else { return }
-        try await until("the owl's one play", 10) { !scene.isAnimating && scene.progress == 1 }
+        // The last frame can appear before Lottie's completion clears
+        // the guard on replay. Both must happen within the same deadline.
+        func finishedPlaying() -> Bool {
+            guard !scene.isAnimating, scene.progress == 1 else { return false }
+            #if DEBUG
+            guard !scene.isPlaybackCompletionPending else { return false }
+            #endif
+            return true
+        }
+        try await until("the owl's one play", 10, finishedPlaying)
         // The coordinator applies the account's theme on restore: pin the look.
         app.window.overrideUserInterfaceStyle = style
         app.window.layoutIfNeeded()
@@ -253,7 +262,7 @@ final class HostedSplitShellTests: XCTestCase {
         try await settle(shell)
         XCTAssertEqual(shell.main.viewControllers, [placeholder])
         try await until("the owl again") { scene.isAnimating }
-        try await until("the owl's second play", 10) { !scene.isAnimating && scene.progress == 1 }
+        try await until("the owl's second play", 10, finishedPlaying)
 
         // A tap plays it again.
         scene.replay()
@@ -450,6 +459,10 @@ final class HostedSplitShellTests: XCTestCase {
             XCTAssertEqual(probe.heard.last, "appeared", "\(width): \(probe.heard)")
             XCTAssertNotNil(probe.view.window, "\(width)")
         }
+        // Moved, not closed: it goes on following what it shows.
+        XCTAssertFalse(probe.closed)
+        shell.setStack([home], animated: false)
+        try await until("closed") { probe.closed }
         withExtendedLifetime(app.coordinator) {}
     }
 
@@ -552,9 +565,13 @@ final class HostedSplitShellTests: XCTestCase {
         XCTAssertEqual(shell.main.viewControllers, [chat])
         XCTAssertEqual(home.homeList.selectedRowId, "space:ios")
 
-        // Compose: new work is the main panel's root, and no row is selected.
+        // Compose: the New Tab page is the main panel's root, and no row is
+        // selected; its Thread opens new work over it.
         agentHome.compose()
-        try await until("new work") { (shell.main.viewControllers.first as? ChatViewController).map { $0 !== chat } ?? false }
+        try await until("the New Tab page") { shell.main.viewControllers.first is NewTabViewController && shell.main.transitionCoordinator == nil }
+        XCTAssertNil(home.homeList.selectedRowId)
+        (shell.main.viewControllers.first as? NewTabViewController)?.open(.thread)
+        try await until("new work") { (shell.main.topViewController as? ChatViewController).map { $0 !== chat } ?? false }
         XCTAssertNil(home.homeList.selectedRowId)
         withExtendedLifetime(coordinator) {}
     }
@@ -617,6 +634,7 @@ final class HostedSplitShellTests: XCTestCase {
 /// What a screen is told of its appearance, in order.
 private final class AppearanceProbe: UIViewController {
     private(set) var heard: [String] = []
+    private(set) var closed = false
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -626,6 +644,7 @@ private final class AppearanceProbe: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         heard.append("disappeared")
+        if ScreenMoves.closes(self) { closed = true }
     }
 }
 #endif

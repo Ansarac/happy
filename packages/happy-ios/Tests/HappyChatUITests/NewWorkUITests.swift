@@ -1,14 +1,14 @@
 import XCTest
 
 /// New work's screen on the grouped home (`-screen groupedHome`), traced
-/// (`HAPPY_COMPOSE_TRACE`): the keyboard comes up with the push and is up
-/// as it ends; a swipe back let go of keeps it up and in the composer; a
-/// finished swipe and Back leave alike; new work is a task (no Bot for
+/// (`HAPPY_COMPOSE_TRACE`): compose opens the New Tab page, and its Thread
+/// new work, whose keyboard comes up with the push and is up as it ends,
+/// as the legacy compose chat's does; a swipe back let go of keeps it up and in the composer; a
+/// finished swipe and Back leave alike, to the New Tab page until a message is sent; new work is a task (no Bot for
 /// now), which the first message makes; and what it will be sits in the middle of the
 /// room between the bar and the composer, keyboard up or down. The legacy
 /// account's compose (`-screen home`) is the same screen: the same push,
-/// swipe and Back, with its computer (only when there are two) and folder
-/// in the middle instead.
+/// swipe and Back, with its computer and project in the middle instead.
 @MainActor
 final class NewWorkUITests: XCTestCase {
     private let app = XCUIApplication()
@@ -17,6 +17,7 @@ final class NewWorkUITests: XCTestCase {
         super.setUp()
         continueAfterFailure = false
         _ = skipsQuiescence
+        XCUIDevice.shared.orientation = .portrait
     }
 
     /// The grouped home, or the legacy account's (`-screen home`), with one
@@ -36,9 +37,9 @@ final class NewWorkUITests: XCTestCase {
         XCTAssertTrue(atHome(timeout: 20))
     }
 
-    /// Home is showing: its first row, or on the legacy one its Settings.
+    /// Home is showing: its first row, or on the legacy one its switcher.
     private func atHome(timeout: TimeInterval = 10) -> Bool {
-        home == .grouped ? row("Fix login crash").waitForExistence(timeout: timeout) : app.buttons["Settings"].waitForExistence(timeout: timeout)
+        home == .grouped ? row("Fix login crash").waitForExistence(timeout: timeout) : app.buttons["account-switcher"].waitForExistence(timeout: timeout)
     }
 
     private func row(_ label: String) -> XCUIElement { app.descendants(matching: .any)["row:space:\(label)"] }
@@ -78,12 +79,33 @@ final class NewWorkUITests: XCTestCase {
         send.tap()
     }
 
+    /// Compose, and on the grouped home, whose compose is a list, its
+    /// Thread.
     private func compose() {
         let compose = app.buttons["compose"]
         XCTAssertTrue(compose.waitForExistence(timeout: 5))
         compose.tap()
+        if home == .grouped {
+            XCTAssertTrue(thread.waitForExistence(timeout: 10))
+            sleep(1)
+            thread.tap()
+        }
         XCTAssertTrue(trace.waitForExistence(timeout: 10))
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
+    }
+
+    private var thread: XCUIElement { app.buttons["new-tab-thread"] }
+
+    /// On the New Tab page, left before a message was sent, its keyboard
+    /// down; then Back again, home.
+    private func leavesByTheList(_ how: String) {
+        XCTAssertTrue(thread.waitForExistence(timeout: 10), "\(how) didn't come back to the New Tab page")
+        sleep(1)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard stayed up after \(how)")
+        XCTAssertFalse(trace.exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(row("Fix login crash").waitForExistence(timeout: 10), "Back from the New Tab page isn't home")
+        sleep(1)
     }
 
     /// A swipe from the left edge across `fraction` of the screen, let go
@@ -155,10 +177,7 @@ final class NewWorkUITests: XCTestCase {
         sleep(1)
         tapKeys("Swiped")
         swipeBack(to: 0.95, hold: 0)
-        XCTAssertTrue(row("Fix login crash").waitForExistence(timeout: 10), "the swipe didn't go back")
-        sleep(1)
-        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard stayed up on home after the swipe")
-        XCTAssertFalse(trace.exists)
+        leavesByTheList("the swipe")
         capture("new-work-swiped-home")
 
         compose()
@@ -166,10 +185,7 @@ final class NewWorkUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Swiped", "the draft didn't come back")
         XCTAssertEqual(traced()["responder"], "composer", "reopened, the composer didn't take the keyboard")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(row("Fix login crash").waitForExistence(timeout: 10))
-        sleep(1)
-        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard stayed up on home after Back")
-        XCTAssertFalse(trace.exists)
+        leavesByTheList("Back")
         XCTAssertEqual(rows("New Task"), 0, "leaving made a task")
         XCTAssertEqual(rows("Swiped"), 0)
         capture("new-work-back-home")
@@ -204,14 +220,17 @@ final class NewWorkUITests: XCTestCase {
         capture("legacy-new-work-back-home")
     }
 
-    /// One computer: nothing to choose there, so only the folder shows.
-    func testLegacyOneMachineAsksOnlyTheFolder() {
+    /// With a single computer the panel shows it and its most recent project.
+    func testLegacyOneMachineShowsTheMachineAndItsFolder() {
         launch(.legacy(machines: 1))
         compose()
         sleep(1)
         let folder = app.buttons["new-work-folder"]
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["new-work-machine"].exists, "one computer, and it was asked for")
+        let machine = app.buttons["new-work-machine"]
+        XCTAssertTrue(machine.exists)
+        XCTAssertTrue((machine.value as? String)?.hasPrefix("Harness Mac") == true, machine.debugDescription)
+        XCTAssertEqual(folder.value as? String, "~/happy")
         capture("legacy-new-work-one-machine")
         let fields = traced()
         XCTAssertEqual(Double(fields["panelOffset"] ?? "") ?? .nan, 0, accuracy: 0.5, "off centre: \(fields)")
@@ -235,10 +254,10 @@ final class NewWorkUITests: XCTestCase {
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio Mac'")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 5), "the computers weren't offered")
         studio.tap()
-        let followed = NSPredicate(format: "label CONTAINS 'site'")
+        let followed = NSPredicate(format: "value == %@", "~/Developer/site")
         expectation(for: followed, evaluatedWith: folder)
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(machine.label.contains("Studio Mac"), machine.label)
+        XCTAssertTrue((machine.value as? String)?.hasPrefix("Studio Mac") == true, machine.debugDescription)
         capture("legacy-new-work-studio")
     }
 
@@ -290,6 +309,8 @@ final class NewWorkUITests: XCTestCase {
         let down = traced()
         capture("new-work-centred")
         XCTAssertEqual(down["responder"], "none")
+        // What the trace measures the composer's ride from is where it stands.
+        XCTAssertEqual(try XCTUnwrap(Double(down["composerBottom"] ?? "")), try XCTUnwrap(Double(down["composerRest"] ?? "")), accuracy: 0.5, "the composer doesn't rest where its layout says: \(down)")
         XCTAssertEqual(try XCTUnwrap(Double(down["panelOffset"] ?? "")), 0, accuracy: 0.5, "off centre with the keyboard down: \(down)")
         XCTAssertGreaterThan(Int(down["composerTop"] ?? "") ?? 0, Int(up["composerTop"] ?? "") ?? 0, "the composer didn't go down")
         assertCentredOnScreen()

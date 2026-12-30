@@ -28,7 +28,7 @@ class ServerTeamsTest {
         override suspend fun close() {}
     }
 
-    private val design = """{"id":"design","kind":"custom","name":"Design","description":"Pixels","color":"pink","image":null,"permissions":["zones.manage"],"people":["a2"],"teams":["contractors"],"memberCount":3,"version":"0190a0b2-0000-7000-8000-000000000001","createdAt":0,"updatedAt":0}"""
+    private val design = """{"id":"design","kind":"custom","name":"Design","description":"Pixels","color":"pink","image":null,"permissions":["secrets.manage"],"people":["a2"],"teams":["contractors"],"memberCount":3,"version":"0190a0b2-0000-7000-8000-000000000001","createdAt":0,"updatedAt":0}"""
     private val page = """{"team":$design,"members":[
         {"accountId":"a2","userId":"u2","name":"Bo","via":["design"]},
         {"accountId":"a3","userId":null,"name":null,"via":["contractors"]}]}"""
@@ -39,7 +39,7 @@ class ServerTeamsTest {
         val read = ServerTeams.page(AgentClient(routes, "t"), "design")
         assertEquals("Design", read.team.name)
         assertEquals("pink", read.team.color)
-        assertEquals(listOf("zones.manage"), read.team.permissions)
+        assertEquals(listOf("secrets.manage"), read.team.permissions)
         assertEquals(3, read.team.memberCount)
         assertFalse(read.team.builtIn)
         assertTrue(read.direct("a2"))
@@ -121,5 +121,17 @@ class ServerTeamsTest {
         assertEquals(TeamRefusal.Stale, refusal(409, """{"error":"Stale","code":"conflict","currentVersion":"v2","team":$design}"""))
         assertEquals(TeamRefusal.Invalid("Bad name."), refusal(400, """{"error":"Bad name.","code":"invalid_request"}"""))
         assertEquals(TeamRefusal.Gone, refusal(404, """{"error":"No such team.","code":"not_found"}"""))
+    }
+
+    @Test
+    fun aTeamsPictureIsPutAsItsBytesAndTakenAway() = runBlocking {
+        val pictured = design.replace("\"image\":null", "\"image\":{\"url\":\"/v0/teams/design/image\",\"digest\":\"d1\"}")
+        val routes = Routes(mapOf("PUT /v0/teams/design/image" to (200 to """{"team":$pictured}"""), "DELETE /v0/teams/design/image" to (200 to """{"team":$design}""")))
+        val client = AgentClient(routes, "t")
+        val team = ServerTeams.setImage(client, ServerTeam("design", "Design"), EntityAvatarChange.Image("jpeg".toByteArray()))
+        assertEquals("d1", team.image?.digest)
+        assertEquals("jpeg", routes.asked.single().body)
+        assertEquals(null, ServerTeams.setImage(client, team, null).image)
+        assertEquals(listOf("PUT /v0/teams/design/image", "DELETE /v0/teams/design/image"), routes.asked.map { "${it.method} ${it.path}" })
     }
 }

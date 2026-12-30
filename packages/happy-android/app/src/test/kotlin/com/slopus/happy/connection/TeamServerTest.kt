@@ -28,6 +28,9 @@ import mockwebserver3.MockWebServer
 import java.io.File
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
@@ -113,9 +116,40 @@ class TeamServerTest {
             }
         }
 
+        /** Event streams asked for: the live link's, which nothing else opens. It has none to give. */
+        val streams = java.util.concurrent.atomic.AtomicInteger()
+
+        override suspend fun stream(path: String, credential: String, headers: Map<String, String>, silenceMillis: Long): com.slopus.happy.connection.TransportStream {
+            if (path.startsWith("/v0/events/stream")) streams.incrementAndGet()
+            throw com.slopus.happy.connection.AgentConnectionException(com.slopus.happy.connection.AgentConnectionException.Reason.Unavailable)
+        }
+
         override suspend fun close() {}
 
         fun happy(status: Int, code: String) = TransportResponse(status, mapOf("content-type" to "application/json"), """{"error":"$code","code":"$code"}""".toByteArray())
+    }
+
+    @Test
+    fun directoryMembershipSeparatesAccountsEvenWithoutMemberIdsAndPreservesQrConnections() = runBlocking {
+        val connections = connections()
+        suspend fun add(member: String?, token: String, replacing: String? = null, server: String = "team"): AgentConnection {
+            val membership = member?.let { CloudMembership("test", it, server) }
+            val credential = OAuthCredential("happy-accounts", "happy", refreshUrl, token, membership = membership)
+            return connections.keepServer(origin, credential, AccessToken(token, null), "Same server", replacing, ServerAccess.Waitlisted).account
+        }
+        val qr = add(null, "qr-only")
+        val first = add("first", "one")
+        val second = add("second", "two", replacing = first.id)
+        val other = add("first", "three", server = "other")
+        assertEquals(4, setOf(qr.id, first.id, second.id, other.id).size)
+        assertEquals(second.id, add("second", "second-again").id)
+        connections.remove(second.id)
+        val restored = connections()
+        assertEquals(setOf(qr.id, first.id, other.id), restored.accounts.value.map { it.id }.toSet())
+        assertEquals("qr-only", restored.credentials(qr.id)?.oauth?.refreshToken)
+        assertEquals("one", restored.credentials(first.id)?.oauth?.refreshToken)
+        assertEquals("three", restored.credentials(other.id)?.oauth?.refreshToken)
+        assertEquals(null, restored.credentials(second.id))
     }
 
     @Before
@@ -273,6 +307,46 @@ class TeamServerTest {
         val c = connections.addServer(origin, member("u-c", "refresh-c"), AccessToken("access-b", now + 300_000), fallbackName = "happy.acme.example")
         assertTrue(c.id != b.id)
         assertEquals(setOf(b.id, c.id), connections.accounts.value.map { it.id }.toSet())
+    }
+
+    /** Only a connection new to this phone is added (a Happy Cloud server's `cloud_server_joined`); the same member's again is kept, not added. */
+    @Test
+    fun keepingAServerSaysWhetherItAddedAConnection(): Unit = runBlocking {
+        val connections = connections()
+        daemon.valid += setOf("access-a", "access-a2")
+        val first = connections.keepServer(origin, member("u-a", "refresh-a"), AccessToken("access-a", now + 300_000), fallbackName = "happy.acme.example")
+        assertTrue(first.added)
+        // Signed in again without saying which it replaces: the one it had, not added.
+        val again = connections.keepServer(origin, member("u-a", "refresh-a2"), AccessToken("access-a2", now + 300_000), fallbackName = "happy.acme.example")
+        assertFalse(again.added)
+        assertEquals(first.account.id, again.account.id)
+    }
+
+    /** Happy Desktop's code names the member and no account: a server held through one account is signed in again there, once that sign-in has ended, and stays the account's. */
+    @Test
+    fun aScannedSignInRenewsTheOneAnAccountHas(): Unit = runBlocking {
+        val connections = connections()
+        daemon.valid += "access"
+        val access = AccessToken("access", now + 300_000)
+        val membership = CloudMembership("cloud", "ada", "team")
+        val first = connections.keepServer(origin, member("u-a", "refresh-a").copy(membership = membership), access, fallbackName = "team")
+        connections.signedOut(first.account.id)
+        val scanned = connections.keepServer(origin, member("u-a", "scanned"), access, fallbackName = "team")
+        assertFalse(scanned.added)
+        assertEquals(first.account.id, scanned.account.id)
+        val only = connections.accounts.value.single()
+        assertEquals(membership, only.membership)
+        assertFalse(only.signInRequired)
+        assertEquals("scanned", connections.credentials(only.id)?.oauth?.refreshToken)
+        assertEquals("kept across a launch", membership, connections().credentials(only.id)?.oauth?.membership)
+        // Another member's, and one two accounts here have, are connections of their own.
+        assertTrue(connections.keepServer(origin, member("u-b", "refresh-b"), access, fallbackName = "team").added)
+        connections.keepServer(origin, member("u-a", "refresh-c").copy(membership = CloudMembership("cloud", "sam", "team")), access, fallbackName = "team")
+        val own = connections.keepServer(origin, member("u-a", "scanned-again"), access, fallbackName = "team")
+        assertTrue(own.added)
+        assertEquals(null, own.account.membership)
+        // Scanned once more, it is that one.
+        assertEquals(own.account.id, connections.keepServer(origin, member("u-a", "scanned-last"), access, fallbackName = "team").account.id)
     }
 
     @Test
@@ -595,6 +669,7 @@ class TeamServerTest {
         val server = "https://localhost:${sso.port}"
         val flow = ServerSignInFlow(scope, connections, auth)
         val access = jwt(server, tag = "cloud-1")
+        sso.enqueue(json("""{"access":"active"}"""))
         sso.enqueue(json("""{"authenticated":true,"userId":"u-cloud","methods":[]}"""))
         daemon.valid += access
         flow.startWith(server) { origin ->
@@ -609,8 +684,8 @@ class TeamServerTest {
         val kept = connections.credentials(done.account.id)?.oauth
         assertEquals("https://auth.example/token", kept?.refreshUrl)
         assertEquals("cloud-refresh", kept?.refreshToken)
-        // Only the server's check: no discovery, no token endpoint.
-        assertEquals(listOf("GET /v0/authentication"), (0 until sso.requestCount).map { sso.takeRequest().let { r -> "${r.method} ${r.target}" } })
+        // Only whether the server lets the member in, and its check: no discovery, no token endpoint.
+        assertEquals(listOf("GET /v0/server/access", "GET /v0/authentication"), (0 until sso.requestCount).map { sso.takeRequest().let { r -> "${r.method} ${r.target}" } })
     }
 
     /**
@@ -633,6 +708,7 @@ class TeamServerTest {
         suspend fun join(access: String, refresh: String, user: String): AgentConnection {
             daemon.valid += access
             val flow = ServerSignInFlow(scope, connections, auth)
+            sso.enqueue(json("""{"access":"active"}"""))
             sso.enqueue(json("""{"authenticated":true,"userId":"$user","methods":[]}"""))
             flow.startWith(server) { OAuthGrant(AccessToken(access, now + 600_000), refresh) to credential(refresh) }
             val done = withTimeout(5_000) { flow.state.first { it is ServerSignInState.Done || it is ServerSignInState.Failed } }
@@ -694,6 +770,222 @@ class TeamServerTest {
         assertEquals(0, sso.requestCount)
     }
 
+    /** A Happy Cloud server's token, as the account gives it ([ServerSignInFlow.startWith]), refreshed at this mock. */
+    private fun cloudToken(server: String, tag: String) = OAuthGrant(AccessToken(jwt(server, tag = tag).also { daemon.valid += it }, now + 600_000), "cloud-refresh") to
+        OAuthCredential("happy-accounts", "happy", refreshUrl, "cloud-refresh", "$server/")
+
+    private fun requests() = (0 until sso.requestCount).map { sso.takeRequest().let { r -> "${r.method} ${r.target}" } }
+
+    @Test
+    fun aCloudServerNeverDiscoversASignInOfItsOwnAndWaitsOnTheAccount() = runBlocking {
+        val base = checkNotNull(HappyCloud.base)
+        val cloudServer = "https://acme.$base"
+        // Generic discovery refuses a Happy Cloud server before anything is asked.
+        val discovered = ServerSignInFlow(scope, connections(), auth)
+        discovered.start(cloudServer)
+        assertEquals(ServerSignInState.Failed(cloudServer, ServerAuthException.Reason.SignInRequired), discovered.state.value)
+        assertEquals(0, sso.requestCount)
+
+        // Signed out of the account: it waits, asking nothing, until the account is back; then the account's token.
+        val server = "https://localhost:${sso.port}"
+        val flow = ServerSignInFlow(scope, connections(), auth)
+        var asked = 0
+        assertFalse(flow.awaitAccount())
+        assertTrue(flow.awaitAccount(server) { asked++; cloudToken(server, "cloud-after-sign-in") })
+        assertEquals(ServerSignInState.AccountRequired(server), flow.state.value)
+        assertEquals(server, flow.state.value.server)
+        delay(100)
+        assertEquals(0, asked)
+        assertEquals(0, sso.requestCount)
+        sso.enqueue(json("""{"access":"active"}"""))
+        sso.enqueue(json("""{"authenticated":true,"userId":"u-cloud","methods":[]}"""))
+        flow.retry()
+        val done = withTimeout(5_000) { flow.state.first { it is ServerSignInState.Done || it is ServerSignInState.Failed } }
+        assertTrue(done.toString(), done is ServerSignInState.Done)
+        assertEquals(1, asked)
+        assertEquals(listOf("GET /v0/server/access", "GET /v0/authentication"), requests())
+    }
+
+    @Test
+    fun aWaitlistedCloudServerIsAskedAgainAndEnteredOnceItLetsTheMemberIn() = runBlocking {
+        val connections = connections()
+        val server = "https://localhost:${sso.port}"
+        val flow = ServerSignInFlow(scope, connections, auth)
+        sso.enqueue(json("""{"access":"waitlisted"}"""))
+        flow.startWith(server) { cloudToken(server, "cloud-1") }
+        val waiting = withTimeout(5_000) { flow.state.first { it is ServerSignInState.Restricted || it is ServerSignInState.Failed } }
+        assertEquals(ServerSignInState.Restricted(server, ServerAccess.Waitlisted), waiting)
+        assertEquals(server, waiting.server)
+        // Nothing kept, and nothing else asked, while it waits.
+        assertEquals(emptyList<AgentConnection>(), connections.accounts.value)
+        // Still waiting: as it was.
+        sso.enqueue(json("""{"access":"waitlisted"}"""))
+        flow.recheck()
+        withTimeout(5_000) { while (sso.requestCount < 2) delay(10) }
+        delay(100)
+        assertEquals(waiting, flow.state.value)
+        // Not reached: still waiting, not failed.
+        sso.enqueue(json("""{"error":"x","code":"x"}""", code = 500))
+        flow.recheck()
+        withTimeout(5_000) { while (sso.requestCount < 3) delay(10) }
+        delay(100)
+        assertEquals(waiting, flow.state.value)
+        // Let in: on, as a sign-in that was let in at once.
+        sso.enqueue(json("""{"access":"active"}"""))
+        sso.enqueue(json("""{"authenticated":true,"userId":"u-cloud","methods":[]}"""))
+        flow.recheck()
+        val done = withTimeout(5_000) { flow.state.first { it is ServerSignInState.Done || it is ServerSignInState.Failed } }
+        assertTrue(done.toString(), done is ServerSignInState.Done)
+        assertEquals(ServerAccess.Active, (done as ServerSignInState.Done).account.access)
+        assertEquals(List(4) { "GET /v0/server/access" } + "GET /v0/authentication", requests())
+    }
+
+    @Test
+    fun aCloudServersAccessDecidesTheSignIn() = runBlocking {
+        val server = "https://localhost:${sso.port}"
+        suspend fun signIn(vararg answers: mockwebserver3.MockResponse): ServerSignInState {
+            val flow = ServerSignInFlow(scope, connections(), auth)
+            answers.forEach(sso::enqueue)
+            flow.startWith(server) { cloudToken(server, "cloud-${sso.requestCount}") }
+            return withTimeout(5_000) { flow.state.first { it is ServerSignInState.Restricted || it is ServerSignInState.Failed || it is ServerSignInState.Done } }
+        }
+        val member = json("""{"authenticated":true,"userId":"u-cloud","methods":[]}""")
+        assertEquals(ServerSignInState.Restricted(server, ServerAccess.Banned), signIn(json("""{"access":"banned"}""")))
+        // A state this app doesn't know waits, as a waitlist does.
+        assertEquals(ServerSignInState.Restricted(server, ServerAccess.Waitlisted), signIn(json("""{"access":"paused"}""")))
+        // A server from before the route lets everyone in.
+        assertTrue(signIn(json("""{"error":"not_found","code":"not_found"}""", code = 404), member) is ServerSignInState.Done)
+        // Not a member: refused.
+        assertEquals(ServerSignInState.Failed(server, ServerAuthException.Reason.Denied), signIn(json("""{"error":"forbidden","code":"forbidden"}""", code = 403)))
+        // An expired token: refreshed once, and asked again with the new one.
+        val access2 = jwt(server, tag = "cloud-2").also { daemon.valid += it }
+        val renewed = signIn(
+            json("""{"error":"unauthorized","code":"unauthorized"}""", code = 401),
+            json("""{"access_token":"$access2","token_type":"Bearer","expires_in":600,"refresh_token":"cloud-refresh-2"}"""),
+            json("""{"access":"active"}"""),
+            member,
+        )
+        assertTrue(renewed.toString(), renewed is ServerSignInState.Done)
+        val asked = (0 until sso.requestCount).map { sso.takeRequest() }.takeLast(4)
+        assertEquals(listOf("/v0/server/access", "/oauth/token", "/v0/server/access", "/v0/authentication"), asked.map { it.target })
+        assertEquals("Bearer $access2", asked[2].headers["Authorization"])
+    }
+
+    @Test
+    fun aServersWaitlistOrBanRefusalIsShownAndNeverSignsOut() = runBlocking {
+        val connections = connections()
+        val account = signedIn(connections)
+        val client = AgentClient.lazy {
+            val credentials = connections.credentials(account.id)!!
+            AgentClient.Link(
+                daemon,
+                connections.bearer(account.id, credentials),
+                renew = { stale -> connections.renew(account.id, stale) },
+                signedOut = { profile -> connections.signedOut(account.id, profile) },
+                accessRefused = { access -> connections.update(account.id) { it.copy(access = access) } },
+            )
+        }
+        for ((code, access, reason) in listOf(
+            Triple("server_waitlisted", ServerAccess.Waitlisted, AgentConnectionException.Reason.ServerWaitlisted),
+            Triple("server_banned", ServerAccess.Banned, AgentConnectionException.Reason.ServerBanned),
+        )) {
+            daemon.edge = daemon.happy(403, code)
+            try { client.send("GET", "/v0/projects"); fail() } catch (e: AgentConnectionException) { assertEquals(reason, e.reason) }
+            try { AgentIdentity.refresh(client.requester, "x", oauth = true); fail() } catch (e: AgentConnectionException) { assertEquals(reason, e.reason) }
+            val refused = connections.accounts.value.single()
+            assertEquals(access, refused.access)
+            // Still signed in, its credentials kept, nothing refreshed.
+            assertFalse(refused.signInRequired)
+            assertTrue(connections.credentials(account.id) != null)
+            assertEquals(0, sso.requestCount)
+        }
+        // Any other 403 of the daemon's stays an ordinary refusal.
+        daemon.edge = null
+        try { client.send("GET", "/v0/forbidden"); fail() } catch (e: AgentApiException) { assertEquals("forbidden", e.code) }
+    }
+
+    @Test
+    fun aRefusedConnectionAsksAgainAndIsLetBackIn() = runBlocking {
+        val server = "https://localhost:${sso.port}"
+        val connections = connections()
+        val access1 = jwt(server, tag = "access-1").also { daemon.valid += it }
+        val account = connections.addServer(AgentOrigin.parse(server), OAuthCredential("happy-accounts", "happy", refreshUrl, "refresh-1", "$server/", userId = "u1"), AccessToken(access1, now + 600_000), fallbackName = "acme")
+        connections.update(account.id) { it.copy(access = ServerAccess.Waitlisted) }
+        sso.enqueue(json("""{"access":"waitlisted"}"""))
+        assertEquals(ServerAccess.Waitlisted, connections.recheckAccess(account.id))
+        // Not reached: nothing changes.
+        sso.enqueue(json("""{"error":"x","code":"x"}""", code = 502))
+        assertEquals(null, connections.recheckAccess(account.id))
+        assertEquals(ServerAccess.Waitlisted, connections.accounts.value.single().access)
+        sso.enqueue(json("""{"access":"active"}"""))
+        assertEquals(ServerAccess.Active, connections.recheckAccess(account.id))
+        assertEquals(ServerAccess.Active, connections.accounts.value.single().access)
+        val asked = (0 until sso.requestCount).map { sso.takeRequest() }
+        assertTrue(asked.all { it.target == "/v0/server/access" && it.headers["Authorization"] == "Bearer $access1" })
+    }
+
+    @Test
+    fun startupChecksKeptWaitlistedServersAndDoesNotReplayDismissedAdmission() = runBlocking {
+        val base = checkNotNull(HappyCloud.base)
+        val server = "https://acme.$base"
+        var admission = "waitlisted"
+        val access = jwt(server, "https://offline.$base", tag = "after-restart")
+        val calls = java.util.Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        val fake = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            calls += request.url.host to request.url.encodedPath
+            val (code, body) = when (request.url.encodedPath) {
+                "/token" -> 200 to """{"access_token":"$access","token_type":"Bearer","expires_in":600,"refresh_token":"rotated"}"""
+                "/v0/server/access" -> if (request.url.host == "offline.$base") 503 to "{}"
+                    else 200 to """{"access":"$admission"}"""
+                "/v0/authentication" -> 200 to """{"authenticated":true,"userId":null,"methods":[]}"""
+                "/v0/profile" -> 200 to """{"profile":{"name":"Alex","email":"alex@example.com"}}"""
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fake")
+                .header("Content-Type", "application/json").body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val cloudAuth = ServerAuthClient(fake, now = { now })
+        fun registry() = AgentConnections(
+            ExpoSecureStore(secretPrefs, keys, keychainService = AgentConnections.KEYCHAIN_SERVICE), registryPrefs,
+            makeTransport = { daemon }, now = { now }, serverAuth = cloudAuth,
+        )
+        val before = registry()
+        suspend fun keep(at: String, state: ServerAccess) = before.keepServer(
+            AgentOrigin.parse(at), OAuthCredential("happy-accounts", "happy", "$server/token", "saved", "$at/"),
+            AccessToken("old", now + 600_000), "Acme", admission = state,
+        ).account
+        val kept = keep(server, ServerAccess.Waitlisted)
+        val offline = keep("https://offline.$base", ServerAccess.Waitlisted)
+        keep("https://already.$base", ServerAccess.Active)
+
+        // The fake operator lets Acme in while the app isn't running. A fresh registry
+        // has the same waitlist entries but no access token, just the saved refresh token.
+        admission = "active"
+        val restarted = registry()
+        assertTrue(restarted.accounts.value.first { it.id == kept.id }.waitlisted)
+        assertTrue(calls.isEmpty())
+        restarted.recheckWaitlisted()
+        assertTrue(calls.contains("acme.$base" to "/v0/server/access"))
+        assertTrue(calls.contains("offline.$base" to "/v0/server/access"))
+        assertTrue(calls.none { it.first == "already.$base" })
+        val admitted = registry().accounts.value.first { it.id == kept.id }
+        assertEquals(ServerAccess.Active, admitted.access)
+        assertTrue(admitted.waitlistNotice)
+        assertTrue(restarted.accounts.value.first { it.id == offline.id }.waitlisted)
+        assertEquals("rotated", restarted.credentials(kept.id)?.oauth?.refreshToken)
+
+        val flow = ServerSignInFlow(scope, restarted, cloudAuth, replacing = kept.id)
+        flow.resumeKept(server, kept.id)
+        val next = withTimeout(5_000) { flow.state.first { it is ServerSignInState.NeedsName || it is ServerSignInState.Failed } }
+        assertEquals(ServerSignInState.NeedsName(server, suggested = "Alex", email = "alex@example.com"), next)
+
+        restarted.dismissWaitlistNotice(kept.id)
+        val reopened = registry()
+        reopened.recheckWaitlisted()
+        assertFalse(reopened.accounts.value.first { it.id == kept.id }.waitlistNotice)
+    }
+
     private fun discovery(server: String) =
         json("""{"authenticated":false,"userId":null,"methods":[{"type":"oauth","id":"jwt","name":"Acme SSO","authorizationUrl":"$server/authorize","tokenUrl":"$server/token","refreshUrl":"$server/token","clientId":"happy","resource":"https://happy.acme.example"}]}""")
 
@@ -747,22 +1039,26 @@ class TeamServerTest {
     @Test
     fun closingASignInRecordsHowItEndedOnce() = runBlocking {
         val recorded = mutableListOf<AnalyticsEvent>()
-        val done = ServerSignInFlow(scope, connections(), auth, expectedInstance = INSTANCE, record = { recorded += it })
+        val done = ServerSignInFlow(scope, connections(), auth, expectedInstance = INSTANCE, record = { event, _ -> recorded += event })
         throughBrowser(done, "u1", health(INSTANCE))
         withTimeout(5_000) { done.state.first { it is ServerSignInState.Done } }
         done.close()
         done.close()
-        val wrong = ServerSignInFlow(scope, connections(), auth, expectedInstance = INSTANCE, record = { recorded += it })
+        val wrong = ServerSignInFlow(scope, connections(), auth, expectedInstance = INSTANCE, record = { event, _ -> recorded += event })
         throughBrowser(wrong, "u1", health("z9y8x7w6v5u4t3s2r1q0p9o8"))
         withTimeout(5_000) { wrong.state.first { it is ServerSignInState.Failed } }
         wrong.close()
-        val left = ServerSignInFlow(scope, connections(), auth, record = { recorded += it })
+        val left = ServerSignInFlow(scope, connections(), auth, record = { event, _ -> recorded += event })
         left.close()
+        val started = AnalyticsEvent.SignInStarted(com.slopus.happy.analytics.SignInFlow.TeamServer, com.slopus.happy.analytics.OnboardingSurface.AddAccount)
         assertEquals(
             listOf(
+                started,
+                AnalyticsEvent.SignInCompleted(com.slopus.happy.analytics.SignedInWith.TeamServer, isNewAccount = false, com.slopus.happy.analytics.OnboardingSurface.AddAccount),
+                // Kept for one release beside it.
                 AnalyticsEvent.TeamServerSignedIn,
+                started,
                 AnalyticsEvent.SignInFailed(SignInMethod.TeamServer, SignInError.WrongServer),
-                // Left: nothing.
             ),
             recorded,
         )
@@ -890,5 +1186,38 @@ class TeamServerTest {
 
     private companion object {
         const val INSTANCE = "k3x9q2m7p0a4b8c1d5e6f7g2"
+    }
+
+    @Test
+    fun aServersLinkRunsWhileItsOnboardingChatIsOnScreenAndNotAfter(): Unit = runBlocking {
+        val connections = connections()
+        daemon.valid += "access-a"
+        val a = connections.addServer(origin, member("u-a", "refresh-a"), AccessToken("access-a", now + 300_000), fallbackName = "happy.acme.example")
+        val front = MutableStateFlow(true)
+        // Signed in to and not the open connection, as a server is while its onboarding chat goes on.
+        val sessions = AgentSessions(connections, scope, null, openId = MutableStateFlow(null), foreground = front, identityRefreshMillis = 60_000, makeTransport = { daemon })
+        sessions.session(a.id)!!
+        suspend fun quiet(): Int {
+            // Past a stream on its way and the link's longest wait before it tries again (5 s, jitter 0.5).
+            delay(1_000)
+            val asked = daemon.streams.get()
+            delay(8_500)
+            assertEquals(asked, daemon.streams.get())
+            return asked
+        }
+        // No chat on screen: no link, as ever.
+        delay(1_500)
+        assertEquals(0, daemon.streams.get())
+        // Its chat shows: the link runs, asking for the server's event stream.
+        sessions.chatShown(a.id)
+        withTimeout(10_000) { while (daemon.streams.get() == 0) delay(20) }
+        // The app leaves the front: it stops.
+        front.value = false
+        val background = quiet()
+        // Back in front, the chat still showing: it runs again. The chat gone: it stops.
+        front.value = true
+        withTimeout(10_000) { while (daemon.streams.get() == background) delay(20) }
+        sessions.chatHidden(a.id)
+        quiet()
     }
 }

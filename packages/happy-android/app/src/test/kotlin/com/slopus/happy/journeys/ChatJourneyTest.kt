@@ -6,8 +6,9 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasParent
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isNotEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
@@ -15,7 +16,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.slopus.happy.chat.tools.PermissionChoice
 import com.slopus.happy.sync.SessionOps
@@ -30,12 +30,10 @@ import com.slopus.happy.ui.chat.PermissionTags
 import com.slopus.happy.ui.chat.QuestionTags
 import com.slopus.happy.ui.chat.ToolTags
 import com.slopus.happy.ui.components.HeaderTags
-import com.slopus.happy.ui.components.OptionMenuTags
 import com.slopus.happy.ui.files.MessageDetailTags
 import com.slopus.happy.ui.home.FlatRowTags
 import com.slopus.happy.ui.node
 import com.slopus.happy.ui.isOnActivePage
-import com.slopus.happy.ui.usage.UsageRowTags
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -91,7 +89,6 @@ class ChatJourneyTest {
 
     private fun back() = rule.onAllNodes(hasTestTag(HeaderTags.LEFT) and isOnActivePage, useUnmergedTree = true).onFirst().performClick()
 
-    private fun shown(tag: String) = rule.node(tag).bounds.left > (-1000).dp
 
     @Test
     fun aTurnFromReplyToStop() {
@@ -188,7 +185,8 @@ class ChatJourneyTest {
             putJsonObject("requests") { putJsonObject("c4") { put("tool", "AskUserQuestion"); put("arguments", question); put("createdAt", System.currentTimeMillis()) } }
         })
         rule.waitFor(QuestionTags.FORM)
-        rule.onNodeWithText("Settings").performClick()
+        // The answer's, not the Settings of the phone's drawer parked off the start edge.
+        rule.onNode(hasText("Settings") and hasAnyAncestor(hasTestTag(QuestionTags.FORM))).performClick()
         rule.node(QuestionTags.SUBMIT).performClick()
         rule.waitUntil(10_000) { permissions.size == 2 }
         assertEquals(
@@ -215,40 +213,9 @@ class ChatJourneyTest {
         assertEquals(buildJsonObject { put("reason", SessionOps.ABORT_REASON) }, aborts.single())
         journey.agent("s1", buildJsonObject { put("t", "turn-end"); put("status", "cancelled") }, turn = "t4")
 
-        // Near the limit: 95% of the context, and the week from the usage limits.
-        journey.agentState("s1", buildJsonObject {
-            putJsonObject("usageLimits") {
-                put("capturedAt", 1)
-                putJsonArray("windows") {
-                    add(buildJsonObject { put("id", "five_hour"); put("utilization", 12); put("resetsAt", 1.9e12) })
-                    add(buildJsonObject { put("id", "seven_day"); put("utilization", 40); put("resetsAt", 1.9e12) })
-                }
-            }
-        })
-        journey.agent(
-            "s1",
-            text("Almost out of room."),
-            turn = "t5",
-            usage = buildJsonObject { put("input_tokens", 190_000); put("output_tokens", 100); put("context_window", 200_000) },
-        )
-        rule.waitForText("95% context")
-        rule.waitForText("40% week")
-        assert(shown(UsageRowTags.ROW))
-        rule.assertActionsLabelled()
-        // The week opens the session and week limits; picking one closes them.
-        rule.node(UsageRowTags.WEEK).performClick()
-        rule.waitFor(OptionMenuTags.item("usage", "session"))
-        rule.waitForText("Session · 12%", substring = true)
-        rule.waitForText("Week · 40%", substring = true)
-        rule.assertActionsLabelled()
-        rule.node(OptionMenuTags.item("usage", "week")).performClick()
-        rule.waitUntil(5_000) { rule.onAllNodesWithTag(OptionMenuTags.MENU, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-
-        // Reading back fades the details; the scroll button brings them back.
+        // Reading back shows the scroll button, which brings the newest row back.
         rule.node(ChatListTags.LIST).performTouchInput { swipeDown(startY = top + 200f, endY = bottom - 200f) }
         rule.waitFor(ChatListTags.SCROLL_BUTTON)
-        rule.waitUntil(5_000) { !shown(UsageRowTags.ROW) }
         rule.node(ChatListTags.SCROLL_BUTTON).performClick()
-        rule.waitUntil(5_000) { shown(UsageRowTags.ROW) }
     }
 }

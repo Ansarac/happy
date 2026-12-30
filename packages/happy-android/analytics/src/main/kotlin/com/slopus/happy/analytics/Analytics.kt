@@ -44,15 +44,16 @@ import kotlin.coroutines.CoroutineContext
  */
 object Analytics {
     @Volatile private var client: AnalyticsClient? = null
+    private val offs = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
     /**
      * Keeps and sends this build's events toward [target] from now on,
      * only while [switch] is on and [accountsOptedOut] is false: null until
      * the app has read every signed-in account's opt-out, which records
-     * nothing meanwhile. [agent] and [configuration] are read as each event
-     * is made; [links] and [network] feed `agent_connection_lost` while
-     * analytics is on. [flags] is told the PostHog flags on for this
-     * install, and nothing (an empty set) whenever analytics is off.
+     * nothing meanwhile. [agent] (the account on screen, and its agent) and
+     * [configuration] are read as each event is made; [links] and [network] feed `agent_connection_lost` while
+     * analytics is on. [flags] is told each answer for this install's
+     * PostHog flags, each ask that failed, and whenever analytics goes off.
      * [launch] is what this start found before analytics began (an
      * `rn_import_failed`): kept, as a crash from before is, only if this
      * launch's first answer is to send.
@@ -69,7 +70,7 @@ object Analytics {
         configuration: () -> AnalyticsEvent.AppOpened.Configuration,
         links: Flow<ConnectionIncidents.Link?>,
         network: Flow<Boolean>,
-        flags: (Set<String>) -> Unit,
+        flags: (FlagsNews) -> Unit,
         launch: List<AnalyticsEvent> = emptyList(),
     ) {
         val manager = context.getSystemService(ActivityManager::class.java)
@@ -98,6 +99,7 @@ object Analytics {
             },
             flags = flags.takeIf { target.asksFlags },
             launch = launch,
+            off = { offs.forEach { it() } },
         )
         this.client = client
         switch.onOff = client::revoke
@@ -106,9 +108,77 @@ object Analytics {
         scope.launch(Dispatchers.IO) { Retired.delete(context, switch.prefs) }
     }
 
-    fun record(event: AnalyticsEvent) {
-        client?.record(event)
+    /**
+     * [event], of [account]: the account the action happened in (a
+     * conversation's, a sign-in's), or null for the one on screen.
+     */
+    fun record(event: AnalyticsEvent, account: AnalyticsAccount? = null) {
+        client?.record(event, account)
     }
+
+    /**
+     * A screen that came to the top ([AnalyticsEvent.ScreenViewed]): the
+     * app tells each arrival once; the same screen again within
+     * [ScreenRepeats.WINDOW_MILLIS] is dropped here. [gate]: the setup step
+     * the signup chat opened it for, which its controls and configuration
+     * changes then carry (the screen itself never does).
+     */
+    fun screenViewed(event: AnalyticsEvent.ScreenViewed, account: AnalyticsAccount? = null, gate: OnboardingGateId? = null) {
+        client?.screenViewed(event, account, gate)
+    }
+
+    /**
+     * A page came to the top that no place names ([Place.Other]): the next
+     * arrival's `previous_screen`, and no control is recorded on it.
+     */
+    fun elsewhere() {
+        client?.elsewhere()
+    }
+
+    /**
+     * A sheet or dialog [screen] opened over the place on top: its
+     * `screen_viewed` now, and as [Overlay.closed] says it closed, the place
+     * under it arrived at again (unless something else came over it meanwhile).
+     * [gate]: as [screenViewed]'s.
+     */
+    fun overlay(screen: Screen, account: AnalyticsAccount? = null, gate: OnboardingGateId? = null): Overlay =
+        client?.overlay(screen, account, gate) ?: Overlay.None
+
+    /** Whether an earlier launch left anything of analytics on this phone. Read before [start], which leaves something. */
+    fun hasStored(context: Context): Boolean = try {
+        context.getSharedPreferences(AnalyticsSwitch.PREFS_NAME, Context.MODE_PRIVATE).all.isNotEmpty() ||
+            File(context.noBackupFilesDir, "analytics").exists()
+    } catch (_: Exception) {
+        true
+    }
+
+    /**
+     * The person used [control] on the place on top (`control_used`), when
+     * it is a tracked one; its gate and getting-in surface come with it.
+     * Back, close or a swipe down on a step or gate itself is also
+     * `onboarding_left`; on a sheet over one, or on a setup step's card in
+     * the signup chat ([step]), it isn't: the person is still there. Nor on
+     * a page over it that no place names ([leaves] false).
+     */
+    fun control(control: Control, target: Place? = null, isOn: Boolean? = null, providerKind: ProviderKind? = null, step: ChatStep? = null, leaves: Boolean = true) {
+        client?.control(control, target, isOn, providerKind, step, leaves)
+    }
+
+    /** [control] leading to [target]: [Control.Open] with its target. */
+    fun open(target: Screen) = control(Control.Open, Place.of(target))
+
+    /** The step or gate on top was left without going forward: signed out of, or another account opened. */
+    fun left(how: LeftHow) {
+        client?.left(how)
+    }
+
+    /**
+     * A configuration change began on the place on top (`config_started`);
+     * its [ConfigAttempt] says how it ended, once. [gate]: the setup step it
+     * is for, where the place isn't that gate (the signup chat's cards).
+     */
+    fun config(action: ConfigAction, providerKind: ProviderKind? = null, gate: OnboardingGateId? = null): ConfigAttempt =
+        client?.config(action, providerKind, gate) ?: ConfigAttempt.None
 
     /**
      * Analytics is off from this moment, before the setting that turned it
@@ -135,6 +205,18 @@ object Analytics {
      */
     fun span(): AnalyticsSpan = client?.span() ?: AnalyticsSpan(null, null)
 
+    /**
+     * The generation analytics is on in now, or null while it is off (or
+     * not yet settled): what the app keeps across events for analytics
+     * alone is kept only under the generation it began in.
+     */
+    fun generation(): Long? = client?.live()
+
+    /** [forget] is called each time analytics goes off, so what the app kept for it alone is dropped at once. */
+    fun whenOff(forget: () -> Unit) {
+        offs += forget
+    }
+
     /** An error a person saw; at most once per (area, code) every ten minutes. */
     fun errorShown(area: ErrorArea, code: ErrorCode) {
         client?.errorShown(area, code)
@@ -152,6 +234,36 @@ object Analytics {
     fun failureShown(messageId: String, createdAt: Long, event: AnalyticsEvent.ChatFailureShown) {
         client?.failureShown(messageId, createdAt, event)
     }
+}
+
+/** A sheet or dialog on screen ([Analytics.overlay]). */
+open class Overlay internal constructor() {
+    /** It closed: the place under it arrives again. */
+    open fun closed() = Unit
+
+    internal object None : Overlay()
+}
+
+/** One configuration change under way ([Analytics.config]): [ok], [failed] or [cancelled], the first said only. */
+open class ConfigAttempt internal constructor() {
+    open fun ended(result: AnalyticsEvent.ConfigEnded.Result, error: ConfigError? = null) = Unit
+
+    fun ok() = ended(AnalyticsEvent.ConfigEnded.Result.Ok)
+    fun failed(error: ConfigError) = ended(AnalyticsEvent.ConfigEnded.Result.Failed, error)
+    fun cancelled() = ended(AnalyticsEvent.ConfigEnded.Result.Cancelled)
+
+    /** [block]'s outcome: ok when it returns, failed with [error]'s reading of what it throws (rethrown); a cancellation is cancelled. */
+    suspend fun <T> run(error: (Throwable) -> ConfigError, block: suspend () -> T): T = try {
+        block().also { ok() }
+    } catch (e: CancellationException) {
+        cancelled()
+        throw e
+    } catch (e: Throwable) {
+        failed(error(e))
+        throw e
+    }
+
+    internal object None : ConfigAttempt()
 }
 
 /** The app's build, as analytics needs it: this module has no build config of its own. */
@@ -217,13 +329,25 @@ internal data class AnalyticsDevice(val appVersion: String?, val flavor: String,
     }
 }
 
-/** The common properties that come from the open account: where its agent is, and which Happy Agent ([version] as the agent says it). */
-data class AnalyticsAgent(val location: String? = null, val os: String? = null, val version: String? = null)
+/**
+ * The common properties that come from the open account: where its agent
+ * is, which Happy Agent ([version] as the agent says it), and the account
+ * itself, whose identity an event of no other account carries.
+ */
+data class AnalyticsAgent(
+    val location: String? = null,
+    val os: String? = null,
+    val version: String? = null,
+    val account: AnalyticsAccount = AnalyticsAccount.None,
+)
 
 /** Something that lasts ([Analytics.span]): [record] does nothing if analytics was off as it began, or went off since. */
 class AnalyticsSpan internal constructor(private val client: AnalyticsClient?, private val generation: Long?) {
-    fun record(event: AnalyticsEvent) {
-        if (client != null && generation != null) client.record(event, generation)
+    /** Analytics was on as it began and is still on, in the same generation. */
+    val live: Boolean get() = client != null && generation != null && client.isLive(generation)
+
+    fun record(event: AnalyticsEvent, account: AnalyticsAccount? = null) {
+        if (client != null && generation != null) client.record(event, generation, account)
     }
 }
 
@@ -338,10 +462,12 @@ internal class AnalyticsClient(
     private val crash: () -> AnalyticsEvent.AppCrashed? = { null },
     /** Marks this process as having analytics on (its version), or not (null), for the next start's [crash]. */
     private val mark: (String?) -> Unit = {},
-    /** Told the flags on for this install; null where this build never asks. */
-    private val flags: ((Set<String>) -> Unit)? = null,
+    /** Told what comes of asking for this install's flags; null where this build never asks. */
+    private val flags: ((FlagsNews) -> Unit)? = null,
     /** What this start found before analytics began; told with [crash], in the first generation only. */
     private val launch: List<AnalyticsEvent> = emptyList(),
+    /** Told each time analytics goes off, after the generation ended. */
+    private val off: () -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
     private val lane: CoroutineContext = Dispatchers.IO.limitedParallelism(1),
     private val flushMillis: Long = 30_000,
@@ -350,7 +476,10 @@ internal class AnalyticsClient(
     private var throttle = ErrorThrottle()
     private var exposures = FailureExposures()
     private var seenErrors = SeenErrors()
+    private var screens = ScreenRepeats()
     private val opens = AppOpens()
+    /** The place on top as last told, while on: `previous_screen`, where a control is, onboarding_left's timer. Under [lock]. */
+    private var arrived: Arrived? = null
     private val sending = Mutex()
     private var installId: String? = null
 
@@ -368,7 +497,7 @@ internal class AnalyticsClient(
 
     fun span() = AnalyticsSpan(this, live())
 
-    private fun isLive(generation: Long): Boolean = synchronized(lock) { on && this.generation == generation && consent.value == true }
+    internal fun isLive(generation: Long): Boolean = synchronized(lock) { on && this.generation == generation && consent.value == true }
 
     fun start() {
         scope.launch {
@@ -432,6 +561,7 @@ internal class AnalyticsClient(
             held = hold
         }
         posthog.cancelAll()
+        off()
         // Started even if [scope] is going away, and not cancelled once started.
         scope.launch(lane, CoroutineStart.ATOMIC) { withContext(NonCancellable) { forget() } }
         turns.update { it + 1 }
@@ -457,6 +587,8 @@ internal class AnalyticsClient(
         throttle = ErrorThrottle()
         exposures = FailureExposures()
         seenErrors = SeenErrors()
+        screens = ScreenRepeats()
+        synchronized(lock) { arrived = null }
         opens.pause()
         installId = null
         idToDelete = !deleteId()
@@ -465,7 +597,7 @@ internal class AnalyticsClient(
         } catch (e: Exception) {
             Log.w(TAG, "Crash mark not cleared: ${e.javaClass.simpleName}")
         }
-        flags?.invoke(emptySet())
+        flags?.invoke(FlagsNews.Off)
     }
 
     private fun deleteId(): Boolean = try {
@@ -475,15 +607,153 @@ internal class AnalyticsClient(
         false
     }
 
-    fun record(event: AnalyticsEvent) {
-        record(event, live() ?: return)
+    fun record(event: AnalyticsEvent, account: AnalyticsAccount? = null) {
+        val generation = live() ?: return
+        record(if (event is AnalyticsEvent.Arrival) arrive(event, clock(), account) else event, generation, account)
     }
 
-    /** [event], made in [generation]: kept only if that is still the one on. */
-    fun record(event: AnalyticsEvent, generation: Long) {
+    /**
+     * An arrival as it goes: after the one before ([Place.None] first). A
+     * sheet or dialog ([carry]) keeps the gate and getting-in surface of
+     * the place it opened over, so its controls carry them.
+     */
+    private fun arrive(event: AnalyticsEvent.Arrival, at: Long, account: AnalyticsAccount?, carry: Boolean = false, gate: OnboardingGateId? = null): AnalyticsEvent.Arrival =
+        synchronized(lock) {
+            val before = arrived
+            val sent = event.after(before?.place ?: Place.None)
+            arrived = Arrived(
+                place = event.place,
+                event = sent,
+                at = at,
+                account = account,
+                gate = event.place.gate ?: gate ?: before?.gate?.takeIf { carry },
+                surface = (event as? AnalyticsEvent.OnboardingStepViewed)?.surface ?: before?.surface?.takeIf { carry },
+                part = (event as? AnalyticsEvent.OnboardingGateViewed)?.part,
+                under = before.takeIf { carry },
+            )
+            sent
+        }
+
+    fun elsewhere() {
+        if (live() == null) return
+        synchronized(lock) { arrived = Arrived(Place.Other, null, clock(), null) }
+    }
+
+    fun overlay(screen: Screen, account: AnalyticsAccount?, gate: OnboardingGateId? = null): Overlay {
+        val generation = live() ?: return Overlay.None
+        val under = synchronized(lock) { arrived }
+        val at = clock()
+        val event = arrive(AnalyticsEvent.ScreenViewed(screen), at, account, carry = true, gate = gate)
+        val side = side(account)
+        scope.launch(lane) { if (isLive(generation) && screens.arrive(screen, at)) enqueue(event, at, generation, side) }
+        return object : Overlay() {
+            private var done = false
+
+            override fun closed() {
+                if (done) return
+                done = true
+                if (!isLive(generation)) return
+                val again = synchronized(lock) {
+                    // Something came over it, or it was told closed already: nothing under it arrives.
+                    if (arrived?.place != Place.of(screen)) return
+                    if (under?.event == null) {
+                        arrived = under?.copy(at = clock()) ?: Arrived(Place.None, null, clock(), null)
+                        return
+                    }
+                    under
+                }
+                val back = again.event ?: return
+                when (back) {
+                    is AnalyticsEvent.ScreenViewed -> screenViewed(back.copy(previous = null), again.account, again.gate)
+                    is AnalyticsEvent.OnboardingStepViewed -> record(back.copy(previous = null), again.account)
+                    is AnalyticsEvent.OnboardingGateViewed -> record(back.copy(previous = null), again.account)
+                }
+            }
+        }
+    }
+
+    fun control(control: Control, target: Place?, isOn: Boolean?, providerKind: ProviderKind?, step: ChatStep? = null, leaves: Boolean = true) {
+        val generation = live() ?: return
+        val here = synchronized(lock) { arrived } ?: return
+        if (!here.place.tracked) return
+        val event = AnalyticsEvent.ControlUsed(
+            here.place, control, target, isOn, providerKind, here.gate,
+            here.surface.takeIf { here.place.step != null }, step,
+        )
+        record(event, generation, here.account)
+        // Closing a sheet over the step or gate, or a card's page in the chat, leaves the person on it.
+        if (leaves && step == null && (here.place.step != null || here.place.gate != null)) LeftHow.of(control)?.let { left(it) }
+    }
+
+    fun left(how: LeftHow) {
+        val generation = live() ?: return
+        val now = clock()
+        val here = synchronized(lock) {
+            val top = arrived ?: return
+            // A sheet or dialog over a step or gate (its sign-out confirm, say) leaves what it is over.
+            val here = if (top.place.step != null || top.place.gate != null) top else top.under ?: return
+            if (here.left || here.place.step == null && here.place.gate == null) return
+            if (here === top) arrived = top.copy(left = true) else arrived = top.copy(under = here.copy(left = true))
+            here
+        }
+        val gate = here.place.gate != null
+        record(
+            AnalyticsEvent.OnboardingLeft(
+                here.place, how, DurationBucket.of(now - here.at),
+                surface = here.surface.takeIf { !gate },
+                part = here.part.takeIf { gate },
+                // A phone's walk has no way back to an earlier gate: leaving a gate leaves the walk.
+                walkEnded = true.takeIf { gate },
+            ),
+            generation, here.account,
+        )
+    }
+
+    fun config(action: ConfigAction, providerKind: ProviderKind?, own: OnboardingGateId? = null): ConfigAttempt {
+        val generation = live() ?: return ConfigAttempt.None
+        val here = synchronized(lock) { arrived } ?: Arrived(Place.Other, null, clock(), null)
+        val gate = own ?: here.gate
+        val surface = when {
+            here.place.step != null || gate != null -> ConfigSurface.Onboarding
+            here.place.tracked -> ConfigSurface.Settings
+            else -> ConfigSurface.Other
+        }
+        val began = clock()
+        // The place it began on is a tracked one, or the change isn't one the catalog can place.
+        if (!here.place.tracked) return ConfigAttempt.None
+        record(AnalyticsEvent.ConfigStarted(action, surface, here.place, providerKind, gate), generation, here.account)
+        return object : ConfigAttempt() {
+            private var done = false
+
+            override fun ended(result: AnalyticsEvent.ConfigEnded.Result, error: ConfigError?) {
+                synchronized(this) { if (done) return else done = true }
+                record(
+                    AnalyticsEvent.ConfigEnded(action, surface, here.place, result, error, DurationBucket.of(clock() - began), providerKind, gate),
+                    generation, here.account,
+                )
+            }
+        }
+    }
+
+    /**
+     * [event], made in [generation]: kept only if that is still the one on.
+     * Its account is [account], else the one on screen as it is made.
+     */
+    fun record(event: AnalyticsEvent, generation: Long, account: AnalyticsAccount? = null) {
         val at = clock()
         if (!isLive(generation)) return
-        scope.launch(lane) { if (isLive(generation)) enqueue(event, at, generation) }
+        val side = side(account)
+        scope.launch(lane) { if (isLive(generation)) enqueue(event, at, generation, side) }
+    }
+
+    /** `screen_viewed`, unless the same screen went within [ScreenRepeats.WINDOW_MILLIS]. */
+    fun screenViewed(event: AnalyticsEvent.ScreenViewed, account: AnalyticsAccount? = null, gate: OnboardingGateId? = null) {
+        val at = clock()
+        val generation = live() ?: return
+        // The place on top whether or not it goes: a core screen again within the window is still where the person is.
+        val sent = arrive(event, at, account, gate = gate) as AnalyticsEvent.ScreenViewed
+        val side = side(account)
+        scope.launch(lane) { if (isLive(generation) && screens.arrive(event.screen, at)) enqueue(sent, at, generation, side) }
     }
 
     /**
@@ -496,23 +766,25 @@ internal class AnalyticsClient(
     fun errorShown(area: ErrorArea, code: ErrorCode) {
         val at = clock()
         val generation = live() ?: return
-        scope.launch(lane) { if (isLive(generation)) shown(area, code, at, generation) }
+        val side = side(null)
+        scope.launch(lane) { if (isLive(generation)) shown(area, code, at, generation, side) }
     }
 
     /** [errorShown] for a failure that stays on screen, [key]: the first time it is seen in this generation. */
     fun errorSeen(key: String, area: ErrorArea, code: ErrorCode) {
         val at = clock()
         val generation = live() ?: return
-        scope.launch(lane) { if (isLive(generation) && seenErrors.first(key)) shown(area, code, at, generation) }
+        val side = side(null)
+        scope.launch(lane) { if (isLive(generation) && seenErrors.first(key)) shown(area, code, at, generation, side) }
     }
 
     /** On the lane. */
-    private fun shown(area: ErrorArea, code: ErrorCode, at: Long, generation: Long) {
+    private fun shown(area: ErrorArea, code: ErrorCode, at: Long, generation: Long, side: AnalyticsAgent) {
         val same = queue.pending().lastOrNull {
             it.event == "error_shown" && it.properties["area"] == JsonPrimitive(area.wire) && at - it.at < ErrorThrottle.BURST_MILLIS
         }
         if (same == null) {
-            if (throttle.occur(area, code, at)) enqueue(AnalyticsEvent.ErrorShown(area, code), at, generation)
+            if (throttle.occur(area, code, at)) enqueue(AnalyticsEvent.ErrorShown(area, code), at, generation, side)
             return
         }
         if (same.properties["code"] == JsonPrimitive(ErrorCode.Unknown.wire) && code != ErrorCode.Unknown && throttle.occur(area, code, at)) {
@@ -523,8 +795,9 @@ internal class AnalyticsClient(
     fun failureShown(messageId: String, createdAt: Long, event: AnalyticsEvent.ChatFailureShown) {
         val at = clock()
         val generation = live() ?: return
+        val side = side(null)
         scope.launch(lane) {
-            if (isLive(generation) && exposures.shown(messageId, createdAt, at)) enqueue(event, at, generation)
+            if (isLive(generation) && exposures.shown(messageId, createdAt, at)) enqueue(event, at, generation, side)
         }
     }
 
@@ -577,25 +850,37 @@ internal class AnalyticsClient(
     }
 
     /** The flags for this install, asked each time the app comes to the front; a failed ask keeps the last answer. */
-    private suspend fun followFlags(generation: Long, tell: (Set<String>) -> Unit) {
+    private suspend fun followFlags(generation: Long, tell: (FlagsNews) -> Unit) {
         foreground.collect { front ->
             if (!front) return@collect
             val id = withContext(lane) { if (isLive(generation)) id() else null } ?: return@collect
             try {
-                val on = posthog.flags(id) { isLive(generation) }
+                val answer = posthog.flags(id) { isLive(generation) }
                 // On the lane, where [forget] empties them: an answer never lands after.
-                withContext(lane) { if (isLive(generation)) tell(on) }
+                withContext(lane) { if (isLive(generation)) tell(answer) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "PostHog flags failed: ${e.javaClass.simpleName}")
+                withContext(lane) { if (isLive(generation)) tell(FlagsNews.Failed) }
             }
         }
     }
 
-    private fun enqueue(event: AnalyticsEvent, at: Long, generation: Long) {
+    /** The open account's side as it is now, the event's own [account] in its place when it has one. */
+    private fun side(account: AnalyticsAccount?): AnalyticsAgent {
+        val open = try {
+            agent()
+        } catch (e: Exception) {
+            Log.w(TAG, "Agent unreadable: ${e.javaClass.simpleName}")
+            AnalyticsAgent()
+        }
+        return if (account == null) open else open.copy(account = account)
+    }
+
+    private fun enqueue(event: AnalyticsEvent, at: Long, generation: Long, side: AnalyticsAgent = side(null)) {
         val own = AnalyticsSchema.check(event.name, event.properties)
-        val common = AnalyticsSchema.checkCommon(commonProperties())
+        val common = AnalyticsSchema.checkCommon(commonProperties(side))
         if (own == null || common == null) {
             Log.w(TAG, "Dropped ${event.name}: not in the catalog's terms")
             return
@@ -611,8 +896,7 @@ internal class AnalyticsClient(
         queue.add(QueuedEvent(event.name, at, JsonObject(properties), generation))
     }
 
-    private fun commonProperties(): Map<String, Any?> {
-        val agent = agent()
+    private fun commonProperties(agent: AnalyticsAgent): Map<String, Any?> {
         return mapOf(
             "client" to "android",
             "app_version" to device.appVersion,
@@ -623,7 +907,7 @@ internal class AnalyticsClient(
             "agent_location" to agent.location,
             "agent_os" to agent.os,
             "happy_agent_version" to AnalyticsSchema.version(agent.version),
-        )
+        ) + AnalyticsIdentity.properties(agent.account, id())
     }
 
     /** A random id made for this install, and again after each opt-out; never derived from or joined to an account. */
@@ -644,3 +928,18 @@ internal class AnalyticsClient(
         private const val KEY_INSTALL_ID = "install_id"
     }
 }
+
+/** The place on top as the client last heard it ([AnalyticsClient]); [event] null for [Place.Other] or [Place.None]. */
+internal data class Arrived(
+    val place: Place,
+    val event: AnalyticsEvent.Arrival?,
+    val at: Long,
+    val account: AnalyticsAccount?,
+    val gate: OnboardingGateId? = null,
+    val surface: OnboardingSurface? = null,
+    val part: OnboardingPart? = null,
+    /** Its onboarding_left went. */
+    val left: Boolean = false,
+    /** For a sheet or dialog, the place it opened over. */
+    val under: Arrived? = null,
+)

@@ -47,6 +47,8 @@ private final class CloudFrames: NSObject {
         /// The keyboard host's top, or the window's bottom without one.
         var keyboard: CGFloat
         var rects: [String: CGRect]
+        /// Each named view's opacity as drawn.
+        var opacities: [String: Float] = [:]
         var top: UIViewController?
         var picture: UIImage?
     }
@@ -80,6 +82,7 @@ private final class CloudFrames: NSObject {
     func start() {
         frames = []
         notes = []
+        sawKeyboard = false
         startedAt = Date().timeIntervalSince1970
         NotificationCenter.default.removeObserver(self)
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification] {
@@ -109,9 +112,19 @@ private final class CloudFrames: NSObject {
     }
 
     @objc private func tick() {
+        // A tick in the turn that just started an animation, before it
+        // commits, isn't a frame anyone sees: every presentation then
+        // reads its model, the animation's end (the keyboard's top for
+        // one frame where it is going, then back where it was).
+        let layers = [KeyboardMotionSampler.keyboardHost(in: window.windowScene)?.layer] + views.values.map { $0()?.layer }
+        guard !layers.contains(where: { $0.map(hostedUncommitted) ?? false }) else { return }
         var rects: [String: CGRect] = [:]
+        var opacities: [String: Float] = [:]
         for (name, view) in views {
-            if let view = view(), view.window === window, !view.isHidden, let rect = presented(view) { rects[name] = rect }
+            if let view = view(), view.window === window, !view.isHidden, let rect = presented(view) {
+                rects[name] = rect
+                opacities[name] = view.layer.presentation()?.opacity
+            }
         }
         var picture: UIImage?
         if keepsPictures {
@@ -121,7 +134,7 @@ private final class CloudFrames: NSObject {
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
             }
         }
-        frames.append(Frame(time: CACurrentMediaTime(), keyboard: keyboardTop(), rects: rects, top: navigation?.topViewController, picture: picture))
+        frames.append(Frame(time: CACurrentMediaTime(), keyboard: keyboardTop(), rects: rects, opacities: opacities, top: navigation?.topViewController, picture: picture))
     }
 
     /// Nil until it has been drawn: a view just added has no presentation yet.
@@ -137,6 +150,18 @@ private final class CloudFrames: NSObject {
         let inKeyboardWindow = layer.convert(layer.bounds, to: root)
         let onScreen = inKeyboardWindow.offsetBy(dx: host.window?.frame.minX ?? 0, dy: host.window?.frame.minY ?? 0)
         return min(onScreen.minY - window.frame.minY, window.bounds.maxY)
+    }
+
+    /// A cold keyboard can start after the push has finished. Its guide
+    /// reaches the destination first, then the keyboard and the step.
+    func settled(_ step: CloudStageViewController, keyboardUp: Bool) -> Bool {
+        guard let view = step.viewIfLoaded else { return false }
+        let guide = view.convert(view.keyboardLayoutGuide.layoutFrame, to: window)
+        guard (guide.height > 100) == keyboardUp,
+              abs(keyboardTop() - (keyboardUp ? guide.minY : window.bounds.maxY)) <= 0.5,
+              let drawn = presented(step.primary) else { return false }
+        let target = step.primary.convert(step.primary.bounds, to: window)
+        return abs(drawn.minY - target.minY) < 0.1 && abs(drawn.minX - target.minX) < 0.1
     }
 
     // MARK: Reading the frames
@@ -170,8 +195,14 @@ private final class CloudFrames: NSObject {
     }
 
     /// The first frame `name` moved on, sideways (a push or a pop) or up and down.
+    /// A pushed step is first drawn already on its way in: that frame is its
+    /// first move, not the next one, which a busy main thread can hold back
+    /// for several frames' time.
     func firstMove(_ name: String, sideways: Bool = false) -> Int? {
         let track = track(name)
+        if sideways, let first = track.first, let last = track.last, first.index > 0, moved(first.rect.minX, last.rect.minX) {
+            return first.index
+        }
         return track.indices.dropFirst().first { index in
             let a = track[index - 1].rect, b = track[index].rect
             return sideways ? moved(a.minX, b.minX) : moved(a.minY, b.minY)
@@ -202,9 +233,19 @@ private final class CloudFrames: NSObject {
     /// Frames `name` still moved on after the keyboard stopped: a late snap.
     func lateMoves(_ name: String) -> Int {
         guard let motion = keyboardMotion else { return 0 }
-        let track = track(name)
-        return track.indices.dropFirst().filter { index in
-            track[index].index > motion.upperBound + 1 && moved(track[index - 1].rect.minY, track[index].rect.minY)
+        let positions = track(name).map { (index: $0.index, keyboard: frames[$0.index].keyboard, y: $0.rect.minY) }
+        return Self.lateMoves(positions, after: motion.upperBound)
+    }
+
+    /// The keyboard's last 0.49 pt can carry a button 0.51 pt on the same
+    /// curve. Measure the movement left over once the keyboard's share is
+    /// taken out. Once it stops, the whole step counts as before.
+    static func lateMoves(_ positions: [(index: Int, keyboard: CGFloat, y: CGFloat)], after end: Int) -> Int {
+        guard let first = positions.first, let last = positions.last else { return 0 }
+        let travel = last.keyboard - first.keyboard
+        let scale = abs(travel) > 10 ? (last.y - first.y) / travel : 0
+        return zip(positions, positions.dropFirst()).filter { a, b in
+            b.index > end + 1 && abs((b.y - a.y) - (b.keyboard - a.keyboard) * scale) > 0.5
         }.count
     }
 
@@ -335,7 +376,7 @@ final class HostedCloudSignInMotionTests: XCTestCase {
     private func context() -> AppContext {
         let account = AccountController(
             serverConfig: ServerConfig(storage: InMemoryKeyValueStore()), clientID: "ios/test",
-            credentialStore: InMemoryCredentialStore(), storeDirectory: nil,
+            credentialStore: InMemoryCredentialStore(), storeDirectory: nil, cloudDirectory: .hosted(),
             rnServerImport: { .confirmed(ServerConfig.defaultServerURL) })
         return AppContext(account: account, variant: .preview, version: "test")
     }
@@ -363,10 +404,40 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         return (window, navigation)
     }
 
+    /// Your servers with one server, acme at `origin`, signed in over `http`, its
+    /// member nameless: a tap on its row goes on to Create your profile.
+    private func listing(_ origin: String, http: SignInHTTP) async throws -> (CloudServerRow, AppContext, UIWindow, CloudNavigationController) {
+        let context = context()
+        let daemon = NamelessDaemon()
+        CloudScreens.driver(for: context).makeFlow = { try ServerSignInFlow.cloud($0, http: http, makeTransport: { _ in daemon }) }
+        await http.answer("GET /v1/me", 200, #"{"account":{"id":"a1"}}"#)
+        await http.answer("GET /v1/servers", 200, #"{"account":{"id":"a1"},"servers":[{"id":"s1","name":"acme","url":"\#(origin)/","role":"member"}]}"#)
+        let connect = try await signedIn(context, http)
+        let (window, navigation) = try await present(connect)
+        _ = try await until { connect.sections.first?.rows["s1"] != nil }
+        try await settle(navigation)
+        return (try XCTUnwrap(connect.sections.first?.rows["s1"]), context, window, navigation)
+    }
+
+    /// Your servers, for an account of `http`'s kept until the test ends.
+    private func signedIn(_ context: AppContext, _ http: any HTTPTransport) async throws -> ServersViewController {
+        let entry = try await XCTUnwrap(context.account.cloudDirectory).keep(CloudAccount.preview(token: "account", refreshToken: "r1", http: http))
+        addTeardownBlock { @MainActor in try? await context.account.signOutCloud(entry) }
+        return ServersViewController(context: context)
+    }
+
     /// Settled: no transition, and the keyboard where it is going.
     private func settle(_ navigation: UINavigationController) async throws {
         _ = try await until { navigation.transitionCoordinator == nil }
         try await Task.sleep(for: .milliseconds(700))
+    }
+
+    /// For tests starting *after* a transition, insist on the requested
+    /// keyboard state before changing any of the content being measured.
+    private func settle(_ frames: CloudFrames, on step: CloudStageViewController, keyboardUp: Bool = true,
+                        file: StaticString = #filePath, line: UInt = #line) async throws {
+        let ready = try await until { frames.settled(step, keyboardUp: keyboardUp) }
+        XCTAssertTrue(ready, "step did not settle with keyboard \(keyboardUp ? "up" : "down")", file: file, line: line)
     }
 
     private func stepViews(_ step: @escaping () -> CloudStageViewController?) -> [String: () -> UIView?] {
@@ -391,6 +462,17 @@ final class HostedCloudSignInMotionTests: XCTestCase {
     }
 
     // MARK: The keyboard
+
+    func testTheLastFractionOfKeyboardTravelIsNotALateSnap() {
+        // The last step on an iPhone 17 Pro. The primary travels slightly
+        // farther than the keyboard, then both stop in the same frame.
+        let positions: [(index: Int, keyboard: CGFloat, y: CGFloat)] = [
+            (0, 874, 774), (1, 574.4, 460.47), (2, 573.9, 459.94),
+            (3, 573.49, 459.51), (4, 573, 459), (5, 573, 459),
+        ]
+        XCTAssertEqual(CloudFrames.lateMoves(positions, after: 1), 0)
+        XCTAssertEqual(CloudFrames.lateMoves(positions + [(6, 573, 458.49)], after: 1), 1)
+    }
 
     /// Continue with email: the address step comes in with its keyboard.
     /// The keyboard starts with the push, not after it, and the step rides
@@ -417,6 +499,66 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         XCTAssertLessThanOrEqual(step.primary.convert(step.primary.bounds, to: window).maxY, (frames.frames.last?.keyboard ?? 0) - 15, "Send code stays above the keyboard and its accessory row")
     }
 
+    /// `step`'s keyboard put away by `field` and brought back: what sits
+    /// over its title (`art`) never goes or comes. It is drawn, opaque, on
+    /// every frame, and keeps its place over the title, the two moving as
+    /// one, so nothing jumps (Kirill, 2026-12-15).
+    private func assertArtStays(_ step: CloudStageViewController, art: UIView, field: UITextField, window: UIWindow,
+                                navigation: UINavigationController, name: String) async throws {
+        var views = stepViews { step }
+        views["art"] = { art }
+        let moves: [(String, () -> Void)] = [
+            ("\(name)-keyboard-down", { window.endEditing(true) }),
+            ("\(name)-keyboard-up", { field.becomeFirstResponder() }),
+        ]
+        for (index, (name, move)) in moves.enumerated() {
+            let frames = CloudFrames(window: window, navigation: navigation, views: views)
+            try await settle(frames, on: step, keyboardUp: index == 0)
+            await frames.sample(seconds: 1.2) { move() }
+            try requireKeyboard(frames)
+            frames.attachStrip(name, to: self)
+            let names = ["art", "title", "primary"]
+            XCTAssertNotNil(frames.keyboardMotion, "\(name): the keyboard moved\n" + frames.log(names))
+            XCTAssertEqual(frames.track("art").count, frames.frames.count, "\(name): the art is drawn on every frame\n" + frames.log(names))
+            XCTAssertEqual(frames.frames.compactMap { $0.opacities["art"] }.min() ?? 0, 1, "\(name): the art never fades")
+            let gaps = zip(frames.track("art"), frames.track("title")).map { $1.rect.minY - $0.rect.minY }
+            XCTAssertLessThanOrEqual((gaps.max() ?? 0) - (gaps.min() ?? 0), 0.5, "\(name): the art and the title move as one\n" + frames.log(names))
+            for part in ["art", "title", "primary"] {
+                XCTAssertEqual(frames.reversals(part), 0, "\(name): \(part) never turns back\n" + frames.log(names))
+            }
+            try await settle(navigation)
+        }
+    }
+
+    /// The address step's scene stays as its keyboard goes and comes.
+    func testTheSceneStaysOverTheTitleAsTheKeyboardGoesAndComes() async throws {
+        let welcome = CloudWelcomeViewController(context: context())
+        welcome.http = SignInHTTP()
+        let (window, navigation) = try await present(welcome)
+        try await settle(navigation)
+        welcome.email.tapped()
+        try await settle(navigation)
+        let address = try XCTUnwrap(navigation.topViewController as? CloudEmailViewController)
+        try await assertArtStays(address, art: try XCTUnwrap(address.art), field: address.field.text, window: window, navigation: navigation, name: "email")
+    }
+
+    /// Create your profile's picture, its placeholder until one is
+    /// chosen, stays as its keyboard goes and comes.
+    func testTheProfilesPictureStaysOverTheTitleAsTheKeyboardGoesAndComes() async throws {
+        let origin = HappyCloud.server(named: "acme")
+        let http = SignInHTTP()
+        await http.answer("GET /v0/authentication", 200, #"{"authenticated":true,"userId":null,"methods":[]}"#)
+        await http.answer("POST /v1/servers/s1/token", 200, #"{"access_token":"\#(accessToken(for: origin + "/"))","token_type":"Bearer","expires_in":3600}"#)
+        let (row, context, window, navigation) = try await listing(origin, http: http)
+        row.tapped()
+        _ = try await until { navigation.topViewController is CloudProfileViewController }
+        try await settle(navigation)
+        let profile = try XCTUnwrap(navigation.topViewController as? CloudProfileViewController)
+        let field = try XCTUnwrap(profile.typingField)
+        XCTAssertTrue(field.isFirstResponder)
+        try await assertArtStays(profile, art: profile.picture.avatar, field: field, window: window, navigation: navigation, name: "profile")
+    }
+
     /// Send code: the code step comes in over the keyboard already up; the
     /// keyboard never goes down on the way, only changes to digits, and
     /// the step's buttons ride its change. Change email goes back the same
@@ -435,6 +577,7 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         address.edited()
 
         let code = CloudFrames(window: window, navigation: navigation, views: stepViews { navigation.topViewController as? CloudEmailCodeViewController })
+        try await settle(code, on: address)
         await code.sample(seconds: 1.4) {
             address.primary.tapped()
             _ = try? await until { navigation.topViewController is CloudEmailCodeViewController }
@@ -488,14 +631,14 @@ final class HostedCloudSignInMotionTests: XCTestCase {
     func testTheProfileComesInWithItsKeyboard() async throws {
         let origin = HappyCloud.server(named: "acme")
         let http = SignInHTTP()
-        await http.answer("POST /v1/servers/s1/token", 200, #"{"access_token":"\#(accessToken(for: origin + "/"))","token_type":"Bearer","expires_in":3600}"#)
         await http.answer("GET /v0/authentication", 200, #"{"authenticated":true,"userId":null,"methods":[]}"#)
-        let connecting = CloudConnectingViewController(context: context(), account: CloudAccount.preview(token: "account", http: http),
-                                                       server: CloudServer(id: "s1", name: "acme", url: origin + "/", role: .member), startsAtOnce: false)
-        let daemon = NamelessDaemon()
-        connecting.makeFlow = { try ServerSignInFlow.cloud($0, http: http, makeTransport: { _ in daemon }) }
-        let (window, navigation) = try await present(connecting)
+        let (row, context, window, navigation) = try await listing(origin, http: http)
+        // No token at first: Connecting stays, failed, with Try Again.
+        row.tapped()
+        _ = try await until { (navigation.topViewController as? CloudConnectingViewController)?.secondary?.isHidden == false }
         try await settle(navigation)
+        let connecting = try XCTUnwrap(navigation.topViewController as? CloudConnectingViewController)
+        await http.answer("POST /v1/servers/s1/token", 200, #"{"access_token":"\#(accessToken(for: origin + "/"))","token_type":"Bearer","expires_in":3600}"#)
         let frames = CloudFrames(window: window, navigation: navigation, views: stepViews { navigation.topViewController as? CloudProfileViewController })
         await frames.sample(seconds: 1.6) {
             connecting.primary.tapped()
@@ -531,6 +674,7 @@ final class HostedCloudSignInMotionTests: XCTestCase {
                 try await settle(navigation)
             }
             let frames = CloudFrames(window: window, navigation: navigation, views: stepViews { address })
+            try await settle(frames, on: address, keyboardUp: keyboardUp)
             await frames.sample(seconds: 0.4) {
                 for line in [Strings.CloudEmail.invalidEmail, Strings.CloudEmail.failure(CloudAccountError.refused(status: 400, code: "unsupported_provider", message: nil)), "", Strings.CloudEmail.emailMissing] {
                     address.say(line.isEmpty ? nil : line)
@@ -562,6 +706,7 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         var views = stepViews { step }
         views["change"] = { step.change }
         let frames = CloudFrames(window: window, navigation: navigation, views: views)
+        try await settle(frames, on: step)
         var shown: [CGRect] = []
         await frames.sample(seconds: 0.4) {
             for line in [Strings.CloudEmail.failure(CloudAccountError.refused(status: 400, code: "invalid_code", message: nil)),
@@ -587,12 +732,13 @@ final class HostedCloudSignInMotionTests: XCTestCase {
     /// Bootstrap a server: Checking…, available, taken, and the rule a
     /// name breaks (two lines) under the field move nothing.
     func testTheServerNamesHintMovesNothing() async throws {
-        let create = CloudCreateViewController(context: context(), account: CloudAccount.preview(token: "account", http: SignInHTTP()), first: true)
+        let create = CloudCreateViewController(context: context(), first: true)
         let (window, navigation) = try await present(create)
         try await settle(navigation)
         var views = stepViews { create }
         views["field"] = { create.field }
         let frames = CloudFrames(window: window, navigation: navigation, views: views)
+        try await settle(frames, on: create)
         await frames.sample(seconds: 0.4) {
             for line in [Strings.CloudConnect.checking, Strings.CloudConnect.available("acme"),
                          Strings.CloudConnect.unavailable(.taken, name: "acme") ?? "", Strings.CloudConnect.invalidName, ""] {
@@ -616,6 +762,7 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         var views = stepViews { profile }
         views["avatar"] = { profile.picture.avatar }
         let frames = CloudFrames(window: window, navigation: navigation, views: views)
+        try await settle(frames, on: profile)
         await frames.sample(seconds: 0.4) {
             for line in [Strings.CloudConnect.nameFailed, ""] {
                 profile.warn(line)
@@ -654,54 +801,58 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         }
     }
 
-    /// Join a server: the list arriving where the spinner was, a join's
-    /// failure and Continue coming move nothing above them.
-    func testTheServersListMovesNothingAbove() async throws {
-        let http = SignInHTTP()
-        await http.answer("GET /v1/servers", 200, #"{"servers":[{"id":"s1","name":"acme","url":"","role":"owner"},{"id":"s2","name":"globex","url":"","role":"member"}]}"#)
-        let gate = AsyncGate()
-        let account = CloudAccount.preview(token: "account", http: http)
-        let servers = CloudServersViewController(context: context(), account: account) {
-            await gate.wait()
-            return try await account.servers()
+    /// Your servers: what an account's list turns out to be (servers, none, or
+    /// one that can't be read) moves neither the button nor ⋯; servers
+    /// arriving where the spinner was move nothing above them.
+    func testAListArrivingMovesNoButtonAndNothingAbove() async throws {
+        let answers = [
+            ("servers", 200, #"{"account":{"id":"a1"},"servers":[{"id":"s1","name":"acme","url":"","role":"owner"},{"id":"s2","name":"globex","url":"","role":"member"}]}"#),
+            ("empty", 200, #"{"account":{"id":"a1"},"servers":[]}"#),
+            ("failed", 503, "{}"),
+        ]
+        for (name, status, body) in answers {
+            let http = SignInHTTP()
+            await http.answer("GET /v1/me", 200, #"{"account":{"id":"a1"}}"#)
+            await http.answer("GET /v1/servers", status, body)
+            let gate = AsyncGate()
+            let connect = try await signedIn(context(), GatedHTTP(base: http, gate: gate))
+            let (window, navigation) = try await present(connect)
+            try await settle(navigation)
+            XCTAssertFalse(connect.isEmpty, "loading is never no servers")
+            func title(in view: UIView) -> UIView? { view.accessibilityIdentifier == "servers-title" ? view : view.subviews.lazy.compactMap { title(in: $0) }.first }
+            let frames = CloudFrames(window: window, navigation: navigation, views: [
+                "title": { title(in: connect.view) }, "card": { connect.sections.first }, "create": { connect.primary }, "here": { connect.secondary },
+            ])
+            await frames.sample(seconds: 0.6) {
+                await gate.open()
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+            XCTAssertEqual(connect.isEmpty, name == "empty", name)
+            frames.attachStrip("servers-\(name)", to: self)
+            for part in ["create", "here"] { XCTAssertLessThanOrEqual(frames.drift(part), 0.5, "\(part) stays put, \(name)\n" + frames.log(["title", part])) }
+            // The line under the title goes with none to open.
+            guard name != "empty" else { continue }
+            for part in ["title", "card"] { XCTAssertLessThanOrEqual(frames.topDrift(part), 0.5, "\(part)'s top stays put, \(name)\n" + frames.log(["title", "card"])) }
         }
-        let (window, navigation) = try await present(servers)
-        try await settle(navigation)
-        var views = stepViews { servers }
-        views["create"] = { servers.create }
-        let frames = CloudFrames(window: window, navigation: navigation, views: views)
-        await frames.sample(seconds: 0.6) {
-            await gate.open()
-            try? await Task.sleep(for: .milliseconds(400))
-            servers.warn(Strings.ServerSignIn.nameNeeded)
-            servers.relayout()
-            try? await Task.sleep(for: .milliseconds(300))
-            servers.warn(nil)
-            servers.primary.isHidden = false
-            servers.relayout()
-        }
-        frames.attachStrip("servers-list", to: self)
-        print(frames.summary("servers-list", ["title", "content", "primary"]))
-        for name in ["title", "body", "content"] {
-            XCTAssertLessThanOrEqual(frames.topDrift(name), 0.5, "\(name)'s top stays put\n" + frames.log(["title", "content", "create", "primary"]))
-        }
-        XCTAssertLessThanOrEqual(frames.drift("primary"), 0.5, "Continue comes where its room was\n" + frames.log(["title", "content", "create", "primary"]))
     }
 
     // MARK: The stack
 
     /// Signed in (the code here; Apple's, Google's and GitHub's end the same
-    /// way, `CloudScreens.signedIn`): the servers take the place of the
+    /// way, `CloudScreens.signedIn`): Your servers takes the place of the
     /// welcome and every step, wearing the flow's Close; the keyboard goes
     /// down with the push.
-    func testSignedInTheServersReplaceEverySignInStep() async throws {
+    func testSignedInYourServersReplacesEverySignInStep() async throws {
         let http = SignInHTTP()
         await http.answer("POST /v2/auth/email/start", 202, "{}")
         let pass = accessToken(for: HappyCloud.api + "/")
         await http.answer("POST /v2/auth/email/verify", 200, #"{"id_token":"\#(accessToken(for: "happy"))","expires_in":300}"#)
         await http.answer("POST /v1/session", 200, #"{"access_token":"\#(pass)","refresh_token":"ar1","expires_in":3600}"#)
-        await http.answer("GET /v1/servers", 200, #"{"servers":[{"id":"s1","name":"acme","url":"","role":"owner"}]}"#)
-        let welcome = CloudWelcomeViewController(context: context())
+        await http.answer("GET /v1/me", 200, #"{"account":{"id":"a1"}}"#)
+        await http.answer("GET /v1/servers", 200, #"{"account":{"id":"a1"},"servers":[{"id":"s1","name":"acme","url":"","role":"owner"}]}"#)
+        let context = context()
+        addTeardownBlock { @MainActor in for entry in context.account.cloudDirectory?.entries ?? [] { try? await context.account.signOutCloud(entry) } }
+        let welcome = CloudWelcomeViewController(context: context)
         welcome.http = http
         let (window, navigation) = try await present(welcome)
         let close = welcome.navigationItem.leftBarButtonItem
@@ -719,11 +870,11 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         await frames.sample(seconds: 1.4) {
             code.field.text.text = "123456"
             code.edited()
-            _ = try? await until { navigation.topViewController is CloudServersViewController }
+            _ = try? await until { navigation.topViewController is ServersViewController }
         }
         frames.attachStrip("verified", to: self)
         print(frames.summary("verified", moving: "code", []))
-        XCTAssertTrue(navigation.topViewController is CloudServersViewController)
+        XCTAssertTrue(navigation.topViewController is ServersViewController)
         XCTAssertEqual(navigation.viewControllers.count, 1, "nothing to go back to: no welcome, no email steps")
         XCTAssertTrue(navigation.topViewController?.navigationItem.leftBarButtonItem === close, "the flow's Close came with it")
         XCTAssertTrue(frames.keyboardStartsWith("code"), "the keyboard goes down with the push\n" + frames.log(["code"]))
@@ -736,16 +887,12 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         let http = SignInHTTP()
         await http.answer("POST /v1/servers/s1/token", 200, #"{"access_token":"\#(accessToken(for: origin + "/"))","token_type":"Bearer","expires_in":3600}"#)
         await http.answer("GET /v0/authentication", 200, #"{"authenticated":true,"userId":null,"methods":[]}"#)
-        let connecting = CloudConnectingViewController(context: context(), account: CloudAccount.preview(token: "account", http: http),
-                                                       server: CloudServer(id: "s1", name: "acme", url: origin + "/", role: .member), startsAtOnce: false)
-        let daemon = NamelessDaemon()
-        connecting.makeFlow = { try ServerSignInFlow.cloud($0, http: http, makeTransport: { _ in daemon }) }
-        let (window, navigation) = try await present(connecting)
-        try await settle(navigation)
-        connecting.primary.tapped()
+        let (row, context, window, navigation) = try await listing(origin, http: http)
+        row.tapped()
         _ = try await until { navigation.topViewController is CloudProfileViewController }
         try await settle(navigation)
         let profile = try XCTUnwrap(navigation.topViewController as? CloudProfileViewController)
+        let connecting = try XCTUnwrap(navigation.viewControllers.first { $0 is CloudConnectingViewController })
         await http.answer("GET /v0/authentication", 200, #"{"authenticated":true,"userId":"u1","methods":[]}"#)
         let frames = CloudFrames(window: window, navigation: navigation, views: ["profile": { profile.view }])
         await frames.sample(seconds: 1.0) {
@@ -755,7 +902,17 @@ final class HostedCloudSignInMotionTests: XCTestCase {
         frames.attachStrip("profile-saved", to: self)
         print(frames.summary("profile-saved", []))
         XCTAssertFalse(frames.frames.contains { $0.top === connecting }, "never back on Connecting")
-        XCTAssertEqual(connecting.context.account.agentConnections.accounts.count, 1, "the server is kept")
+        XCTAssertEqual(context.account.agentConnections.accounts.count, 1, "the server is kept")
+    }
+}
+
+/// `base`, its account's servers held at `gate`.
+private struct GatedHTTP: HTTPTransport {
+    let base: SignInHTTP
+    let gate: AsyncGate
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        if request.url.path == "/v1/servers" { await gate.wait() }
+        return try await base.send(request)
     }
 }
 

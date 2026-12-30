@@ -87,14 +87,17 @@ final class PushNotificationRoutingTests: XCTestCase {
 
     func testResponsesAreHandledOnceAndOnlyForTheDefaultAction() {
         var filter = NotificationResponseFilter()
-        XCTAssertTrue(filter.shouldRoute(requestIdentifier: "a", isDefaultAction: true))
-        XCTAssertFalse(filter.shouldRoute(requestIdentifier: "a", isDefaultAction: true))
-        XCTAssertFalse(filter.shouldRoute(requestIdentifier: "b", isDefaultAction: false))
+        let delivered = Date(timeIntervalSince1970: 100)
+        XCTAssertTrue(filter.shouldRoute(requestIdentifier: "a", delivered: delivered, isDefaultAction: true))
+        XCTAssertFalse(filter.shouldRoute(requestIdentifier: "a", delivered: delivered, isDefaultAction: true))
+        XCTAssertFalse(filter.shouldRoute(requestIdentifier: "b", delivered: delivered, isDefaultAction: false))
         // A dismissed request stays handled.
-        XCTAssertFalse(filter.shouldRoute(requestIdentifier: "b", isDefaultAction: true))
+        XCTAssertFalse(filter.shouldRoute(requestIdentifier: "b", delivered: delivered, isDefaultAction: true))
     }
 
     func testForegroundOnlyBadgesAndLists() {
+        XCTAssertEqual(NotificationPresentation.forApp(active: true, timeSensitive: true), .init(banner: true, list: true, sound: false, badge: true))
+        XCTAssertEqual(NotificationPresentation.forApp(active: false, timeSensitive: true), .init(banner: true, list: true, sound: true, badge: true))
         XCTAssertEqual(NotificationPresentation.forApp(active: true), .init(banner: false, list: true, sound: false, badge: true))
         XCTAssertEqual(NotificationPresentation.forApp(active: false), .init(banner: true, list: true, sound: true, badge: true))
     }

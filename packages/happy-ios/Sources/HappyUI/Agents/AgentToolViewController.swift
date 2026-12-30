@@ -32,10 +32,8 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
     private weak var fileScreen: AgentToolViewController?
 
     private(set) var tool: ChatItem.Tool
-    private var full: (arguments: JSONValue?, result: JSONValue?)?
+    private var full: ToolDetail?
     private var reading: Task<Void, Never>?
-    /// The status the whole call was read at, once.
-    private var readAt: String?
     private var diffExpanded: [Int: Set<Int>] = [:]
     private var measuring = false
     private var needsMeasure = false
@@ -66,7 +64,7 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
     override func viewDidLoad() {
         super.viewDidLoad()
         followsTextSize()
-        view.backgroundColor = UIColor(Palette.groupedBackground)
+        view.backgroundColor = UIColor(Palette.groupedGround)
         view.accessibilityIdentifier = "agent-tool"
         minimalBackButton()
         navigationItem.largeTitleDisplayMode = .never
@@ -95,9 +93,10 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         scrollView.frame = view.bounds
+        placeCanvas()
         let text = view.traitCollection.textEnvironment
-        if view.bounds.width != lastLayoutWidth || text != lastLayoutText {
-            lastLayoutWidth = view.bounds.width
+        if contentFrame.width != lastLayoutWidth || text != lastLayoutText {
+            lastLayoutWidth = contentFrame.width
             lastLayoutText = text
             scheduleMeasure()
         }
@@ -105,9 +104,23 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
 
     // MARK: Data
 
+    /// A replacement or deletion removed this call. Remove just the call
+    /// and its file from the stack, preserving any unrelated screen above.
+    func callRemoved() {
+        reading?.cancel()
+        fileScreen?.reading?.cancel()
+        guard let navigation = navigationController else { return }
+        let remaining = navigation.viewControllers.filter { $0 !== self && $0 !== fileScreen }
+        guard !remaining.isEmpty else { return }
+        navigation.setViewControllers(remaining, animated: false)
+    }
+
     /// The call as the chat holds it now.
     func update(_ tool: ChatItem.Tool) {
         guard tool != self.tool else { return }
+        reading?.cancel()
+        reading = nil
+        full = nil
         self.tool = tool
         fileScreen?.update(tool)
         updateTitle()
@@ -115,20 +128,17 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
         scheduleMeasure()
     }
 
-    private var detail: ToolDetail { ToolDetail(tool, full: full) }
+    private var detail: ToolDetail { full ?? ToolDetail(tool) }
 
-    /// Once the call has finished, read it whole when the transcript
-    /// left its data out or cut it.
+    /// Read a projected call here, or a finished call whose data was cut.
     private func readWholeIfNeeded() {
-        guard reading == nil, readAt == nil, ToolDetail(tool).wantsFullData else { return }
-        readAt = tool.status
+        guard reading == nil, full == nil, ToolDetail(tool).wantsFullData else { return }
         let conversation = conversation
-        let callId = tool.callId
-        reading = Task { [weak self] in
-            let whole = await conversation.fullToolCall(callId)
+        reading = Task { [weak self, tool] in
+            let whole = await conversation.fullToolCall(tool)
             guard let self, !Task.isCancelled else { return }
             reading = nil
-            if let whole { full = whole }
+            full = whole
             scheduleMeasure()
         }
         scheduleMeasure()
@@ -151,8 +161,14 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
         traitCollection.horizontalSizeClass == .regular ? LegacyChatScreenLayout.Metrics.regularMaxContentWidth : .greatestFiniteMagnitude
     }
 
+    /// The screen less the safe area's sides, such as an iPhone Duo's
+    /// vertical bar: the content is planned at its width and placed in it.
+    private var contentFrame: CGRect {
+        LayoutInsets(view.safeAreaInsets).sides(of: view.bounds.size)
+    }
+
     private func scheduleMeasure() {
-        guard isViewLoaded, view.bounds.width > 0 else { return }
+        guard isViewLoaded, contentFrame.width > 0 else { return }
         guard !measuring else {
             needsMeasure = true
             return
@@ -162,7 +178,7 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
             callId: tool.callId, detail: detail, loading: reading != nil, focusFile: focusFile, diffExpanded: diffExpanded,
             maxContentWidth: maxContentWidth, text: ChatRowText(environment: view.traitCollection.textEnvironment, words: .english), render: render
         )
-        let width = view.bounds.width
+        let width = contentFrame.width
         let measurer = self.measurer
         Task { [weak self] in
             let plan = await measurer.plan(input, width: width)
@@ -171,21 +187,29 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
             if needsMeasure {
                 needsMeasure = false
                 scheduleMeasure()
+                return
             }
-            guard width == view.bounds.width, input.text.environment == view.traitCollection.textEnvironment, !input.render.isClosed else { return }
+            guard width == contentFrame.width, input.text.environment == view.traitCollection.textEnvironment, !input.render.isClosed else { return }
             show(plan)
         }
     }
 
     private func show(_ plan: ChatRowPlan) {
-        canvas.frame = CGRect(origin: .zero, size: plan.size)
+        canvas.frame = CGRect(origin: CGPoint(x: contentFrame.minX, y: 0), size: plan.size)
         canvas.apply(plan)
         scrollView.contentSize = plan.size
-        canvas.visibleRect = scrollView.bounds
+        canvas.visibleRect = scrollView.convert(scrollView.bounds, to: canvas)
+    }
+
+    /// Keeps the content beside the safe area's sides when they move
+    /// without changing its width.
+    private func placeCanvas() {
+        canvas.frame.origin.x = contentFrame.minX
+        canvas.visibleRect = scrollView.convert(scrollView.bounds, to: canvas)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        canvas.visibleRect = scrollView.bounds
+        canvas.visibleRect = scrollView.convert(scrollView.bounds, to: canvas)
     }
 
     // MARK: Touches
@@ -218,6 +242,7 @@ final class AgentToolViewController: UIViewController, UIScrollViewDelegate, UIG
             scheduleMeasure()
         case .openMessageFile(_, let file):
             let screen = AgentToolViewController(session: session, conversation: conversation, agentId: agentId, tool: tool, focusFile: file)
+            screen.full = full
             fileScreen = screen
             navigationController?.pushViewController(screen, animated: true)
         case .openURL(let link):

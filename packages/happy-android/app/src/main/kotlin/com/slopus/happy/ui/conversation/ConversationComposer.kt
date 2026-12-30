@@ -17,7 +17,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.slopus.happy.ui.components.rememberHoistedTextFieldState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import android.net.Uri
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -26,8 +25,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -44,11 +50,15 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +69,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
@@ -78,7 +89,6 @@ import com.slopus.happy.R
 import com.slopus.happy.attachments.AttachmentPreview
 import com.slopus.happy.attachments.PendingPicture
 import com.slopus.happy.conversation.AccountUsage
-import com.slopus.happy.conversation.ContextGauge
 import com.slopus.happy.conversation.ConversationState
 import com.slopus.happy.conversation.InlinePictures
 import com.slopus.happy.conversation.Mode
@@ -112,6 +122,8 @@ import com.slopus.happy.ui.components.glass
 import com.slopus.happy.ui.components.rememberGlassBlur
 import com.slopus.happy.ui.components.rememberReduceMotion
 import com.slopus.happy.ui.theme.HappyTheme
+import com.slopus.happy.ui.layout.LocalWindowLayout
+import com.slopus.happy.ui.layout.contentMaxWidth
 import com.slopus.happy.text.pluralResource
 import java.io.File
 
@@ -138,7 +150,15 @@ object ConversationComposerSpec {
     val rest = 48.dp
     val restCorner = 24.dp
     val openCorner = 28.dp
-    val margin = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    /**
+     * In from the column's edges on each side: the pill's, its suggestions'
+     * and the forms tray's ([com.slopus.happy.ui.forms.FormTray]), so all
+     * three share one pair of edges.
+     */
+    val inset = 12.dp
+    /** The open card's shape, which the forms tray's card wears too. */
+    val cardShape = RoundedCornerShape(openCorner)
+    val margin = PaddingValues(horizontal = inset, vertical = 8.dp)
     val fieldPadding = 16.dp
     /** Above and below the field's words. */
     val fieldVertical = 12.dp
@@ -163,7 +183,6 @@ private object Slot {
     const val LABEL = "label"
     const val PRIMARY = "primary"
     const val EXPAND = "expand"
-    const val METER = "meter"
 }
 
 /**
@@ -191,16 +210,17 @@ private object Slot {
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ConversationComposer(
-    state: ConversationState,
+    /** Null for a conversation between people: no agent status, model, effort, or context meter. */
+    state: ConversationState?,
     text: String,
     onTextChange: (String) -> Unit,
-    onSend: (String, List<AttachmentPreview>) -> Boolean,
+    onSend: suspend (String, List<AttachmentPreview>) -> Boolean,
     onSent: () -> Unit,
-    onStop: () -> Unit,
-    onModeChange: (Mode) -> Unit,
+    onStop: () -> Unit = {},
+    onModeChange: (Mode) -> Unit = {},
     modifier: Modifier = Modifier,
     /** [onSend] with gallery photos still being read; null reads them before they go. */
-    onSendPending: ((String, List<AttachmentPreview>, List<PendingPicture>) -> Boolean)? = null,
+    onSendPending: (suspend (String, List<AttachmentPreview>, List<PendingPicture>) -> Boolean)? = null,
     backdrop: GlassSource? = null,
     pictures: ImagePicker? = rememberComposerImages(enabled = true),
     /** "+"'s sheet is up as the composer first shows. */
@@ -227,19 +247,32 @@ internal fun ConversationComposer(
     barFoot: Dp? = null,
     /** The agent's workspace: the attach sheet's File tab can name one of its files. */
     workspace: com.slopus.happy.ui.files.WorkspaceSource? = null,
+    placeholder: String = stringResource(R.string.session_input_placeholder),
+    /** The model, effort and permission chips and their picker; an automaton's are its own settings, never a message's. */
+    choosesMode: Boolean = true,
+    attachments: ComposerAttachmentBridge? = null,
+    extraContent: Boolean = false,
+    showAttach: Boolean = true,
+    savingEdit: Boolean = false,
+    /** The emoji and sticker panel the smiley beside [+] opens ([com.slopus.happy.ui.stickers.ComposerPanel]); null has no smiley. */
+    panel: com.slopus.happy.ui.stickers.ComposerPanel? = null,
 ) {
     RecomposeProbe.mark(ConversationScreenTags.PROBE_COMPOSER)
     val colors = HappyTheme.colors
-    val attached = pictures?.images.orEmpty()
+    val attached = attachments?.items?.map { it.preview } ?: pictures?.images.orEmpty()
+    val transfers = attachments?.items?.associateBy { it.preview.id }.orEmpty()
+    val accepts = attachments?.accepts ?: AttachAccepts.Agent
+    val canPick = showAttach && (attachments == null || attached.size < accepts.maxItems)
     val strip = rememberPictureStrip(attached)
-    val hasContent = text.isNotBlank() || attached.isNotEmpty()
-    val primary = primaryActionOf(hasContent, state)
+    val hasContent = text.isNotBlank() || attached.isNotEmpty() || extraContent
+    val stopping = state?.stopping == true
+    val primary = if (state != null) primaryActionOf(hasContent, state) else if (hasContent && attachments?.ready != false) PrimaryAction.Send else PrimaryAction.Idle
     // A stop that failed shakes the button (desktop Shaker.tsx `shakerRef`, iOS `shakePrimary`).
     val stopShake = rememberShake()
     val wasStopping = remember { booleanArrayOf(false) }
-    LaunchedEffect(state.stopping, state.alert) {
-        if (wasStopping[0] && !state.stopping && state.alert != null) stopShake.shake()
-        wasStopping[0] = state.stopping
+    LaunchedEffect(stopping, state?.alert) {
+        if (wasStopping[0] && !stopping && state?.alert != null) stopShake.shake()
+        wasStopping[0] = stopping
     }
     // The field's own words and selection; text set from outside puts the cursor at its end, or where focus asks.
     // Saved, so a rotation or a return from process death keeps the caret where it was.
@@ -280,13 +313,41 @@ internal fun ConversationComposer(
     // A picture on the clipboard offers Paste in the field's menu and attaches (iOS AgentInputTextView), as
     // one a keyboard inserts does. The picture is what was meant, not the name or address it often carries
     // as text too; copied text alone pastes as words.
+    val latestAttachments by rememberUpdatedState(attachments)
     val receivePictures = remember(pictures) {
         ReceiveContentListener { content ->
-            if (pictures == null || !content.hasMediaType(MediaType.Image)) return@ReceiveContentListener content
+            val paste = latestAttachments?.onPaste ?: pictures?.let { picker -> { uris: List<android.net.Uri> -> picker.receive(uris) } }
+            if (paste == null || !content.hasMediaType(MediaType.Image)) return@ReceiveContentListener content
             val clip = content.clipEntry.clipData
-            pictures.receive((0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri })
+            paste((0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri })
             null
         }
+    }
+    if (panel != null) DisposableEffect(panel, field, focus, keyboard) {
+        val typing = object : com.slopus.happy.ui.stickers.PanelField {
+            override fun insert(emoji: String) = field.edit {
+                val at = selection
+                replace(at.min, at.max, emoji)
+                selection = TextRange(at.min + emoji.length)
+            }
+
+            override fun erase() {
+                val words = field.text.toString()
+                val mentions = com.slopus.happy.autocomplete.composerMentions(words).map { it.start until it.end }
+                val (from, to) = com.slopus.happy.stickers.EmojiKeyboard.erase(words, field.selection.min, field.selection.max, mentions) ?: return
+                field.edit {
+                    replace(from, to, "")
+                    selection = TextRange(from)
+                }
+            }
+
+            override fun type() {
+                focus.requestFocus()
+                keyboard?.show()
+            }
+        }
+        panel.field = typing
+        onDispose { if (panel.field === typing) panel.field = null }
     }
     // The field's width without the expand button, as last laid out: whether the words are past
     // the lines it shows is measured there, so the button taking its room never decides it.
@@ -309,23 +370,41 @@ internal fun ConversationComposer(
     }
 
     // The draft and what waits go together; new work keeps them until it is made.
+    val submissionScope = androidx.compose.runtime.rememberCoroutineScope()
+    var committing by remember { mutableStateOf(false) }
+    val latestText by rememberUpdatedState(text)
     fun submit(extra: List<AttachmentPreview> = emptyList(), pending: List<PendingPicture> = emptyList()) {
+        if (committing) return
         val sent = text
         val alone = attached.isEmpty() && extra.isEmpty() && pending.isEmpty()
-        val went = if (pending.isEmpty() || onSendPending == null) onSend(text, attached + extra) else onSendPending(text, attached + extra, pending)
-        if (went) {
-            if (alone && !reduceMotion) fly(sent)
-            pictures?.clear()
-            onSent()
-        } else if (extra.isNotEmpty()) {
-            pictures?.state?.images?.addAll(extra)
+        if (attachments != null && extra.isNotEmpty()) {
+            attachments.onAdd(extra, true)
+            return
+        }
+        val selected = attached.toList()
+        submissionScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            committing = true
+            try {
+                val went = if (pending.isEmpty() || onSendPending == null) onSend(sent, selected + extra) else onSendPending(sent, selected + extra, pending)
+                if (went) {
+                    if (alone && !reduceMotion) fly(sent)
+                    pictures?.state?.images?.removeAll(selected.toSet())
+                    if (latestText == sent) onSent()
+                } else if (extra.isNotEmpty()) {
+                    pictures?.state?.images?.addAll(extra)
+                }
+            } finally { committing = false }
         }
     }
+
+    val remove = attachments?.onRemove ?: { id: String -> pictures?.remove(id); Unit }
 
     // The sheet's confirmed picks wait here with the words, the keyboard up once it has gone.
     var attachedFocus by remember { mutableStateOf(false) }
 
-    val open = focused || text.isNotEmpty() || attached.isNotEmpty()
+    // With its panel up as with the keyboard, so it keeps its shape as they swap.
+    val paneled = panel != null && (panel.open || panel.typing)
+    val open = focused || paneled || text.isNotEmpty() || attached.isNotEmpty()
     val corner by animateDpAsState(
         if (open) ConversationComposerSpec.openCorner else ConversationComposerSpec.restCorner,
         if (reduceMotion) snap() else spring(stiffness = 700f),
@@ -339,14 +418,11 @@ internal fun ConversationComposer(
     val minimumField = lineHeight + 24.dp
     val minimumActions = maxOf(ConversationComposerSpec.rest, labelHeight + 24.dp)
     val minimumCompact = maxOf(minimumField, minimumActions)
-    // There is no meter while history is read, nor for new work before its first message: nothing to measure yet.
-    val gauge = if (state.loaded && state.created) ContextGauge.derive(state.catalog, state.context, state.mode ?: state.catalog?.defaults) else null
-    val warning = state.catalog?.let { catalog -> (state.mode ?: catalog.defaults)?.let { usage[it.providerId]?.warning } }
+    val warning = state?.takeIf { choosesMode }?.catalog?.let { catalog -> (state.mode ?: catalog.defaults)?.let { usage[it.providerId]?.warning } }
     ComposerViewport(
         minimumField + minimumActions + if (attached.isEmpty()) 0.dp else 76.dp,
         minimumCompact,
         modifier,
-        meter = gauge?.let { { ContextMeter(it) } },
         keep = barFoot?.let { it + ConversationComposerSpec.transcriptMin } ?: 0.dp,
     ) { compact ->
         // Telegram's expand: once the words scroll (past the card's eight lines, or the one row's one).
@@ -354,26 +430,26 @@ internal fun ConversationComposer(
         val words = field.text
         val width = fullWidth.intValue
         val expands = onExpand != null && width > 0 && words.isNotEmpty() &&
-            remember(words, width, bodyStyle) { measurer.measure(com.slopus.happy.autocomplete.shownDraft(words.toString()), bodyStyle, constraints = Constraints(maxWidth = width)).lineCount } > shownLines
+            remember(words, width, bodyStyle) { measurer.measure(com.slopus.happy.autocomplete.shownDraft(words.toString(), agents = true), bodyStyle, constraints = Constraints(maxWidth = width)).lineCount } > shownLines
         val showCount = compact && attached.isNotEmpty()
         val moreLabel = stringResource(R.string.conversation_composer_more) + if (showCount) ", " + pluralResource(R.plurals.conversation_attached_picture_count, attached.size, attached.size) else ""
         Column(
             Modifier
                 .fillMaxWidth()
-                .glass(backdrop, shape, GlassColors.of(colors.dark), blurs)
+                .glass(backdrop, shape, GlassColors.of(colors), blurs)
                 .clip(shape)
-                .animateContentSize(if (reduceMotion || compact) snap() else spring(stiffness = 700f))
                 .testTag(ConversationComposerTags.PILL),
         ) {
             PictureStripVisibility(attached.isNotEmpty() && !compact, immediate = compact) {
-                ComposerPictures(attached, strip, onRemove = { pictures?.remove(it) })
+                ComposerPictures(attached, strip, onRemove = remove, transfers = transfers, onRetry = attachments?.onRetry)
             }
-            ComposerLayout(open, compact, if (compact || !open) minimumCompact else minimumActions, fullWidth, lineHeight, compactLines) {
-                Box(Modifier.layoutId(Slot.MORE)) {
+            ComposerLayout(open, compact, if (compact || !open) minimumCompact else minimumActions, fullWidth, lineHeight, compactLines, still = reduceMotion || compact) {
+                Row(Modifier.layoutId(Slot.MORE), verticalAlignment = Alignment.CenterVertically) {
+                if (showAttach) Box {
                     IconButton(onClick = { picker = null; moreCenterY = anchor(0); if (showCount) menu = true else attaching = true }, modifier = Modifier.testTag(ConversationComposerTags.MORE)
                         .attachButton(plus)
                         .semantics { contentDescription = moreLabel }
-                        .onPlaced { anchors[0] = it }) {
+                        .onPlaced { anchors[0] = it }, enabled = canPick || showCount) {
                         BadgedBox(badge = {
                             if (showCount) Badge(containerColor = colors.text, contentColor = colors.surface) {
                                 Text(attached.size.toString(), Modifier.testTag(ConversationComposerTags.COUNT).clearAndSetSemantics {})
@@ -382,6 +458,9 @@ internal fun ConversationComposer(
                             Icon(MaterialSymbols.Add, contentDescription = null, tint = colors.text)
                         }
                     }
+                // No attach button (a message being edited): the words keep the pill's own inset at their start.
+                } else Box(Modifier.width(if (panel == null) ConversationComposerSpec.fieldPadding else 4.dp))
+                if (panel != null) SmileyButton(panel)
                 }
                 BasicTextField(
                     state = field,
@@ -395,7 +474,7 @@ internal fun ConversationComposer(
                         Box(Modifier.padding(vertical = ConversationComposerSpec.fieldVertical)) {
                             if (field.text.isEmpty()) {
                                 Text(
-                                    stringResource(R.string.session_input_placeholder),
+                                    placeholder,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.textSecondary,
                                     maxLines = 1,
@@ -409,12 +488,12 @@ internal fun ConversationComposer(
                         .focusRequester(focus)
                         .onFocusChanged { focused = it.isFocused }
                         .onPreviewKeyEvent { cursor?.onKey?.invoke(it) == true }
-                        .then(if (pictures != null) Modifier.contentReceiver(receivePictures) else Modifier)
+                        .then(if (pictures != null || attachments?.onPaste != null) Modifier.contentReceiver(receivePictures) else Modifier)
                         .onPlaced { fieldAt[0] = it }
                         .testTag(ConversationComposerTags.INPUT),
                 )
                 if (expands) ExpandButton(reduceMotion, Modifier.layoutId(Slot.EXPAND)) { onExpand?.invoke(field.selection) }
-                if (open) {
+                if (open && state != null && choosesMode) {
                     ConversationModelChips(
                         catalog = state.catalog,
                         mode = state.mode,
@@ -424,13 +503,13 @@ internal fun ConversationComposer(
                         modifier = Modifier.layoutId(Slot.LABEL),
                     )
                 }
-                val live = primary == PrimaryAction.Send || primary == PrimaryAction.Stop
+                val live = !committing && (primary == PrimaryAction.Send || primary == PrimaryAction.Stop)
                 Box(Modifier.layoutId(Slot.PRIMARY).padding(end = 6.dp).shake(stopShake)) {
                     FilledIconButton(
                         onClick = {
                             when (primary) {
                                 PrimaryAction.Send -> submit()
-                                PrimaryAction.Stop -> if (!state.stopping) onStop()
+                                PrimaryAction.Stop -> if (!stopping) onStop()
                                 else -> Unit
                             }
                         },
@@ -445,7 +524,7 @@ internal fun ConversationComposer(
                     ) {
                         // Send and Stop are one button changing its glyph (iOS AgentInputPrimaryGlyphMotion).
                         val glyph = when {
-                            state.stopping -> PrimaryGlyphKind.Busy
+                            stopping -> PrimaryGlyphKind.Busy
                             primary == PrimaryAction.Stop -> PrimaryGlyphKind.Stop
                             else -> PrimaryGlyphKind.Send
                         }
@@ -453,7 +532,10 @@ internal fun ConversationComposer(
                             when (shown) {
                                 PrimaryGlyphKind.Busy -> CircularProgressIndicator(Modifier.size(16.dp), color = colors.surface, strokeWidth = 2.dp)
                                 PrimaryGlyphKind.Stop -> Icon(MaterialSymbols.Stop, stringResource(R.string.conversation_stop), Modifier.size(20.dp))
-                                PrimaryGlyphKind.Send -> Icon(MaterialSymbols.ArrowUpward, stringResource(R.string.conversation_send), Modifier.size(20.dp))
+                                PrimaryGlyphKind.Send -> if (savingEdit) com.slopus.happy.ui.components.Icon(
+                                    com.slopus.happy.ui.components.Ionicon.Checkmark, 20.dp, colors.surface,
+                                    contentDescription = stringResource(R.string.common_save),
+                                ) else Icon(MaterialSymbols.ArrowUpward, stringResource(R.string.conversation_send), Modifier.size(20.dp))
                             }
                         }
                     }
@@ -470,8 +552,8 @@ internal fun ConversationComposer(
             modifier = Modifier.testTag(ConversationComposerTags.MENU),
         ) {
             LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
-                item { ComposerPictures(attached, strip, onRemove = { pictures?.remove(it) }) }
-                item {
+                item { ComposerPictures(attached, strip, onRemove = remove, transfers = transfers, onRetry = attachments?.onRetry) }
+                if (canPick) item {
                     HappyMenuItem(
                         label = stringResource(R.string.attach_title),
                         leading = { Icon(MaterialSymbols.Add, contentDescription = null, Modifier.size(MenuSpec.icon)) },
@@ -482,23 +564,24 @@ internal fun ConversationComposer(
             }
         }
         AttachSheet(
-            open = attaching,
-            accepts = AttachAccepts.Agent,
+            open = attaching && showAttach,
+            accepts = accepts,
             caption = text,
             onCaptionChange = onTextChange,
             onSend = { staged -> submit(staged) },
             onSendPending = onSendPending?.let { { staged, pending -> submit(staged, pending) } },
             onAttach = { staged ->
-                pictures?.state?.let { waiting -> waiting.images.addAll(staged.take(waiting.remaining.coerceAtLeast(0))) }
+                if (attachments != null) attachments.onAdd(staged, false)
+                else pictures?.state?.let { waiting -> waiting.images.addAll(staged.take(waiting.remaining.coerceAtLeast(0))) }
                 attachedFocus = true
             },
             onClosed = { attaching = false },
-            room = AttachAccepts.Agent.maxItems - attached.size,
+            room = accepts.maxItems - attached.size,
             button = plus,
             workspace = workspace,
-            takesPhotos = pictures != null,
+            takesPhotos = pictures != null || attachments != null,
         )
-        ModelPicker(
+        if (state != null && choosesMode) ModelPicker(
             open = picker,
             catalog = state.catalog,
             mode = state.mode,
@@ -510,8 +593,8 @@ internal fun ConversationComposer(
         )
         // The viewport subcomposes its content during measurement. Request
         // focus here, after its editor exists, rather than in the parent.
-        LaunchedEffect(state.composerFocus?.serial) {
-            val ask = state.composerFocus ?: return@LaunchedEffect
+        LaunchedEffect(state?.composerFocus?.serial) {
+            val ask = state?.composerFocus ?: return@LaunchedEffect
             field.edit { selection = TextRange(ask.cursor.coerceIn(0, length)) }
             focus.requestFocus()
             keyboard?.show()
@@ -537,6 +620,34 @@ internal fun ConversationComposer(
     }
 }
 
+/**
+ * The smiley, right after [+] in either shape of the composer: 40 by 48, its
+ * glyph 24. It opens the emoji and sticker panel in the keyboard's place,
+ * and with it up is a keyboard that brings the keyboard back, one fading
+ * into the other where it stands.
+ */
+@Composable
+private fun SmileyButton(panel: com.slopus.happy.ui.stickers.ComposerPanel) {
+    val label = stringResource(if (panel.open) R.string.stickers_keyboard else R.string.stickers_open)
+    Box(
+        Modifier
+            .size(width = 40.dp, height = ConversationComposerSpec.rest)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button) { if (panel.open) panel.type() else panel.open() }
+            .semantics { contentDescription = label }
+            .testTag(com.slopus.happy.ui.stickers.StickerPanelTags.SMILEY),
+        contentAlignment = Alignment.Center,
+    ) {
+        val keyboard by androidx.compose.animation.core.animateFloatAsState(
+            if (panel.open) 1f else 0f,
+            if (rememberReduceMotion()) snap() else androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.EaseInOut),
+            label = "smiley",
+        )
+        com.slopus.happy.ui.components.Icon(com.slopus.happy.ui.components.Ionicon.HappyOutline, 24.dp, HappyTheme.colors.text, Modifier.graphicsLayer { alpha = 1f - keyboard })
+        Icon(MaterialSymbols.Keyboard, contentDescription = null, tint = HappyTheme.colors.text, modifier = Modifier.graphicsLayer { alpha = keyboard })
+    }
+}
+
 /** The full-screen editor closed with the caret at [selection], the keyboard up if [focused]; [serial] tells one close from the next. */
 @androidx.compose.runtime.Immutable
 class ComposerReturn(val selection: TextRange, val focused: Boolean, val serial: Int)
@@ -544,7 +655,7 @@ class ComposerReturn(val selection: TextRange, val focused: Boolean, val serial:
 /**
  * The full-screen editor's button (iOS `expandButton`): send's size, centred
  * over send, as far in from the card's top as send is from its foot; its
- * glyph 18 in the text colour. It shows where it stands, fading in over 0.1 s.
+ * glyph 18, two thin arrows in a faint secondary grey. It shows where it stands, fading in over 0.1 s.
  */
 @Composable
 private fun ExpandButton(reduceMotion: Boolean, modifier: Modifier, onClick: () -> Unit) {
@@ -556,11 +667,11 @@ private fun ExpandButton(reduceMotion: Boolean, modifier: Modifier, onClick: () 
             onClick = onClick,
             modifier = Modifier.size(ConversationComposerSpec.primary).testTag(ConversationComposerTags.EXPAND),
         ) {
-            com.slopus.happy.ui.components.Icon(
-                com.slopus.happy.ui.components.Ionicon.ExpandOutline,
-                ConversationComposerSpec.expandGlyph,
-                colors.text,
+            Icon(
+                com.slopus.happy.ui.components.MaterialSymbols.OpenInFull,
                 contentDescription = stringResource(R.string.conversation_editor_expand),
+                modifier = Modifier.size(ConversationComposerSpec.expandGlyph),
+                tint = colors.textSecondary.copy(alpha = 0.55f),
             )
         }
     }
@@ -580,8 +691,12 @@ private fun ComposerLayout(
     fullWidth: androidx.compose.runtime.MutableIntState,
     lineHeight: Dp,
     compactLines: androidx.compose.runtime.MutableIntState,
+    /** It takes its new height at once. */
+    still: Boolean,
     content: @Composable () -> Unit,
 ) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val growth = remember { ComposerGrowth(scope) }
     Layout(content) { measurables, constraints ->
         val width = constraints.maxWidth
         val loose = Constraints(maxWidth = width, maxHeight = constraints.maxHeight)
@@ -610,12 +725,15 @@ private fun ComposerLayout(
             // The buttons stand where they do beside one line, at the row's foot, however many it grows to.
             val foot = height - rowHeight
             fun row(h: Int) = foot + (rowHeight - h) / 2
-            layout(width, height) {
-                more.place(0, row(more.height))
-                field.place(more.width, if (field.height > rowHeight) 0 else row(field.height))
-                expand?.place(more.width + fieldWidth, (if (field.height > rowHeight) 0 else foot) + (rowHeight - expand.height) / 2)
-                primary.place(width - primary.width, row(primary.height))
-                label?.place(width - primary.width - gap - label.width, row(label.height))
+            // Shrinking to it from the card, it stands at the foot all the way.
+            val shown = growth.shown(height, still).coerceIn(height, maxOf(height, constraints.maxHeight))
+            val top = shown - height
+            layout(width, shown) {
+                more.place(0, top + row(more.height))
+                field.place(more.width, top + if (field.height > rowHeight) 0 else row(field.height))
+                expand?.place(more.width + fieldWidth, top + (if (field.height > rowHeight) 0 else foot) + (rowHeight - expand.height) / 2)
+                primary.place(width - primary.width, top + row(primary.height))
+                label?.place(width - primary.width - gap - label.width, top + row(label.height))
             }
         } else {
             val inset = ConversationComposerSpec.fieldPadding.roundToPx()
@@ -625,10 +743,22 @@ private fun ComposerLayout(
             val fieldWidth = (if (expand != null) width - inset - expand.width else width - 2 * inset).coerceAtLeast(0)
             val field = slot(Slot.FIELD)!!.measure(Constraints(minWidth = fieldWidth, maxWidth = fieldWidth, maxHeight = (constraints.maxHeight - rowHeight).coerceAtLeast(0)))
             val label = slot(Slot.LABEL)?.measure(Constraints(maxWidth = (width - more.width - primary.width - gap).coerceAtLeast(0), maxHeight = rowHeight))
-            val row = field.height
-            val height = row + rowHeight
-            layout(width, height) {
-                field.place(inset, 0)
+            val height = field.height + rowHeight
+            // The buttons stand at the foot, which stays where it is; the card grows up from it.
+            val shown = growth.shown(height, still).coerceIn(minOf(rowHeight, height), maxOf(height, constraints.maxHeight))
+            val row = shown - rowHeight
+            layout(width, shown) {
+                if (row >= field.height) field.place(inset, 0)
+                else field.placeWithLayer(inset, 0) {
+                    // The words come in once there is room for their whole first line, never cut through; a line more is
+                    // there at once, over the empty top of the buttons' row, and only what would reach the buttons waits.
+                    val spare = (rowHeight - 24.dp.roundToPx()).coerceAtLeast(0) / 2
+                    val foot = row + spare
+                    val pad = ConversationComposerSpec.fieldVertical.roundToPx()
+                    alpha = composerWordsAlpha(foot, line = pad + lineHeight.roundToPx(), whole = minOf(field.height, 2 * pad + lineHeight.roundToPx()) + spare)
+                    clip = true
+                    shape = androidx.compose.foundation.shape.GenericShape { size, _ -> addRect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, foot.toFloat())) }
+                }
                 expand?.place(width - expand.width, (rowHeight - expand.height) / 2)
                 more.place(0, row + (rowHeight - more.height) / 2)
                 primary.place(width - primary.width, row + (rowHeight - primary.height) / 2)
@@ -638,19 +768,43 @@ private fun ComposerLayout(
     }
 }
 
+/** The words' alpha as the card uncovers them down to [foot]: none while that is over the first line's foot ([line]), all of it by [whole]. */
+internal fun composerWordsAlpha(foot: Int, line: Int, whole: Int): Float =
+    if (foot < line) 0f else if (foot >= whole) 1f else (foot - line) / (whole - line).toFloat()
+
+/**
+ * The height [ComposerLayout] shows on its way from one to another. The
+ * layout itself is given it, not a modifier round it, which would lay the
+ * new height out from its top and leave the buttons past the pill's foot
+ * until it had grown.
+ */
+private class ComposerGrowth(private val scope: kotlinx.coroutines.CoroutineScope) {
+    private var height: androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>? = null
+    private var target = 0
+
+    /** Read where it is measured: what it is this frame, going to [to]. */
+    fun shown(to: Int, still: Boolean): Int {
+        val height = height ?: androidx.compose.animation.core.Animatable(to.toFloat()).also { height = it; target = to }
+        if (to != target) {
+            target = to
+            scope.launch { if (still) height.snapTo(to.toFloat()) else height.animateTo(to.toFloat(), spring(stiffness = 700f)) }
+        }
+        val now = height.value
+        return if (still) to else kotlin.math.round(now).toInt()
+    }
+}
+
 /**
  * Keep the full card when it fits and leaves [keep] above it, judged from
  * the card with one line so neither typing nor going to one row flips it;
- * otherwise use one row and spend spare height on margins. With a [meter], its 20 row stands under the full card,
- * the bar's end under send (iOS `ChatScreenLayout.meter`); the one-row
- * composer has none, as the transcript needs every point.
+ * otherwise use one row and spend spare height on margins. The card stands
+ * 8 above the foot either way, so opening it never moves its bottom edge.
  */
 @Composable
 private fun ComposerViewport(
     minimumOpen: Dp,
     minimumCompact: Dp,
     modifier: Modifier,
-    meter: (@Composable () -> Unit)? = null,
     /** Room the full card must leave above itself, or it is one row: decided from the card with one line, never as it is. */
     keep: Dp = 0.dp,
     content: @Composable (Boolean) -> Unit,
@@ -658,29 +812,60 @@ private fun ComposerViewport(
     // The margins are worked out where it measures, so the room round it changing (the keyboard
     // settling) measures the pill again and composes it only when it changes shape.
     SubcomposeLayout(modifier.fillMaxWidth().testTag(ConversationComposerTags.COMPOSER)) { constraints ->
-        val below = if (meter != null) ContextMeterSpec.height else 8.dp
-        val compact = constraints.hasBoundedHeight && constraints.maxHeight.toDp() < minimumOpen + 8.dp + below + keep
+        val compact = constraints.hasBoundedHeight && constraints.maxHeight.toDp() < minimumOpen + 8.dp + 8.dp + keep
         // Split whole spare pixels so rounding each margin cannot steal
         // one pixel from the minimum touch surface at fractional densities.
         val vertical = if (compact) ((constraints.maxHeight - minimumCompact.roundToPx()).coerceAtLeast(0) / 2).coerceAtMost(8.dp.roundToPx()) else 8.dp.roundToPx()
-        val bottom = if (compact || meter == null) vertical else ContextMeterSpec.height.roundToPx()
-        val horizontal = 12.dp.roundToPx()
+        val bottom = vertical
+        val horizontal = ConversationComposerSpec.inset.roundToPx()
         val inner = constraints.copy(minWidth = 0, minHeight = 0).offset(-2 * horizontal, -vertical - bottom)
         val placeables = subcompose(Unit) { content(compact) }.map { it.measure(inner) }
-        val shown = if (compact) null else meter?.let { row -> subcompose(Slot.METER, row).map { it.measure(Constraints()) } }
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else (placeables.maxOfOrNull { it.width } ?: 0) + 2 * horizontal
         val pill = placeables.maxOfOrNull { it.height } ?: 0
         val height = constraints.constrainHeight(pill + vertical + bottom)
         layout(width, height) {
             placeables.forEach { it.place(horizontal, vertical) }
-            val end = width - horizontal - ContextMeterSpec.trailingInset.roundToPx()
-            shown?.forEach { it.place(end - it.width, vertical + pill) }
         }
     }
 }
 
+internal data class ComposerAttachment(
+    val preview: AttachmentPreview,
+    val uploading: Boolean = false,
+    val progress: Float? = null,
+    val error: String? = null,
+    val retryable: Boolean = true,
+)
+
+/** Attachment picking is shared; upload policy, staging ownership and retry belong to the caller. */
+internal class ComposerAttachmentBridge(
+    val accepts: AttachAccepts,
+    val items: List<ComposerAttachment>,
+    val ready: Boolean,
+    val onAdd: (files: List<AttachmentPreview>, sendWhenReady: Boolean) -> Unit,
+    val onRemove: (String) -> Unit,
+    val onRetry: (String) -> Unit,
+    val onPaste: ((List<android.net.Uri>) -> Unit)? = null,
+)
+
 @Composable
-private fun ComposerPictures(images: List<AttachmentPreview>, strip: PictureStripState, onRemove: (String) -> Unit) {
+internal fun ComposerSuggestionDock(autocomplete: com.slopus.happy.ui.autocomplete.ComposerAutocomplete, backdrop: GlassSource? = null) {
+    Box(
+        Modifier
+            .contentMaxWidth(LocalWindowLayout.current)
+            .fillMaxWidth()
+            .height(0.dp)
+            .offset(y = ConversationComposerSpec.margin.calculateTopPadding())
+            .padding(horizontal = ConversationComposerSpec.inset)
+            .wrapContentHeight(Alignment.Bottom, unbounded = true),
+    ) { com.slopus.happy.ui.autocomplete.ComposerSuggestions(autocomplete, backdrop = backdrop) }
+}
+
+@Composable
+private fun ComposerPictures(
+    images: List<AttachmentPreview>, strip: PictureStripState, onRemove: (String) -> Unit,
+    transfers: Map<String, ComposerAttachment> = emptyMap(), onRetry: ((String) -> Unit)? = null,
+) {
     PictureStripFrame(strip, Modifier.fillMaxWidth().padding(top = 12.dp).testTag(ConversationComposerTags.PICTURES), thumb = { ComposerPicture(it, onRemove = {}) }) {
         // Full width, so a picture sliding into a place freed is never cut at the row's end.
         LazyRow(
@@ -688,18 +873,37 @@ private fun ComposerPictures(images: List<AttachmentPreview>, strip: PictureStri
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(images, key = { it.id }) { picture -> ComposerPicture(picture, onRemove, pictureMotion(picture.id, strip)) }
+            items(images, key = { it.id }) { picture ->
+                ComposerPicture(picture, onRemove, pictureMotion(picture.id, strip), transfers[picture.id], onRetry)
+            }
         }
     }
 }
 
 @Composable
-private fun ComposerPicture(picture: AttachmentPreview, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun ComposerPicture(picture: AttachmentPreview, onRemove: (String) -> Unit, modifier: Modifier = Modifier, transfer: ComposerAttachment? = null, onRetry: ((String) -> Unit)? = null) {
     Box(modifier.size(64.dp)) {
         if (picture.mimeType.startsWith("image/")) {
             RemoteImage(picture.uri, contentDescription = picture.name, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp).clip(MaterialTheme.shapes.medium))
         } else {
             AttachedFileTile(picture.name, Modifier.size(64.dp).clip(MaterialTheme.shapes.medium))
+        }
+        if (transfer?.uploading == true) {
+            Box(Modifier.matchParentSize().clip(MaterialTheme.shapes.medium).background(Color.Black.copy(alpha = .4f)), contentAlignment = Alignment.Center) {
+                val progress = transfer.progress?.takeIf { it < 1f }
+                if (progress == null) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                else androidx.compose.material3.CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+            }
+        }
+        val error = transfer?.error
+        if (error != null) {
+            Box(Modifier.matchParentSize().clip(MaterialTheme.shapes.medium).background(Color.Black.copy(alpha = .60f))
+                .semantics { contentDescription = error }, contentAlignment = Alignment.Center) {
+                if (transfer.retryable && onRetry != null) IconButton(onClick = { onRetry(picture.id) }) {
+                    com.slopus.happy.ui.components.Icon(com.slopus.happy.ui.components.Ionicon.Refresh, 22.dp, Color.White,
+                        contentDescription = stringResource(R.string.common_retry))
+                } else com.slopus.happy.ui.components.Icon(com.slopus.happy.ui.components.Ionicon.AlertCircleOutline, 22.dp, Color.White)
+            }
         }
         FilledTonalIconButton(
             onClick = { onRemove(picture.id) },

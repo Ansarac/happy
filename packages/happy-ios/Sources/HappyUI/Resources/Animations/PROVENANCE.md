@@ -34,7 +34,7 @@ happy-desktop, whose licence requires the notice to travel.
 ## The first screens' art
 
 Three more files draw the first screen's slides and the screen after it
-(`StartGalleryView`, `InstallDesktopViewController`):
+(`StartGalleryView`, `ConnectViewController`):
 
 | File                 | SHA-256                                                            | Where from |
 | -------------------- | ------------------------------------------------------------------ | ---------- |
@@ -45,9 +45,8 @@ Three more files draw the first screen's slides and the screen after it
 
 ## Happy Cloud's welcome
 
-Three more of happy-desktop's files draw Happy Cloud's screens: two of its
-welcome's slides (`CloudWelcomeViewController`, desktop's `CLOUD_SLIDES` in
-`CloudConnectScreen.tsx`), and the cloud over Your servers, taken from
+Three more of happy-desktop's files, first for Happy Cloud's screens
+(desktop's `CLOUD_SLIDES` in `CloudConnectScreen.tsx`), taken from
 `packages/happy-desktop-ui/src/assets/animations` at happy-desktop's
 `dca9b205`, byte for byte (desktop's own copies are already compact). Desktop's
 `PROVENANCE.md` records them as supplied by the project owner on 22 and 26
@@ -61,6 +60,65 @@ recorded there.
 | `closed-lock.json` | `f6087f51de1ccc7dea5cfb9853292bc14271e86e9390a8fbc9514b31b32a0ad8` |
 | `open-hands.json`  | `7b5b9d98156057d2fb4cb895f0a462e943942be190dd0a302935e2ef306420b4` |
 | `cloud-variation.json` | `4833ea8c714e353818667d8c8e39ce807273e86c79c2d473f2331a00526600aa` |
+
+## `mirror-ball.json`, onboarding's Add a card
+
+happy-desktop's, from `packages/happy-desktop-ui/src/assets/animations` at its
+`main` on 15 December 2026, byte for byte (desktop's copy is already compact;
+SHA-256 `58f32f20c8ac9d81f1cc403f6a473e1ff4480cd6aff986d1327efcc95d060a81`, as
+desktop's `PROVENANCE.md` records it). Desktop records it as supplied by the
+project owner on 26 August 2026, upstream and licence not recorded there.
+Steve chose it for the card step (`OnboardingCardViewController`, the
+`mirrorBall` scene) on 15 December 2026.
+
+## `monkey-hear-no-evil.json`, new work made private
+
+happy-desktop's, from `packages/happy-desktop-ui/src/assets/animations` at its
+`main` on 18 December 2026 (`e2bd5ba`; desktop's copy is already compact,
+SHA-256 `ac6eb10983eba058156d8ec1b34e5a1239a6378fb83a8ad11f7a5d61cb61634b`, as
+desktop's `PROVENANCE.md` records it), with **one change**: its hands' track
+matte is made a mask. In desktop's file the hand's precomp (`comp_0`) clips
+`Left hand` to `Shape Layer 1`, a still, opaque white shape used only as an
+alpha matte (`td`/`tt`), which `StateSceneTests` keeps out of every scene. That
+layer is gone, `Left hand` has no `tt`, and the two `Pre-comp 1` layers that
+draw `comp_0` each carry the same shape as an additive mask, its path taken
+into `comp_0`'s space through `Null 8` and the matte's own still transform
+(×1.12, then (429.873, 250.04): `Null 8`'s anchor and position, the matte's
+position and scale). Nothing else was touched: no shape, timing or colour.
+Drawn frame by frame (0–136) by Lottie's Core Animation and main-thread
+engines on iOS and by lottie-android, it is pixel for pixel desktop's
+file. Committed compact, SHA-256
+`f5a3569121ec8dd22b939898032094a0e5543e0c092d8fb3f739c5db9392d617`.
+
+It keeps the licence desktop records for it: supplied by the project owner on
+27 August 2026, upstream and licence not recorded there. Its meaning is
+desktop's own: nobody outside can listen to this. It stands over new work
+while Private is on (`NewWorkPanel`, the `monkeyHearNoEvil` scene; Steve,
+18 December 2026).
+`packages/happy-android/app/src/main/res/raw/state_monkey_hear_no_evil.json`
+is the same bytes.
+
+## `memo.json` and `checkmark.json`, documents and todo lists
+
+Not desktop's, and not under `LICENSE` here. Supplied by Steve, the project
+owner, on 28 December 2026 for documents and todo lists, as Telegram sticker
+files (gzip of Lottie JSON 5.5.2, 512×512, 60 fps): `memo.tgs` ("Memo",
+frames 0–176; SHA-256
+`200176f939c3d075e9696d567fa579180cd4eabb5aa96c0ef3351dba3e6a47e1`) and
+`checkmark.tgs` ("✅", frames 0–180; SHA-256
+`4234e829565d50114f2a228cf69afe8d1d5f5497768933393e4794b645136b0b`), and
+committed as those files gunzipped, byte for byte. Their `"tgs":1` key stays,
+as the other stickers' do. The memo has a track matte, which Lottie draws
+(`StateSceneTests`). They replace desktop's 🐣 and 🎊 on New Tab's Document
+and Todo list rows (the `memo` and `checkmark` scenes), and a document's or
+todo list's row in home's list wears its kind's one, played once, where the
+task has no picture of its own. Their author and licence are **not
+verified**: confirm them before a release build ships them.
+
+| File             | SHA-256                                                            |
+| ---------------- | ------------------------------------------------------------------ |
+| `memo.json`      | `6d5ae79b258192b10b378ff8b1cd64164022ec107d2032ac38f7c07bb2454cee` |
+| `checkmark.json` | `f4b52290c81e62c6abc5679a597c9e615cae829e3056547be25f88da4e459284` |
 
 ## `podcast-mic.json`, voice's sheets
 

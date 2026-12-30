@@ -255,7 +255,7 @@ final class FileLinesView: UIScrollView, UIEditMenuInteractionDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         if !message.isHidden {
-            let placed = FileLinesLayout.message(width: bounds.width, maxWidth: maxWidth, text: message.measurable)
+            let placed = FileLinesLayout.message(width: bounds.width - contentInset.left - contentInset.right, maxWidth: maxWidth, text: message.measurable)
             message.setLayoutFrame(placed.frame)
             contentSize = placed.contentSize
             return
@@ -318,7 +318,7 @@ private final class FileLineRowView: UIView {
         isUserInteractionEnabled = false
         contentMode = .redraw
         addSubview(bar)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.setNeedsDisplay()
         }
     }

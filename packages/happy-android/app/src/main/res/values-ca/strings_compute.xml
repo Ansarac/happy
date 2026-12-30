@@ -14,7 +14,7 @@
     <string name="compute_empty_manage">Afegeix un ordinador perquè els agents tinguin on treballar.</string>
     <string name="compute_empty_use">Encara no s’ha unit cap ordinador a aquest servidor. Pots afegir-ne un de privat teu.</string>
     <string name="compute_computers_title">Ordinadors</string>
-    <string name="compute_computers_footer_manage">Els agents trien un ordinador i s’hi uneixen. Un ordinador compartit el poden fer servir els agents de qualsevol membre; un de privat, només els del seu propietari.</string>
+    <string name="compute_computers_footer_manage">Els agents trien un ordinador i s’hi uneixen. Un ordinador compartit el poden fer servir els agents de qualsevol membre; un de privat, només els de qui n’és titular.</string>
     <string name="compute_computers_footer_use">Els agents trien un ordinador i s’hi uneixen. Pots afegir un ordinador privat teu.</string>
     <string name="compute_no_computers">Encara no s’ha unit cap ordinador.</string>
     <string name="compute_add">Afegeix un ordinador</string>
@@ -37,6 +37,11 @@
         <item quantity="many">%1$d de %2$d agents</item>
         <item quantity="other">%1$d de %2$d agents</item>
     </plurals>
+    <plurals name="compute_agents_count_unlimited">
+        <item quantity="one">%1$d agent</item>
+        <item quantity="many">%1$d agents</item>
+        <item quantity="other">%1$d agents</item>
+    </plurals>
     <string name="compute_no_agents">Cap agent hi està treballant.</string>
     <string name="compute_remove">Treu</string>
     <string name="compute_remove_confirm">Vols treure «%1$s»?</string>
@@ -45,6 +50,8 @@
     <string name="compute_boundary_footer">En aquest ordinador només s’executen ordres amb accés complet.</string>
     <string name="compute_concurrency_title">Agents alhora</string>
     <string name="compute_concurrency_footer">Quants agents poden treballar en aquest ordinador alhora, d’1 a %1$d.</string>
+    <string name="compute_concurrency_unlimited">Sense límit</string>
+    <string name="compute_concurrency_unlimited_footer">Aquest ordinador accepta qualsevol nombre d’agents alhora.</string>
     <string name="compute_concurrency_fewer">Menys agents</string>
     <string name="compute_concurrency_more">Més agents</string>
     <string name="compute_gone">Aquest ordinador ja no és a la llista.</string>
@@ -52,7 +59,7 @@
     <string name="compute_create_failed">No hi ha ordre d’instal·lació</string>
     <string name="compute_no_command">Happy Cloud no ha enviat cap ordre d’instal·lació.</string>
     <string name="compute_create">Crea l’ordre d’instal·lació</string>
-    <string name="compute_install_shared">Executa-ho com a administrador a l\'ordinador que faran servir els agents del servidor. Instal·la el supervisor de Happy per a tot el sistema i uneix l\'ordinador com a compartit.</string>
+    <string name="compute_install_shared">Executa-ho amb privilegis d\'administració a l\'ordinador que faran servir els agents del servidor. Instal·la el supervisor de Happy per a tot el sistema i uneix l\'ordinador com a compartit.</string>
     <string name="compute_install_private">Executa-ho al teu propi ordinador, amb la teva sessió. Instal·la el supervisor de Happy i uneix l’ordinador com a teu.</string>
     <string name="compute_command_note">L’ordre funciona una sola vegada i conté un secret, així que no la comparteixis.</string>
     <string name="compute_expires">Caduca el %1$s</string>

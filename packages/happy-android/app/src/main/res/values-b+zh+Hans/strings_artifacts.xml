@@ -51,6 +51,7 @@
     <string name="artifact_kind_video">视频</string>
     <string name="artifact_kind_document">文件</string>
     <string name="artifact_kind_unknown">工件</string>
+    <string name="artifact_kind_model">3D 模型</string>
     <string name="artifact_kind_app">应用</string>
 
     <string name="artifact_card_kind_image_series">图片系列</string>
@@ -64,10 +65,15 @@
     <string name="reference_unavailable_agent">不可用的代理</string>
     <string name="reference_unavailable_workspace">不可用的工作区</string>
     <string name="reference_unavailable_project">不可用的项目</string>
+    <string name="reference_unavailable_quest">不可用的征程</string>
     <string name="reference_unavailable_service">不可用的服务</string>
     <string name="reference_unavailable_user">不可用的用户</string>
     <string name="reference_unavailable_surface">不可用的空间</string>
+    <string name="reference_unavailable_vault">不可用的保险库</string>
+    <string name="reference_unavailable_channel">不可用的频道</string>
     <string name="reference_unavailable">不可用的引用</string>
+    <string name="reference_no_access_agent">你无权访问的代理</string>
+    <string name="reference_no_access_agent_note">你无权访问此对话。</string>
 
     <string name="artifact_history">历史记录</string>
     <string name="artifact_history_version">版本 %1$s</string>
@@ -86,8 +92,8 @@
     <string name="feed_following">关注</string>
     <string name="feed_all">全部</string>
     <string name="feed_highlights">精选</string>
-    <string name="feed_highlights_empty_title">还没有精选</string>
-    <string name="feed_highlights_empty">制品和新任务会显示在这里。</string>
+    <string name="feed_highlights_empty_title">还没有精选内容</string>
+    <string name="feed_highlights_empty">精选是你参与的任务中带图片或摘要的制品。切换到“全部”可查看团队的所有动态。</string>
     <string name="feed_show_more">显示更多</string>
     <string name="feed_mark_all_read">全部标为已读</string>
     <string name="feed_empty">还没有任何动态。新的任务、机器人、文档、待办清单和制品会显示在这里，连同它们的每一次更改。</string>
@@ -138,9 +144,6 @@
     <string name="artifact_name">名称</string>
     <string name="artifact_create_failed">无法创建。</string>
     <string name="artifact_rename_failed">无法重命名。</string>
-    <string name="artifact_picture_choose">选择图片…</string>
-    <string name="artifact_picture_change">更换图片…</string>
-    <string name="artifact_picture_remove">移除图片</string>
     <string name="artifact_picture_failed">无法更改图片。</string>
     <string name="feed_team_view">团队</string>
     <string name="feed_team_empty_title">团队暂无动态</string>

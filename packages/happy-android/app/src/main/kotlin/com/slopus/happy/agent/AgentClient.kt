@@ -3,9 +3,11 @@ package com.slopus.happy.agent
 import com.slopus.happy.connection.AgentConnectionException
 import com.slopus.happy.connection.AgentIdentity
 import com.slopus.happy.connection.AgentInfo
+import com.slopus.happy.connection.ServerAccess
 import com.slopus.happy.connection.SignInRule
 import com.slopus.happy.connection.TransportSocket
 import com.slopus.happy.connection.UpgradeRefused
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,6 +15,7 @@ import com.slopus.happy.connection.RequestCategory
 import com.slopus.happy.connection.Transport
 import com.slopus.happy.connection.TransportResponse
 import com.slopus.happy.connection.TransportStream
+import com.slopus.happy.conversation.ConversationFeatures
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -33,6 +36,8 @@ class AgentApiException(val status: Int, val code: String?, override val message
     /** The error body, for codes that carry more (a `409`'s current resource). */
     var body: JsonElement? = null
         internal set
+    /** A 416 can describe an empty file in this header even with no response body. */
+    internal var contentRange: String? = null
 }
 
 /**
@@ -59,6 +64,10 @@ class AgentClient private constructor(
         val token: String,
         internal val renew: (suspend (stale: String) -> String)? = null,
         internal val signedOut: (suspend (profileRequired: Boolean) -> Unit)? = null,
+        /** A Happy Cloud server refused for its state ([ServerAccess]): told first, then the request fails, the sign-in kept. */
+        internal val accessRefused: (suspend (ServerAccess) -> Unit)? = null,
+        /** What this app registers its tools as, where the server has client tools ([AgentClient.clientTools]): said with every request. */
+        internal val clientId: String? = null,
     ) {
         val oauth: Boolean get() = renew != null
     }
@@ -66,6 +75,9 @@ class AgentClient private constructor(
     constructor(transport: Transport, token: String, cloud: Boolean = false) : this(Link(transport, token).let { fixed -> { fixed } }, cloud)
 
     companion object {
+        /** Which app a request came from (happy-cluster docs/client-tools.md): the `clientId` it registers its tools as. */
+        const val CLIENT_ID_HEADER = "X-Happy-Client-Id"
+
         internal fun lazy(cloud: Boolean = false, beforeHealth: (suspend () -> Boolean)? = null, link: suspend () -> Link) = AgentClient(link, cloud, beforeHealth)
 
         /** How every agent answer is read: unknown keys are skipped, as the wire grows. */
@@ -94,6 +106,21 @@ class AgentClient private constructor(
         fun escape(component: String): String = URLEncoder.encode(component, "UTF-8").replace("+", "%20")
     }
 
+    /** What every request to the server says beside the caller's [headers]. */
+    private fun apiHeaders(link: Link, path: String, headers: Map<String, String>): Map<String, String> {
+        val asked = messageHeaders(path, headers)
+        return link.clientId?.let { asked + (CLIENT_ID_HEADER to it) } ?: asked
+    }
+
+    /** Opt in only where Cluster may return messages. Older servers keep sending inline data. */
+    private fun messageHeaders(path: String, headers: Map<String, String>): Map<String, String> {
+        val route = path.substringBefore('?')
+        val agent = route.startsWith("/v0/agents/") && (route.endsWith("/bootstrap") || route.endsWith("/send") ||
+            route.endsWith("/messages") || "/messages/" in route)
+        if (!agent && !route.startsWith("/v0/bootstrap/") && route != "/v0/events" && !route.startsWith("/v0/events/")) return headers
+        return headers + ("X-Happy-Image-Refs" to "1")
+    }
+
     /**
      * Sends a request as [category]. A 401 is [AgentConnectionException.Reason.Revoked];
      * an unreachable agent [AgentConnectionException.Reason.Unavailable];
@@ -113,14 +140,17 @@ class AgentClient private constructor(
         return check(link, authorized(link) { token ->
             observeAsk?.invoke(method, path)
             onAsked()
-            link.transport.request(method, path, token, bytes, headers, category)
+            suspend fun request() = link.transport.request(method, path, token, bytes, apiHeaders(link, path, headers), category)
+            if (cloud && category == RequestCategory.Query && (method == "GET" || path.endsWith("/send"))) {
+                withTimeoutOrNull(cloudDeadlineMillis) { request() } ?: throw AgentConnectionException(AgentConnectionException.Reason.Unavailable)
+            } else request()
         }, method)
     }
 
     /** Sends [bytes] as they are (an image), with their Content-Type in [headers]: a [RequestCategory.File]. */
     suspend fun sendBytes(method: String, path: String, bytes: ByteArray, headers: Map<String, String>): TransportResponse {
         val link = link()
-        return check(link, authorized(link) { token -> link.transport.request(method, path, token, bytes, headers, RequestCategory.File) }, method)
+        return check(link, authorized(link) { token -> link.transport.request(method, path, token, bytes, apiHeaders(link, path, headers), RequestCategory.File) }, method)
     }
 
     /**
@@ -130,7 +160,8 @@ class AgentClient private constructor(
      */
     val requester: AgentIdentity.Requester = AgentIdentity.Requester { method, path, headers, category ->
         val link = link()
-        val response = authorized(link) { token -> link.transport.request(method, path, token, null, headers, category) }
+        val response = authorized(link) { token -> link.transport.request(method, path, token, null, apiHeaders(link, path, headers), category) }
+        if (link.oauth) ServerAccess.refusal(response)?.let { accessRefused(link, it) }
         if (link.oauth && SignInRule.requiresSignIn(response)) signInRequired(link)
         if (link.oauth && SignInRule.requiresProfile(response)) signInRequired(link, profileRequired = true)
         response
@@ -157,7 +188,7 @@ class AgentClient private constructor(
     private suspend fun recover(link: Link, refused: TransportResponse): String? {
         val renew = link.renew ?: return null
         if (refused.status != 401 || !SignInRule.isHappyError(refused.headers["content-type"], refused.body)) return null
-        val check = link.transport.request("GET", "/v0/authentication", link.token)
+        val check = link.transport.request("GET", "/v0/authentication", link.token, headers = apiHeaders(link, "/v0/authentication", emptyMap()))
         val root = if (check.status == 200) runCatching { json.parseToJsonElement(check.text).jsonObject }.getOrNull() else null
         val authenticated = (root?.get("authenticated") as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
         val user = (root?.get("userId") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
@@ -193,16 +224,49 @@ class AgentClient private constructor(
         transport.warm(count)
     }
 
+    /** How long a Happy Cloud read or send may take in all; tests shorten it. */
+    internal var cloudDeadlineMillis = 20_000L
+
     /** Observes the handoff boundary, independently of a transport's scheduling or socket writes. */
     @Volatile internal var observeAsk: ((method: String, path: String) -> Unit)? = null
 
     /** `GET /v0/events/stream` from [after]; the stream's status is checked. */
-    suspend fun events(after: String?, onAsked: () -> Unit = {}): TransportStream {
+    suspend fun events(after: String?, onAsked: () -> Unit = {}): TransportStream =
+        eventsWithDeadline(after, 15_000, onAsked)
+
+    internal suspend fun eventsWithDeadline(after: String?, deadlineMillis: Long, onAsked: () -> Unit = {}): TransportStream {
+        if (!cloud) return openEvents(after, onAsked)
+        // One deadline through DNS, TLS and response headers. Per-read timeouts alone let a
+        // trickle of incomplete headers keep the session waiting forever. Close even if the
+        // deadline wins the race to hand a fully opened stream back to the session.
+        var opened: TransportStream? = null
+        return try {
+            withTimeoutOrNull(deadlineMillis) {
+                val stream = try {
+                    openEvents(after, onAsked, summaries = true)
+                } catch (e: AgentApiException) {
+                    if (e.status != 400 && e.status != 404 && e.status != 422) throw e
+                    openEvents(after, onAsked)
+                }
+                stream.also { opened = it }
+            }
+                ?: throw AgentConnectionException(AgentConnectionException.Reason.Unavailable)
+        } catch (e: Throwable) {
+            opened?.close()
+            throw e
+        }
+    }
+
+    private suspend fun openEvents(after: String?, onAsked: () -> Unit, summaries: Boolean = false): TransportStream {
         val link = link()
-        val headers = after?.let { mapOf("Last-Event-ID" to it) } ?: emptyMap()
-        observeAsk?.invoke("STREAM", "/v0/events/stream")
+        val path = if (summaries) "/v0/events/stream?toolData=summary&toolView=labels" else "/v0/events/stream"
+        val headers = apiHeaders(link, path, after?.let { mapOf("Last-Event-ID" to it) } ?: emptyMap())
+        observeAsk?.invoke("STREAM", path)
         onAsked()
-        var stream = link.transport.stream("/v0/events/stream", link.token, headers)
+        // Cloud sends a comment every 15 seconds. Leave ten seconds of jitter.
+        suspend fun open(token: String) = if (cloud) link.transport.stream(path, token, headers, silenceMillis = JournalReader.SILENCE_LIMIT)
+            else link.transport.stream(path, token, headers)
+        var stream = open(link.token)
         if (stream.status == 401 && link.renew != null) {
             val refused = try {
                 TransportResponse(stream.status, stream.headers, stream.readAll())
@@ -212,7 +276,7 @@ class AgentClient private constructor(
                 stream.close()
             }
             val retry = recover(link, refused) ?: signInRequired(link)
-            stream = link.transport.stream("/v0/events/stream", retry, headers)
+            stream = open(retry)
         }
         if (stream.status != 200) {
             val body = try {
@@ -261,6 +325,9 @@ class AgentClient private constructor(
         webSocketTunnels = capabilities?.get("webSocketTunnels") == JsonPrimitive(true)
         search = capabilities?.get("search") == JsonPrimitive(true)
         messagePartials = capabilities?.get("messagePartials") == JsonPrimitive(true)
+        clientTools = capabilities?.get("clientTools") == JsonPrimitive(true)
+        features.value = ConversationFeatures.of(health)
+        healthReadState.value = true
     }
     private val blocked = MutableStateFlow(false)
 
@@ -277,6 +344,20 @@ class AgentClient private constructor(
     /** Health's `capabilities.messagePartials`: a streaming message's whole copy comes every 5 s. False until health is read. */
     @Volatile var messagePartials: Boolean = false
         private set
+
+    /** Health's `capabilities.clientTools`, false until health is read. */
+    @Volatile var clientTools: Boolean = false
+        private set
+
+    private val healthReadState = MutableStateFlow(false)
+
+    /** Health has been read since the app started, so [conversationFeatures] are the server's and not the defaults. */
+    val healthRead: StateFlow<Boolean> = healthReadState.asStateFlow()
+
+    private val features = MutableStateFlow(ConversationFeatures())
+
+    /** What health says the server keeps of conversations' people side: reactions, pins, typing, reads; none until health is read. */
+    val conversationFeatures: StateFlow<ConversationFeatures> = features.asStateFlow()
 
     /** Health's `capabilities.search`, false until health is read. */
     @Volatile var search: Boolean = false
@@ -330,6 +411,12 @@ class AgentClient private constructor(
         throw AgentConnectionException(reason)
     }
 
+    /** A Happy Cloud server waitlisted or banned: the account is told, and the request fails; never a sign-out. */
+    private suspend fun accessRefused(link: Link, access: ServerAccess): Nothing {
+        link.accessRefused?.invoke(access)
+        throw AgentConnectionException(if (access == ServerAccess.Banned) AgentConnectionException.Reason.ServerBanned else AgentConnectionException.Reason.ServerWaitlisted)
+    }
+
     private val serverErrorState = MutableStateFlow<String?>(null)
 
     /**
@@ -341,6 +428,7 @@ class AgentClient private constructor(
     val lastServerError: StateFlow<String?> = serverErrorState.asStateFlow()
 
     private suspend fun check(link: Link, response: TransportResponse, method: String = "GET"): TransportResponse {
+        if (link.oauth) ServerAccess.refusal(response)?.let { accessRefused(link, it) }
         if (link.oauth && SignInRule.requiresSignIn(response)) signInRequired(link)
         if (link.oauth && SignInRule.requiresProfile(response)) signInRequired(link, profileRequired = true)
         if (!link.oauth && response.status == 401) throw AgentConnectionException(AgentConnectionException.Reason.Revoked)
@@ -356,7 +444,10 @@ class AgentClient private constructor(
             val said = code?.takeIf { SERVER_CODE.matches(it) }?.let { " ($it)" }.orEmpty()
             serverErrorState.value = "$method answered ${response.status}$said"
         }
-        throw AgentApiException(response.status, code, error).also { it.body = failure }
+        throw AgentApiException(response.status, code, error).also {
+            it.body = failure
+            it.contentRange = response.headers["content-range"]
+        }
     }
 }
 

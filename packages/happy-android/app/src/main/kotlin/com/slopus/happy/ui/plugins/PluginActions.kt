@@ -24,15 +24,17 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.slopus.happy.R
-import com.slopus.happy.plugins.Installability
+import com.slopus.happy.analytics.Analytics
+import com.slopus.happy.analytics.ConfigAction
+import com.slopus.happy.analytics.ConfigError
 import com.slopus.happy.plugins.InstallationStatus
 import com.slopus.happy.plugins.Plugin
 import com.slopus.happy.plugins.PluginAuthMethod
+import com.slopus.happy.plugins.continues
 import com.slopus.happy.plugins.PluginConnection
 import com.slopus.happy.plugins.PluginInstallation
 import com.slopus.happy.plugins.PluginRefusal
 import com.slopus.happy.plugins.PluginsException
-import com.slopus.happy.plugins.PluginsSnapshot
 import com.slopus.happy.plugins.PluginsState
 import com.slopus.happy.ui.components.Alert
 import com.slopus.happy.ui.components.AlertButton
@@ -42,7 +44,6 @@ import com.slopus.happy.ui.components.Item
 import com.slopus.happy.ui.components.ItemGroup
 import com.slopus.happy.ui.components.ItemList
 import com.slopus.happy.ui.components.RoundButton
-import com.slopus.happy.ui.components.RoundButtonDisplay
 import com.slopus.happy.ui.components.Screen
 import com.slopus.happy.ui.components.StackHeader
 import com.slopus.happy.ui.theme.HappyTheme
@@ -51,6 +52,8 @@ import kotlinx.coroutines.CancellationException
 
 object PluginActionTags {
     const val INSTALL = "plugins.install"
+    /** Another installation of a plugin that may be installed more than once, over its installations. */
+    const val INSTALL_AGAIN = "plugins.installAgain"
     const val HEADER = "plugins.installationHeader"
     const val REMOVE = "plugins.remove"
     /** A feature plugin's Uninstall, under its picture. */
@@ -60,6 +63,7 @@ object PluginActionTags {
     const val SAVE = "plugins.save"
     const val BROWSER_NOTE = "plugins.browserNote"
     fun method(id: String) = "plugins.method.$id"
+    fun copyLink(id: String) = "pluginAction.copyLink.$id"
     fun field(key: String) = "plugins.field.$key"
     fun fieldError(key: String) = "plugins.fieldError.$key"
     fun connection(id: String) = "plugins.connection.$id"
@@ -73,26 +77,41 @@ class PluginActs {
         private set
     var refusal by mutableStateOf<PluginRefusal?>(null)
 
-    /** Runs [act] unless another is under way; true when it worked. */
-    suspend fun run(what: String, act: suspend () -> Unit): Boolean {
+    /** Runs [act] unless another is under way; true when it worked. A change the person asked for names its [action] for analytics. */
+    suspend fun run(what: String, action: ConfigAction? = null, act: suspend () -> Unit): Boolean {
         if (pending != null) return false
         pending = what
         refusal = null
+        val attempt = action?.let { Analytics.config(it) }
         return try {
             act()
+            attempt?.ok()
             true
         } catch (e: CancellationException) {
+            attempt?.cancelled()
             throw e
         } catch (e: PluginsException) {
+            attempt?.failed(configError(e.refusal))
             refusal = e.refusal
             false
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            attempt?.failed(com.slopus.happy.analytics.configError(e))
             refusal = PluginRefusal.Failed
             false
         } finally {
             pending = null
         }
     }
+}
+
+/** A plugin's refusal as `config_ended` names it. */
+private fun configError(refusal: PluginRefusal): ConfigError = when (refusal) {
+    is PluginRefusal.Fields -> ConfigError.InvalidInput
+    PluginRefusal.Forbidden -> ConfigError.Forbidden
+    PluginRefusal.NotFound -> ConfigError.NotFound
+    PluginRefusal.Unsupported -> ConfigError.Unsupported
+    is PluginRefusal.Said -> ConfigError.Refused
+    PluginRefusal.Failed -> ConfigError.Unknown
 }
 
 /** A refusal that isn't about one field, said in our words, or the server's own. */
@@ -112,54 +131,6 @@ internal fun RefusalAlert(acts: PluginActs) {
     HappyAlert(Alert(refusalWords(refusal), buttons = listOf(AlertButton(stringResource(android.R.string.ok)))), onDismiss = { acts.refusal = null })
 }
 
-/**
- * Under a plugin's picture, for someone who may manage plugins: Install,
- * full width; Install again once one is installed and the plugin may be
- * installed more than once; a Happy Agent host's reason where it can't.
- * Others read who may. A feature plugin is everyone's own: Install, or
- * once installed the quiet Uninstall ([onUninstall], which asks first),
- * then what uninstalling does, which deletes nothing.
- */
-@Composable
-internal fun PluginInstallActions(plugin: Plugin, snapshot: PluginsSnapshot, acts: PluginActs, onUninstall: () -> Unit = {}, onInstall: () -> Unit) {
-    val installed = snapshot.installationsOf(plugin.key).isNotEmpty()
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = PluginsSpec.heroPadding).padding(top = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        val refused = plugin.installability as? Installability.Refused
-        when {
-            plugin.feature -> {
-                RoundButton(
-                    title = stringResource(if (installed) R.string.plugins_uninstall else R.string.plugins_install),
-                    onClick = if (installed) onUninstall else onInstall,
-                    display = if (installed) RoundButtonDisplay.Inverted else RoundButtonDisplay.Default,
-                    loading = acts.pending == (if (installed) PluginActionTags.UNINSTALL else PluginActionTags.INSTALL),
-                    enabled = acts.pending == null,
-                    modifier = Modifier.fillMaxWidth().testTag(if (installed) PluginActionTags.UNINSTALL else PluginActionTags.INSTALL),
-                )
-                Note(stringResource(R.string.plugins_feature_note, plugin.name), Modifier.testTag(PluginActionTags.FEATURE_NOTE))
-            }
-            !snapshot.canManage -> if (!installed) Note(stringResource(R.string.plugins_manage_note))
-            refused != null -> Note(refused.reason ?: stringResource(R.string.plugins_not_installable))
-            !installed || plugin.multiInstance -> RoundButton(
-                title = stringResource(if (installed) R.string.plugins_install_again else R.string.plugins_install),
-                onClick = onInstall,
-                // Once installed, another installation is the rarer want: the quiet button.
-                display = if (installed) RoundButtonDisplay.Inverted else RoundButtonDisplay.Default,
-                loading = acts.pending == PluginActionTags.INSTALL,
-                enabled = acts.pending == null,
-                modifier = Modifier.fillMaxWidth().testTag(PluginActionTags.INSTALL),
-            )
-        }
-    }
-}
-
-@Composable
-private fun Note(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = happyTextStyle(fontSize = 14, lineHeight = 20), color = HappyTheme.colors.textSecondary, modifier = modifier.fillMaxWidth())
-}
-
 /** Asks before a feature plugin is uninstalled, saying that nothing is deleted. */
 @Composable
 internal fun uninstallAlert(plugin: Plugin, onUninstall: () -> Unit) = Alert(
@@ -174,9 +145,9 @@ internal fun uninstallAlert(plugin: Plugin, onUninstall: () -> Unit) = Alert(
 /**
  * One installation's page: its state, then for someone who may manage it
  * Set up (each method the plugin offers: a browser sign-in opens in a
- * Custom Tab, fields are typed here and saved), Signed in (the accounts it
- * holds, each disconnected alone) and Remove. A plugin the server no longer
- * offers can only be read.
+ * Custom Tab, fields are typed here and saved) and Signed in (the accounts
+ * it holds, each disconnected alone); the way to its policies; and Remove.
+ * A plugin the server no longer offers can only be read.
  */
 @Composable
 fun PluginInstallationScreen(
@@ -191,6 +162,11 @@ fun PluginInstallationScreen(
     onDisconnect: (PluginInstallation, PluginConnection?) -> Unit,
     onRemove: (PluginInstallation) -> Unit,
     onBack: () -> Unit,
+    /** The sign-in the saved form goes on with, once the server it named asks for one. */
+    next: PluginSignInNext? = null,
+    onCopyLink: (PluginInstallation, PluginAuthMethod.OAuth) -> Unit = { _, _ -> },
+    /** Opens the policies on it; null where the server has none. */
+    onPolicies: ((PluginInstallation) -> Unit)? = null,
 ) {
     val snapshot = (state as? PluginsState.Loaded)?.snapshot
     val installation = snapshot?.installations?.firstOrNull { it.id == installationId }
@@ -220,22 +196,35 @@ fun PluginInstallationScreen(
                     modifier = Modifier.testTag(PluginActionTags.HEADER),
                 )
             }
-            val manage = snapshot.canManage && installation.available
+            val manage = snapshot.mayChange(installation) && installation.available
             if (manage && plugin != null && plugin.authMethods.isNotEmpty()) {
                 ItemGroup(
                     title = stringResource(R.string.plugins_set_up),
-                    footer = if (signingIn) stringResource(R.string.plugins_signed_in_browser) else null,
+                    footer = if (signingIn) stringResource(R.string.plugins_signed_in_browser) else setupWords(installation),
                 ) {
-                    val single = plugin.authMethods.size == 1
-                    for (method in plugin.authMethods) {
+                    // A sign-in that continues a form shows once that form asks for it.
+                    val shown = plugin.authMethods.filter { it.continues == null || it.id == next?.methodId }
+                    val single = shown.count { it.continues == null } == 1
+                    for (method in shown) {
                         when (method) {
-                            is PluginAuthMethod.OAuth -> Item(
-                                title = stringResource(R.string.plugins_continue_with, method.label),
-                                onClick = { onConnect(installation, method) },
-                                loading = acts.pending == PluginActionTags.method(method.id),
-                                enabled = acts.pending == null,
-                                modifier = Modifier.testTag(PluginActionTags.method(method.id)),
-                            )
+                            is PluginAuthMethod.OAuth -> {
+                                Item(
+                                    title = stringResource(R.string.plugins_continue_with, method.label),
+                                    onClick = { onConnect(installation, method) },
+                                    loading = acts.pending == PluginActionTags.method(method.id),
+                                    enabled = acts.pending == null,
+                                    modifier = Modifier.testTag(PluginActionTags.method(method.id)),
+                                )
+                                Item(
+                                    title = stringResource(R.string.plugins_copy_sign_in_link),
+                                    subtitle = stringResource(R.string.plugins_copy_sign_in_link_hint),
+                                    onClick = { onCopyLink(installation, method) },
+                                    showChevron = false,
+                                    loading = acts.pending == PluginActionTags.copyLink(method.id),
+                                    enabled = acts.pending == null,
+                                    modifier = Modifier.testTag(PluginActionTags.copyLink(method.id)),
+                                )
+                            }
                             is PluginAuthMethod.Fields -> FieldsMethod(method, single, acts) { values -> onConfigure(installation, method, values) }
                         }
                     }
@@ -268,6 +257,7 @@ fun PluginInstallationScreen(
                     }
                 }
             }
+            if (onPolicies != null && !installation.feature) ItemGroup { PoliciesItem(installation, named = false, onPolicies) }
             if (manage) {
                 ItemGroup {
                     Item(

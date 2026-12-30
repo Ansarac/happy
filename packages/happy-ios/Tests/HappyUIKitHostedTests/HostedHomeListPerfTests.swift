@@ -103,9 +103,7 @@ final class HostedHomeListPerfTests: XCTestCase {
         return rows
     }
 
-    /// `everything`: every row as the iPad's home lists it, the projects
-    /// too, where an iPhone's lists the bots and tasks alone.
-    private func home(style: UIUserInterfaceStyle = .light, rows: [Row], everything: Bool = false, transport: any AgentTransport = PerfUnreachable()) async throws -> (UIWindow, AgentHomeViewController, HomeViewController) {
+    private func home(style: UIUserInterfaceStyle = .light, rows: [Row], transport: any AgentTransport = PerfUnreachable()) async throws -> (UIWindow, AgentHomeViewController, HomeViewController) {
         let controller = AccountController(
             serverConfig: ServerConfig(storage: InMemoryKeyValueStore()),
             clientID: "ios/test",
@@ -136,7 +134,6 @@ final class HostedHomeListPerfTests: XCTestCase {
         // The engine's own first snapshot (nothing, unreachable) lands first.
         try await Task.sleep(for: .milliseconds(800))
         let v2 = try XCTUnwrap(home.children.compactMap { $0 as? HomeViewController }.first)
-        if everything { v2.botsAndTasksOnly = false }
         var snapshot = HomeSnapshot()
         snapshot.loaded = true
         snapshot.live = true
@@ -152,33 +149,16 @@ final class HostedHomeListPerfTests: XCTestCase {
     private static func count(_ view: UIView) -> Int { 1 + view.subviews.reduce(0) { $0 + count($1) } }
     private static func layers(_ layer: CALayer) -> Int { 1 + (layer.sublayers ?? []).reduce(0) { $0 + layers($1) } }
 
-    private static func find(_ id: String, in view: UIView) -> UIView? {
-        if view.accessibilityIdentifier == id { return view }
-        for child in view.subviews { if let found = find(id, in: child) { return found } }
-        return nil
-    }
-
-    /// Flings and drags home's list with the meter's script, three times.
+    /// One full script checks that the list scrolls. Repeat for timing samples
+    /// with TEST_RUNNER_HAPPY_LIST_PERF=1, as for the other list benchmarks.
     func testScrollFrames() async throws {
         setenv("HAPPY_GYM_METER", "1", 1)
         let (window, _, v2) = try await home(rows: Self.rows())
         defer { window.isHidden = true }
-        GymFrameMeter.installIfAsked(in: window)
-        let meter = try XCTUnwrap(GymFrameMeter.shared)
-        let list: UIView = v2.homeList.list
-        list.accessibilityIdentifier = "transcript"
-        let button = try XCTUnwrap(Self.find("gym-meter", in: window))
+        let list = v2.homeList.list
         print("HOME_PERF views=\(Self.count(list)) layers=\(Self.layers(list.layer))")
-        setenv("HAPPY_GYM_SCRIPT", "down*3 up*3 dragdown*2 dragup*2", 1)
-        for run in 0..<3 {
-            meter.perform(NSSelectorFromString("runScript"))
-            let deadline = ContinuousClock.now + .seconds(60)
-            try await Task.sleep(for: .milliseconds(300))
-            while button.accessibilityValue?.contains("scripting=1") == true, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            print("HOME_PERF run=\(run) \(button.accessibilityValue ?? "")")
-        }
+        let runs = ProcessInfo.processInfo.environment["HAPPY_LIST_PERF"] == "1" ? 3 : 1
+        try await runListScroll("HOME_PERF", window: window, scroll: list, script: "down*3 up*3 dragdown*2 dragup*2", runs: runs)
     }
 
     /// Home at its top and scrolled, light and dark.
@@ -220,7 +200,7 @@ final class HostedHomeListPerfTests: XCTestCase {
             return row
         }
         for (name, shown) in [("before", before), ("after", rows)] {
-            let (window, _, v2) = try await home(rows: shown, everything: true, transport: PerfProjectPictures())
+            let (window, _, v2) = try await home(rows: shown, transport: PerfProjectPictures())
             try await Task.sleep(for: .milliseconds(1200))
             keep(window, "\(device)-projects-\(name)")
             if name == "after" {

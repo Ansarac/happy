@@ -72,6 +72,8 @@ public enum AgentDefaults {
     static let claudeModelBeforeOpus55 = "claude-opus-5"
     /// Fable 5.2 needs this happy-cli or newer (its Agent SDK knows the model).
     public static let cliVersionWithFable52 = "1.2.7-beta.0"
+    /// Opus 5.6 and Sonnet 5.6 need this happy-cli or newer (its bundled Claude knows them).
+    public static let cliVersionWithClaude56 = "1.2.10-beta.0"
     /// Gemini 4 model+effort expansion in agy needs this happy-cli or newer.
     public static let cliVersionWithAgyGemini4 = "1.2.7-beta.0"
     static let agyModelBeforeGemini4 = "Gemini 3.8 Flash"
@@ -185,34 +187,34 @@ public enum AgentDefaults {
         switch agent {
         case .claude:
             [
-                Option("auto", "Auto", "asks when unsure"),
-                Option("acceptEdits", "Edits", "edits, no asking"),
-                Option("plan", "Plan", "plan first"),
-                Option("bypassPermissions", "Yolo", "never asks"),
-                Option("default", "Default", "harness setting"),
+                Option("auto", L.native_agentDefaults_auto, L.native_agentDefaults_asksWhenUnsure),
+                Option("acceptEdits", L.native_agentDefaults_edits, L.agentInput_permissionMode_acceptEdits),
+                Option("plan", L.native_agentDefaults_plan, L.native_agentDefaults_planFirst),
+                Option("bypassPermissions", "Yolo", L.agentInput_permissionMode_bypassPermissions),
+                Option("default", L.native_agentDefaults_default, L.native_agentDefaults_harnessSetting),
             ]
         case .codex:
             [
-                Option("auto", "Auto", "asks when unsure"),
-                Option("safe-yolo", "Workspace", "sandboxed, can escalate"),
-                Option("read-only", "Read", "no writes"),
-                Option("yolo", "Yolo", "full access"),
-                Option("default", "Default", "codex setting"),
+                Option("auto", L.native_agentDefaults_auto, L.native_agentDefaults_asksWhenUnsure),
+                Option("safe-yolo", L.native_agentDefaults_workspace, L.agentInput_codexPermissionMode_safeYoloDescription),
+                Option("read-only", L.native_agentDefaults_read, L.native_agentDefaults_noWrites),
+                Option("yolo", "Yolo", L.native_agentDefaults_fullAccess),
+                Option("default", L.native_agentDefaults_default, L.agentInput_codexPermissionMode_defaultDescription),
             ]
         case .gemini:
             [
-                Option("yolo", "Yolo", "never asks"),
-                Option("default", "Default", "harness setting"),
+                Option("yolo", "Yolo", L.agentInput_permissionMode_bypassPermissions),
+                Option("default", L.native_agentDefaults_default, L.native_agentDefaults_harnessSetting),
             ]
         case .openclaw:
             [
-                Option("bypassPermissions", "Yolo", "not applied"),
-                Option("default", "Default", "not applied"),
+                Option("bypassPermissions", "Yolo", L.native_agentDefaults_notApplied),
+                Option("default", L.native_agentDefaults_default, L.native_agentDefaults_notApplied),
             ]
         case .agy:
             [
-                Option("default", "Default", "agy sandbox"),
-                Option("bypassPermissions", "Yolo", "never asks"),
+                Option("default", L.native_agentDefaults_default, L.native_agentDefaults_agySandbox),
+                Option("bypassPermissions", "Yolo", L.agentInput_permissionMode_bypassPermissions),
             ]
         }
     }
@@ -224,14 +226,16 @@ public enum AgentDefaults {
                 Option("claude-fable-5-2", "Fable 5.2"),
                 Option("claude-fable-5-1", "Fable 5.1", "1M context"),
                 Option("claude-fable-5", "Fable 5"),
+                Option("claude-opus-5-6", "Opus 5.6"),
                 Option("claude-opus-5-5", "Opus 5.5"),
                 Option("claude-opus-5", "Opus 5"),
+                Option("claude-sonnet-5-6", "Sonnet 5.6"),
                 Option("claude-sonnet-5-5", "Sonnet 5.5"),
                 Option("claude-haiku-5-5", "Haiku 5.5"),
             ]
         case .codex:
             [
-                Option("gpt-6.2-astra", "GPT-6.2 Astra", "most capable"),
+                Option("gpt-6.2-astra", "GPT-6.2 Astra", L.native_agentDefaults_mostCapable),
                 Option("gpt-6.2-sol", "GPT-6.2 Sol"),
                 Option("gpt-6-astra", "GPT-6 Astra"),
                 Option("gpt-6.1-sol", "GPT-6.1 Sol"),
@@ -244,15 +248,15 @@ public enum AgentDefaults {
             ]
         case .gemini:
             [
-                Option("gemini-3.1-pro-preview", "Gemini 3.1 Pro", "latest & most capable"),
+                Option("gemini-3.1-pro-preview", "Gemini 3.1 Pro", L.native_agentDefaults_latestMostCapable),
                 Option("gemini-3-flash-preview", "Gemini 3 Flash", "latest & fast"),
                 Option("gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash Lite", "latest & fastest"),
-                Option("gemini-2.5-pro", "Gemini 2.5 Pro", "most capable"),
+                Option("gemini-2.5-pro", "Gemini 2.5 Pro", L.native_agentDefaults_mostCapable),
                 Option("gemini-2.5-flash", "Gemini 2.5 Flash", "fast & efficient"),
                 Option("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite", "fastest"),
             ]
         case .openclaw:
-            [Option("default", "Default model")]
+            [Option("default", L.native_agentDefaults_defaultModel)]
         case .agy:
             [
                 Option("Gemini 4 Neon", "Gemini 4 Neon"),
@@ -278,7 +282,7 @@ public enum AgentDefaults {
         if agent == .claude || agent == .codex || agent == .agy,
            let key, key != "default", !models.contains(where: { $0.key == key }) {
             let name = agent == .claude && key == "claude-sonnet-5" ? "Sonnet 5" : key
-            models.append(Option(key, name, agent == .codex ? "custom model" : "saved model"))
+            models.append(Option(key, name, agent == .codex ? L.native_agentDefaults_customModel : L.native_agentDefaults_savedModel))
         }
         return models.filter { $0.key != "default" }
     }

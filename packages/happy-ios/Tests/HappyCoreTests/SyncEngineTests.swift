@@ -1,3 +1,4 @@
+import HappyTestSupport
 import Foundation
 import XCTest
 @testable import HappyCore
@@ -147,6 +148,12 @@ private actor SyncFixture: AgentTransport {
     var capabilities: JSONValue?
     func report(_ capabilities: JSONValue) { self.capabilities = capabilities }
     func requestedPaths() -> [String] { requested }
+    /// The bootstrap's `userSettings` with this one alone, said by no event.
+    func keepSetting(_ key: String, _ value: JSONValue) {
+        var object = self.value.objectValue!
+        object["userSettings"] = .array([.object(["key": .string(key), "value": value, "version": .string("00000001"), "updatedAt": .number(1)])])
+        self.value = .object(object)
+    }
     /// The retired Stem Cells experiment turned on from the computer.
     func turnOnStemCells() {
         version += 1
@@ -432,7 +439,7 @@ final class SyncEngineTests: XCTestCase {
             return try await group.next()!
         }
     }
-    private func folder() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("direct-sync-\(UUID().uuidString)") }
+    private func folder() -> URL { TestScratch.directory.appendingPathComponent("direct-sync-\(UUID().uuidString)") }
 
     func testTransientReconcileFailureRetriesWithoutAnotherEvent() async throws {
         let transport = SyncFixture()
@@ -649,6 +656,46 @@ final class SyncEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    func testEchoOnlyAcknowledgesTheMatchingConversationOnce() async throws {
+        let storage = try SyncStorage()
+        let queued = QueuedMessage(id: "photo", agentID: "chat", text: "Caption", pictures: [.init(mimeType: "image/png", data: Data([1, 2, 3]))], mode: nil)
+        try await storage.enqueueMessage(queued)
+        let unrelated = try await storage.acknowledgeMessage("photo", for: "another-chat")
+        let remaining = try await storage.queuedMessages()
+        XCTAssertFalse(unrelated)
+        XCTAssertEqual(remaining, [queued])
+        let matched = try await storage.acknowledgeMessage("photo", for: "chat")
+        let repeated = try await storage.acknowledgeMessage("photo", for: "chat")
+        XCTAssertTrue(matched)
+        XCTAssertFalse(repeated)
+        try await storage.close()
+    }
+
+    func testPhotoEchoWhileBackgroundedRetiresSendAfterLostReply() async throws {
+        let transport = SyncFixture(), lease = StreamLease()
+        await transport.loseNextSendAcknowledgement()
+        let engine = SyncEngine(client: AgentClient(transport: transport, token: "test"), directory: nil,
+                                streamHold: { await lease.acquire($0) }, rereadInterval: .zero)
+        await engine.start()
+        _ = try await wait(engine) { $0.live && !$0.syncing }
+        let mode = AgentWire.Mode(providerId: "test", modelId: "chosen-model", effort: "high", serviceTier: nil, permissionMode: "auto")
+        try await engine.enqueueMessage(.init(id: "photo", agentID: "chat", text: "Caption", pictures: [.init(mimeType: "image/png", data: Data([1, 2, 3]))], mode: mode))
+        try await eventually { await transport.savedSends().count == 1 }
+        await engine.background()
+
+        // The short background lease still receives the server's copy even
+        // though the POST lost its reply. No chat screen needs to be open.
+        let echo = try JSONValue.decode(Data(#"{"type":"message.created","payload":{"agentId":"chat","runId":null,"message":{"id":"photo","role":"user","content":[{"type":"text","text":"Caption"},{"type":"image","mimeType":"image/png","data":"AQID"}]}}}"#.utf8))
+        await transport.emitHeld(id: "echo", echo)
+        try await eventually { (try? await engine.queuedMessages(for: "chat").isEmpty) == true }
+        await engine.foreground()
+        _ = try await wait(engine) { $0.live && !$0.syncing }
+        try await eventually { (try? await engine.queuedMessages(for: "chat").isEmpty) == true }
+        let sends = await transport.savedSends()
+        XCTAssertEqual(sends.count, 1)
+        await engine.stop()
+    }
+
     /// A daemon draining for an update answers every send 503 while its
     /// stream and reads go on, so home stays online and the message waits
     /// in the outbox. Once the computer is verified again (here a new
@@ -732,14 +779,53 @@ final class SyncEngineTests: XCTestCase {
     func testCanonicalDesktopOrderMembershipHierarchyAndVisibility() throws {
         let desktop = try JSONDecoder().decode(DesktopSnapshot.self, from: Data(SyncFixture.fixture.utf8))
         let all = SidebarRows.make(desktop, settings: [:])
-        XCTAssertEqual(all.map { $0.kind == .separator ? "—" : $0.label }, ["Artifacts", "—", "Happy", "Delegated task", "—", "Last created", "First created", "—", "App", "Root chat", "Feature"])
+        XCTAssertEqual(all.map { $0.kind == .separator ? "—" : $0.label }, ["Artifacts", "Bots", "Happy", "Delegated task", "Tasks", "Last created", "First created", "Projects", "App", "Root chat", "Feature"])
         XCTAssertEqual(all.map(\.id).count, Set(all.map(\.id)).count)
         XCTAssertEqual(all.first { $0.label == "Delegated task" }?.depth, 1)
         // The task the person isn't in isn't listed, but search finds it, and it opens its conversation.
         XCTAssertEqual(SidebarRows.unjoinedTasks(desktop).map { [$0.label, $0.agentId ?? "", $0.targetKind ?? ""] }, [["Not joined", "unjoined-agent", "task"]])
         let settings: [String: JSONValue] = [DesktopSettingKeys.projectsVisibility: .object(["projectsHidden": .bool(true)]), "happy-desktop.bot.happy": .object(["hidden": .bool(true)])]
         let hidden = SidebarRows.make(desktop, settings: settings)
-        XCTAssertEqual(hidden.map { $0.kind == .separator ? "—" : $0.label }, ["Artifacts", "—", "—", "Last created", "First created"])
+        XCTAssertEqual(hidden.map { $0.kind == .separator ? "—" : $0.label }, ["Artifacts", "Bots", "Tasks", "Last created", "First created"])
+    }
+
+    /// `sidebar.hideSubtasks`: home lists subtasks unless it is exactly `true`.
+    func testSubtasksShowUnlessExplicitlyHidden() throws {
+        let desktop = try JSONDecoder().decode(DesktopSnapshot.self, from: Data(SyncFixture.fixture.utf8))
+        func shows(_ settings: [String: JSONValue]) -> Bool { SidebarRows.make(desktop, settings: settings).contains { $0.label == "Delegated task" } }
+        XCTAssertTrue(shows([:]))
+        for value: JSONValue in [.null, .bool(false), .string("true"), .number(1), .object([:])] {
+            XCTAssertTrue(shows([DesktopSettingKeys.hideSubtasks: value]), "\(value)")
+        }
+        XCTAssertFalse(shows([DesktopSettingKeys.hideSubtasks: .bool(true)]))
+    }
+
+    /// Hidden subtasks never show for a moment: not as the first list comes,
+    /// nor from what is kept on a start with no network.
+    func testHiddenSubtasksNeverShowWhileHomeLoads() async throws {
+        let directory = folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = SyncFixture()
+        await transport.keepSetting(DesktopSettingKeys.hideSubtasks, .bool(true))
+        await transport.report(.object(["feed": .bool(true), "hideSubtasksSetting": .bool(true)]))
+        for online in [true, false] {
+            await transport.configure(online: online)
+            let engine = SyncEngine(client: AgentClient(transport: transport, token: "test"), directory: directory, rereadInterval: .zero)
+            let snapshots = await engine.snapshots()
+            let drawn = Task {
+                var drawn: [[String]] = []
+                for await snapshot in snapshots where snapshot.loaded { drawn.append(snapshot.rows.map(\.label)) }
+                return drawn
+            }
+            await engine.start()
+            _ = try await wait(engine) { $0.loaded && $0.live == online }
+            try await Task.sleep(for: .milliseconds(100))
+            await engine.stop()
+            drawn.cancel()
+            let lists = await drawn.value
+            XCTAssertFalse(lists.isEmpty)
+            XCTAssertTrue(lists.allSatisfy { $0.contains("Happy") && !$0.contains("Delegated task") }, "online: \(online), \(lists)")
+        }
     }
 
     func testOfflineCacheAndSettingsSurviveAccountRelaunchThenReplay() async throws {
@@ -1108,6 +1194,26 @@ final class SyncEngineTests: XCTestCase {
         let changed = await transport.bootstrapReads()
         await transport.emit(id: "e4", .object(["type": .string("agent.created"), "payload": .object(["agent": .object(["id": .string("session"), "workspaceId": .string("p")])])]))
         try await eventually { await transport.bootstrapReads() > changed }
+        await engine.stop()
+    }
+}
+
+extension SyncEngineTests {
+    /// The person wrote in a chat (here or elsewhere): the stream's
+    /// `push.notification.cleared` reaches the client's clears, for the
+    /// app to take that chat's notifications away.
+    func testTheStreamsNotificationClearReachesTheClient() async throws {
+        let transport = SyncFixture()
+        let client = AgentClient(transport: transport, token: "test")
+        let heard = CloudPushClearTests.Heard()
+        client.pushClears.listen { agent, ids in heard.add(agent, ids) }
+        let engine = SyncEngine(client: client, directory: nil, rereadInterval: .zero)
+        await engine.start()
+        _ = try await wait(engine) { $0.live && !$0.syncing }
+        await transport.emit(.object(["type": .string("push.notification.cleared"),
+                                      "payload": .object(["agentId": .string("chat"), "notificationIds": .array([.string("n-1")])])]))
+        for _ in 0..<100 where heard.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(heard.all, [CloudPushClearTests.Heard.Clear(agent: "chat", ids: ["n-1"])])
         await engine.stop()
     }
 }

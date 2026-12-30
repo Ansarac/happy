@@ -392,7 +392,9 @@ final class TailcatClientsTests: XCTestCase {
         let clients = watched(made, checks)
         let stream = try await clients.lease(.realtime)
         let silence = stream.watch(quiet: .milliseconds(50), repeating: true)
-        try await Task.sleep(for: .milliseconds(300))
+        // Wake for the second callback. Under scheduler pressure the test can
+        // resume ahead of the watch task even after several quiet periods.
+        for _ in 0..<200 where checks.all.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
         silence.cancel()
         XCTAssertGreaterThanOrEqual(checks.all.count, 2, "a stream silent on is checked again")
         let query = try await clients.lease(.query)
@@ -445,6 +447,10 @@ final class TailcatClientsTests: XCTestCase {
             return HTTP1Response(status: 200, body: Data("{}".utf8))
         }
 
+        func send(method: String, path: String, credential: String, body: Data, headers: [String: String], category: RequestCategory, sent: @escaping @Sendable (Int) -> Void) async throws -> HTTP1Response {
+            try await send(method: method, path: path, credential: credential, body: body, category: category, sent: sent)
+        }
+
         func reset(_ category: RequestCategory) async { seen.append("reset \(category)") }
 
         func close() async {}
@@ -480,7 +486,7 @@ final class TailcatClientsTests: XCTestCase {
             "GET /v0/health query",
             "GET /v0/agents/a1/tool-calls/t1/media/0 file",
             "GET /v0/artifacts/r1/versions/2/files/report.md file",
-            "GET /v0/bots/b1/avatar file",
+            "GET /v0/bots/b1/avatar picture",
             "POST /v0/agents/a1/send query",
             "POST /v0/agents/a1/send file",
             "POST /v0/agents/a1/send file progress",

@@ -1,7 +1,7 @@
 import Foundation
 import HappyWire
 
-/// Happy Cloud: one Happy Cloud account, signed in at
+/// Happy Cloud: Happy Cloud accounts, signed in at
 /// `auth.happy.engineering` and kept by the cluster at `api.<base>`, and
 /// the servers it belongs to, each a team server at `<name>.<base>`. All
 /// are compiled into the app. Cloud servers are the only ones added without
@@ -18,22 +18,29 @@ public enum HappyCloud {
     /// sign-in with Apple, Google, GitHub or an emailed code into a
     /// five-minute identity token for the cluster, and nothing else.
     /// Change it here only.
-    public static var accounts: String { stand(in: "HappyCloudAccounts") ?? "https://auth.happy.engineering" }
+    public static var accounts: String { origin("HappyCloudAccounts", fallback: "https://auth.happy.engineering") }
     /// The cluster's API: the account's session, its servers and invites,
     /// and every token after sign-in, refreshed and revoked here.
-    public static var api: String { stand(in: "HappyCloudAPI") ?? "https://api.\(base)" }
+    public static var api: String { origin("HappyCloudAPI", fallback: "https://api.\(base)") }
     /// The web app, where a server's settings the phone has no page for
-    /// are: `acme`'s under `https://acme.<web>/#/settings/`. Invite links
-    /// point at its `/join` and nowhere else (`CloudInviteLink`), so it is
-    /// the app's associated domain. Change it here and in the entitlements
-    /// only.
+    /// are: `acme`'s under `https://acme.<web>/settings/`, plain paths and
+    /// never after a `#`. A server's
+    /// links are its web app's addresses (`CloudWebLink`), and older invite
+    /// links point at the apex's `/join` (`CloudInviteLink`), so the apex
+    /// and every server under it are the app's associated domains. Change
+    /// it here and in the entitlements only.
     public static var web: String { stand(in: "HappyCloudWeb") ?? "happybases.com" }
+    /// Where invite links point now, `https://<join>/#<token>`
+    /// (`CloudInviteLink`): a host of its own, an associated domain too.
+    /// Change it here and in the entitlements only.
+    public static var join: String { stand(in: "HappyCloudJoin") ?? "join.happy.engineering" }
 
-    private static let standInKeys = ["HappyCloudAccounts", "HappyCloudAPI", "HappyCloudBase", "HappyCloudWeb"]
+    private static let standInKeys = ["HappyCloudAccounts", "HappyCloudAPI", "HappyCloudBase", "HappyCloudWeb", "HappyCloudJoin"]
 
     /// A debug build's stand-ins for the above, for a scratch deployment:
     /// launched once with `-HappyCloudAccounts <origin>` (and
-    /// `-HappyCloudAPI`, `-HappyCloudBase`, `-HappyCloudWeb`), kept here
+    /// `-HappyCloudAPI`, `-HappyCloudBase`, `-HappyCloudWeb`,
+    /// `-HappyCloudJoin`), kept here
     /// at launch for later launches, such as one from an invite link; an
     /// empty value forgets one. Other builds have none.
     public static func keepStandIns() {
@@ -45,6 +52,12 @@ public enum HappyCloud {
             defaults.set(value.isEmpty ? nil : value, forKey: key)
         }
         #endif
+    }
+
+    private static func origin(_ key: String, fallback: String) -> String {
+        guard let raw = stand(in: key), let url = try? OAuthURL.secure(raw), url.query == nil,
+              url.path.isEmpty || url.path == "/" else { return fallback }
+        return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }
 
     private static func stand(in key: String) -> String? {
@@ -63,42 +76,6 @@ public enum HappyCloud {
         OAuthMethod(id: "jwt", name: name, authorizationUrl: api + "/authorize", tokenUrl: api + "/token",
                     refreshUrl: api + "/token", clientId: "happy", scope: "happy", resource: server + "/")
     }
-
-    /// Whether the app shows Happy Cloud's ways in (the Connect choice,
-    /// from Start or the account menu). It only hides them: a Cloud flow
-    /// reached anyway (a server's Sign In, an invite link, a settings link)
-    /// opens and works, and signing out stays. Offered when any of these
-    /// says so: the build's default (`isOfferedByDefault`), PostHog's
-    /// `happy-cloud-onboarding` flag for this install (`flag`, in memory for
-    /// the launch, off while analytics is), or this phone's own override,
-    /// which ten taps on the first screen turn on (`turnOnFromStart`). Settings'
-    /// switch, in developer mode, writes that override either way, and its
-    /// off wins over the other two. Never an account's or a server's. Kept
-    /// only once the switch or the taps turn it, so a phone that never does
-    /// follows each build's default. Servers already on the phone keep
-    /// working either way.
-    @MainActor
-    public static func isOffered(in variant: AppVariant, defaults: UserDefaults = .standard, flag: FeatureFlag = .cloudOnboarding) -> Bool {
-        defaults.object(forKey: offeredKey) as? Bool ?? (isOfferedByDefault(in: variant) || flag.isOn(optedOut: false))
-    }
-
-    /// Until the switch is turned: on in development and preview builds,
-    /// off in the App Store app.
-    public static func isOfferedByDefault(in variant: AppVariant) -> Bool { variant != .production }
-
-    /// The switch's own change. Off also clears what the first screen's
-    /// taps turned on: they wrote the same override.
-    public static func setOffered(_ on: Bool, defaults: UserDefaults = .standard) {
-        defaults.set(on, forKey: offeredKey)
-    }
-
-    /// Ten taps on the first screen while Happy Cloud isn't offered: on
-    /// from now on, on this phone, until Settings' switch turns it off.
-    public static func turnOnFromStart(defaults: UserDefaults = .standard) {
-        setOffered(true, defaults: defaults)
-    }
-
-    static let offeredKey = "happy-cloud"
 
     /// The origin of the server called `name`.
     public static func server(named name: String) -> String { "https://\(name).\(base)" }
@@ -119,10 +96,10 @@ public enum HappyCloud {
 
     public static func isCloud(_ server: String?) -> Bool { serverName(server) != nil }
 
-    /// `page` of the cloud server at `server`'s settings in the web app;
-    /// nil for a server that isn't a cloud server.
-    public static func webSettings(server: String?, page: HappyLink.SettingsPage) -> URL? {
-        serverName(server).flatMap { URL(string: "https://\($0).\(web)/#/settings/\(page.rawValue)") }
+    /// `page` of the cloud server at `server`'s settings in the web app,
+    /// on `setting` when a link names one; nil for a server that isn't a cloud server.
+    public static func webSettings(server: String?, page: HappyLink.SettingsPage, setting: String? = nil) -> URL? {
+        serverName(server).flatMap { CloudWebLink.format(HappyLink(.settings(page), setting: setting), server: $0) }.flatMap(URL.init(string:))
     }
 
     /// The connection already signed in to `server`, if there is one.

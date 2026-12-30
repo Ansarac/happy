@@ -1,3 +1,4 @@
+import HappyTestSupport
 import Foundation
 import XCTest
 import HappyCrypto
@@ -86,7 +87,7 @@ final class AttachmentTests: XCTestCase {
     private let mode = AgentWire.Mode(providerId: "test", modelId: "model", effort: "high", serviceTier: nil, permissionMode: "auto")
 
     private func directory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = TestScratch.directory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return url
@@ -178,7 +179,7 @@ final class AttachmentTests: XCTestCase {
         XCTAssertFalse(requests.contains { $0.1.hasSuffix("/send") })
     }
 
-    func testStagingOwnsBytesAndEnforcesExactFiftyMiBLimit() throws {
+    func testStagingOwnsBytesAndEnforcesExactFiveHundredMiBLimit() throws {
         let root = try directory()
         let source = root.appendingPathComponent("source")
         FileManager.default.createFile(atPath: source.path, contents: nil)
@@ -187,7 +188,7 @@ final class AttachmentTests: XCTestCase {
         try handle.close()
         let input = OutgoingAttachment(fileURL: source, name: "../folder\\..\nReport: Q1?<>\"|*.pdf. ", mimeType: "application/pdf", size: 0)
         let staged = try AttachmentRules.stage([input], messageID: "stable-message", directory: root.appendingPathComponent("queue"))
-        XCTAssertEqual(staged.first?.size, 50 * 1024 * 1024)
+        XCTAssertEqual(staged.first?.size, 500 * 1024 * 1024)
         XCTAssertEqual(staged.first?.path, ".happy-uploads/stable-message/0-Report_ Q1______.pdf")
         XCTAssertEqual(staged.first?.name, input.name)
         try FileManager.default.removeItem(at: source)
@@ -370,7 +371,7 @@ final class AttachmentTests: XCTestCase {
     }
 
     func testWorstCaseFiftyMiBFileStaysInsideActualEncodedRequestLimit() async throws {
-        let bytes = Data(repeating: 255, count: AttachmentRules.maxFileBytes)
+        let bytes = Data(repeating: 255, count: AttachmentRules.maxWorkspaceFileBytes)
         let attachment = try file(bytes, directory: directory())
         let server = AttachmentServer()
         let client = AgentClient(transport: server, token: "paired-device-token")
@@ -380,5 +381,23 @@ final class AttachmentTests: XCTestCase {
         XCTAssertLessThanOrEqual(try XCTUnwrap(sizes.first), 72 * 1024 * 1024)
         let decoded = await server.bytes(attachment.path)
         XCTAssertEqual(decoded, bytes)
+    }
+
+    func testAComputerWithoutAttachmentsIsSentNoFilePastFiftyMiB() async throws {
+        let url = try directory().appendingPathComponent("large.mov")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(AttachmentRules.maxWorkspaceFileBytes + 1))
+        try handle.close()
+        let attachment = QueuedFile(fileURL: url, name: "large.mov", mimeType: "video/quicktime", size: AttachmentRules.maxWorkspaceFileBytes + 1,
+            path: ".happy-uploads/stable-message/large.mov")
+        let server = AttachmentServer()
+        let client = AgentClient(transport: server, token: "paired-device-token")
+        do {
+            try await client.uploadFile(attachment, workspaceID: "actual-execution-workspace")
+            XCTFail("A file past the workspace limit was sent")
+        } catch AgentClientError.status(400, "invalid_attachment"?, _) {}
+        let sizes = await server.encodedUploadSizes()
+        XCTAssertTrue(sizes.isEmpty)
     }
 }

@@ -24,14 +24,6 @@ class HappyCloudTest {
     }
 
     @Test
-    fun onlyDevAndPreviewBuildsOfferItByDefault() {
-        assertTrue(HappyCloud.offeredByDefault("debug"))
-        assertTrue(HappyCloud.offeredByDefault("preview"))
-        assertFalse(HappyCloud.offeredByDefault("release"))
-        assertFalse(HappyCloud.offeredByDefault("bench"))
-    }
-
-    @Test
     fun aServerIsOneNameDirectlyUnderBase() {
         val base = "happy.computer"
         assertTrue(HappyCloud.isServer("https://acme.happy.computer", base))
@@ -74,8 +66,8 @@ class HappyCloudTest {
     @Test
     fun aServersWebSettingsAreUnderTheWebAppsDomain() {
         val base = "happy.computer"
-        assertEquals("https://acme.happybases.com/#/settings/providers", HappyCloud.webSettings("https://acme.happy.computer", "providers", base, "happybases.com"))
-        assertEquals("https://acme.happybases.com/#/settings/providers/import", HappyCloud.webSettings("https://acme.happy.computer", "providers/import", base, "happybases.com"))
+        assertEquals("https://acme.happybases.com/settings/providers", HappyCloud.webSettings("https://acme.happy.computer", "providers", base, "happybases.com"))
+        assertEquals("https://acme.happybases.com/settings/providers/import", HappyCloud.webSettings("https://acme.happy.computer", "providers/import", base, "happybases.com"))
         assertEquals(null, HappyCloud.webSettings("https://studio.example", "providers", base, "happybases.com"))
     }
 }

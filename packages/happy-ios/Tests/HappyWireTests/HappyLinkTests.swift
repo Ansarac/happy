@@ -90,17 +90,46 @@ final class HappyLinkTests: XCTestCase {
         XCTAssertFalse(HappyLink.isInstanceID("oauth"))
     }
 
+    func testMessageLinksNameTheirConversation() {
+        let message = "m9q4w1e5t8y3"
+        let inAgent = HappyLink(.message(.init(conversation: .agent(agent), messageId: message)))
+        let inChannel = HappyLink(.message(.init(conversation: .channel(workspace), messageId: message)))
+        XCTAssertEqual(HappyLink("happy://agents/\(agent)/messages/\(message)"), inAgent)
+        XCTAssertEqual(HappyLink("happy://channels/\(workspace)/messages/\(message)"), inChannel)
+        XCTAssertEqual(inAgent.url, "happy://agents/\(agent)/messages/\(message)")
+        XCTAssertEqual(inChannel.url, "happy://channels/\(workspace)/messages/\(message)")
+        XCTAssertEqual(HappyLink("happy://\(instance)/channels/\(workspace)/messages/\(message)"),
+                       HappyLink(.message(.init(conversation: .channel(workspace), messageId: message)), instanceId: instance))
+        for url in [
+            "happy://channels/\(workspace)/messages", "happy://agents/\(agent)/messages/", "happy://agents/\(agent)/messages/\(message)/",
+            "happy://agents/\(agent)/messages/a.b", "happy://workspaces/\(workspace)/messages/\(message)",
+            "happy://channels/\(workspace)/messages/\(message)?x=1",
+        ] {
+            XCTAssertNil(HappyLink(url), url)
+        }
+        XCTAssertNil(HappyLink(.message(.init(conversation: .agent("a/b"), messageId: message))).url)
+        // The channel itself is a reference, never one of its messages.
+        XCTAssertEqual(HappyLink("happy://channels/\(workspace)"), HappyLink(.reference(.init(kind: .channel, id: workspace))))
+    }
+
     func testSettingsLinksAreAClosedListOfPages() {
         let instance = "k3x9q2m7p0a4b8c1d5e6f7g2"
         XCTAssertEqual(HappyLink.SettingsPage.allCases.map(\.rawValue), [
             "general", "account", "sharing", "servers", "instructions", "secrets", "providers", "providers/import",
             "providers/add", "providers/add/openai", "providers/add/anthropic", "providers/add/api-key",
-            "usage", "voice", "mobile-access", "members", "roles", "policy", "mcp", "computes", "zones", "permissions",
+            "usage", "voice", "notifications", "mobile-access", "members", "roles", "policy", "mcp", "computes", "permissions",
+            "devices", "browser", "teams", "policies", "compute", "tunnels", "repositories", "plugins", "skills",
+            "administration", "payments", "danger", "system-monitor", "file-tiers", "experimental", "debug",
         ])
         for page in HappyLink.SettingsPage.allCases {
             let url = "happy://settings/\(page.rawValue)"
             XCTAssertEqual(HappyLink(url), HappyLink(.settings(page)), url)
             XCTAssertEqual(HappyLink(.settings(page)).url, url)
+            if page == .notifications {
+                XCTAssertNil(HappyLink("happy://\(instance)/settings/notifications"))
+                XCTAssertNil(HappyLink(.settings(page), instanceId: instance).url)
+                continue
+            }
             XCTAssertEqual(HappyLink("happy://\(instance)/settings/\(page.rawValue)"), HappyLink(.settings(page), instanceId: instance))
         }
         for url in [
@@ -117,6 +146,29 @@ final class HappyLinkTests: XCTestCase {
         for url in ["happy://direct?x", "happy://oauth/callback", "https://settings/providers", "happy://settingsx/providers"] {
             XCTAssertFalse(HappyLink.owns(url), url)
         }
+    }
+
+    func testASettingsLinkMayNameOneSetting() {
+        let url = "happy://settings/general?setting=hide-subtasks"
+        XCTAssertEqual(HappyLink(url), HappyLink(.settings(.general), setting: "hide-subtasks"))
+        XCTAssertEqual(HappyLink(.settings(.general), setting: "hide-subtasks").url, url)
+        let onInstance = "happy://\(instance)/settings/general?setting=hide-subtasks"
+        XCTAssertEqual(HappyLink(onInstance), HappyLink(.settings(.general), instanceId: instance, setting: "hide-subtasks"))
+        XCTAssertEqual(HappyLink(onInstance)?.url, onInstance)
+        // One nothing has is still a link: its page just opens.
+        XCTAssertEqual(HappyLink("happy://settings/voice?setting=no-such-2")?.setting, "no-such-2")
+        for page in HappyLink.SettingsPage.allCases {
+            XCTAssertEqual(HappyLink("happy://settings/\(page.rawValue)?setting=theme") != nil, page != .notifications && !page.rawValue.contains("/"), page.rawValue)
+        }
+        for query in [
+            "setting=", "setting", "setting=Hide", "setting=hide_subtasks", "setting=-a", "setting=a-", "setting=a--b", "setting=a%20b",
+            "setting=a&setting=b", "setting=a&to=team", "to=team&setting=a", "setting=a#top", "setting=a\n", "Setting=a", "x=1",
+            "setting=" + String(repeating: "a", count: 65),
+        ] {
+            XCTAssertNil(HappyLink("happy://settings/general?\(query)"), query)
+        }
+        XCTAssertNil(HappyLink(.settings(.general), setting: "Not One").url)
+        XCTAssertNil(HappyLink(.settings(.providersAdd), setting: "theme").url)
     }
 
     private func path(_ url: String) -> String? {

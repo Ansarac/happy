@@ -274,7 +274,7 @@ class CloudEmailTest {
             EmailSignIn.Unavailable to "Email sign-in isn’t working right now. Try again in a moment.",
             EmailSignIn.Unsupported("Email sign-in is not configured.") to "Email sign-in is not configured.",
             EmailSignIn.RateLimited(30, "Too many requests. Try again later.") to "Too many requests. Try again later.",
-            EmailSignIn.Failed(CloudException.Reason.Unreachable) to "Happy Cloud couldn't be reached. Check your connection and try again.",
+            EmailSignIn.Failed(CloudException.Reason.Unreachable) to "Happy couldn’t connect to Happy Cloud. Check your connection and try again.",
         )
         for ((answer, text) in said) {
             outcome = answer
@@ -300,7 +300,7 @@ class CloudEmailTest {
         val before = codeLayout()
         outcome = EmailSignIn.Failed(CloudException.Reason.Unreachable)
         rule.waitForIdle()
-        rule.node(ToastTags.TEXT).assertTextEquals("Happy Cloud couldn't be reached. Check your connection and try again.")
+        rule.node(ToastTags.TEXT).assertTextEquals("Happy couldn’t connect to Happy Cloud. Check your connection and try again.")
         assertEquals(before, codeLayout())
     }
 
@@ -334,7 +334,7 @@ class CloudEmailTest {
         }
         assertEquals(false, "APP_EMAIL" in java.io.File("src/main/AndroidManifest.xml").readText())
         val catalogs = java.io.File("src/main/res").listFiles { dir -> dir.name.startsWith("values") }!!.map { java.io.File(it, "strings_cloud.xml") }.filter { it.exists() }
-        assertEquals("every language's", 10, catalogs.size)
+        assertEquals("every language's", 13, catalogs.size)
         for (strings in catalogs) {
             for (gone in listOf("cloud_email_paste", "cloud_email_open_mail")) assertEquals("$gone in ${strings.parentFile!!.name}", false, gone in strings.readText())
         }

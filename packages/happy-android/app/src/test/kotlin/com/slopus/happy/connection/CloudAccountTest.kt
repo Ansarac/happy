@@ -1,6 +1,13 @@
 package com.slopus.happy.connection
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.slopus.happy.auth.ExpoSecureStore
+import com.slopus.happy.testing.SoftwareKeys
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import com.slopus.happy.cloudflow.Home
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +25,7 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,8 +58,199 @@ class CloudAccountTest {
     private val origin = AgentOrigin.parse("https://localhost:${server.port}")
     /** The account session's audience: the API. */
     private val audience = "${origin.value}/"
+    /** A create's idempotency key, as [newIdempotencyKey] makes them. */
+    private val key = "0b5e8c8e-3f1d-4c2a-9a57-6d2f0e4b7c11"
 
-    private fun account() = CloudAccount(scope, accountsOrigin, origin, ServerAuthClient(http, now = { now }), http, now = { now })
+    private val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences(CloudSessions.PREFS, Context.MODE_PRIVATE)
+    private val store = ExpoSecureStore(prefs, SoftwareKeys(), keychainService = CloudSessions.PREFS)
+    private fun account(storage: ExpoSecureStore? = null) = CloudAccount(scope, accountsOrigin, origin, ServerAuthClient(http, now = { now }), http, now = { now }, store = storage)
+
+    private suspend fun login(account: CloudAccount, id: String, expires: Int = 3600) {
+        accounts.enqueue(identity())
+        server.enqueue(json("""{"access_token":"${jwt(audience, tag = id)}","refresh_token":"refresh-$id","expires_in":$expires}"""))
+        server.enqueue(json("""{"account":{"id":"$id","name":"Same name","email":null,"username":"$id"}}"""))
+        assertEquals(PasswordSignIn.SignedIn, account.signInWithPassword("user", "password"))
+        assertEquals("/v2/auth/password", accounts.takeRequest().target)
+        assertSession(server.takeRequest())
+        assertEquals("Bearer ${jwt(audience, tag = id)}", server.takeRequest().headers["Authorization"])
+    }
+
+    private fun saved(): String = checkNotNull(store.getItem(store.keys().single()))
+
+    @Test
+    fun rotatesOnRestartAndCoalescesForegroundAndDemand() = runBlocking {
+        val account = account(store).also { it.restore() }
+        login(account, "ada")
+        assertTrue(!prefs.all.toString().contains("refresh-ada"))
+        assertTrue(!saved().contains(jwt(audience, tag = "ada")))
+        account.leavePicker()
+        server.enqueue(refreshed(jwt(audience, tag = "second"), "rotated"))
+        val restored = account(store).also { it.restore() }
+        assertEquals("ada", restored.selected?.id)
+        assertEquals("ada", restored.selected?.username)
+        val initial = server.takeRequest()
+        assertEquals("/token", initial.target)
+        assertTrue(initial.body!!.utf8().contains("refresh_token=refresh-ada"))
+        withTimeout(5000) { while (!saved().contains("rotated")) delay(5) }
+        assertTrue(!saved().contains("refresh-ada"))
+        now += 3600_000L
+        server.enqueue(refreshed(jwt(audience, tag = "third"), "latest"))
+        repeat(6) { server.enqueue(json("""{"servers":[]}""")) }
+        restored.foregrounded()
+        (1..6).map { async { restored.servers() } }.awaitAll()
+        assertTrue(server.takeRequest().body!!.utf8().contains("refresh_token=rotated"))
+        repeat(6) { assertEquals("Bearer ${jwt(audience, tag = "third")}", server.takeRequest().headers["Authorization"]) }
+        assertTrue(saved().contains("latest"))
+        assertTrue(!saved().contains("rotated"))
+    }
+
+    @Test
+    fun twoAccountsSurviveLeavingThePickerAndOnlyTheRefusedAccountExpires() = runBlocking {
+        val account = account(store).also { it.restore() }
+        login(account, "one")
+        account.leavePicker()
+        login(account, "two")
+        val serverOrigin = AgentOrigin.parse("https://team.example")
+        server.enqueue(json("""{"access_token":"${jwt("${serverOrigin.value}/")}","refresh_token":"server-only","expires_in":3600}"""))
+        val grant = account.serverToken(serverOrigin, "team").second
+        assertEquals("two", grant.membership?.accountId)
+        assertEquals("team", grant.membership?.serverId)
+        assertEquals("server-only", grant.refreshToken)
+        assertEquals("/v1/servers/team/token", server.takeRequest().target)
+        assertEquals(2, account.profiles.value.size)
+        assertTrue(account.choose("one"))
+        now += 3_600_000L
+        for (status in listOf(302, 400, 403, 408, 429, 502, 503, 504)) {
+            // Give OkHttp an explicit delay so a 408 does not immediately replay this POST on its own.
+            server.enqueue(MockResponse.Builder().code(status).addHeader("Retry-After", "30")
+                .body("""{"error":"temporarily_unavailable"}""").build())
+            assertFails(CloudException.Reason.Unreachable) { account.servers() }
+            assertTrue(server.takeRequest().body!!.utf8().contains("refresh_token=refresh-one"))
+            assertTrue(account.signedIn())
+            assertTrue(saved().contains("refresh-one"))
+        }
+        server.enqueue(json("""{"error":"invalid_grant"}""", 400))
+        assertFails(CloudException.Reason.SignInRequired) { account.servers() }
+        assertTrue(!account.choose("one"))
+        assertTrue(account.choose("two"))
+        assertTrue(!saved().contains("refresh-one"))
+        assertTrue(saved().contains("refresh-two"))
+    }
+
+    @Test
+    fun aSlowAccountDoesNotOwnThePickerOrResurrectRemovedRows() = runBlocking {
+        val account = account(store).also { it.restore() }
+        login(account, "slow")
+        account.leavePicker()
+        login(account, "ready")
+        val (slow, ready) = account.profiles.value
+        account.leavePicker()
+        val sent = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                if (request.target != "/v1/servers") return json("{}")
+                val id = when (request.headers["Authorization"]) {
+                    "Bearer ${jwt(audience, tag = "slow")}" -> {
+                        sent.countDown()
+                        release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        "slow"
+                    }
+                    "Bearer ${jwt(audience, tag = "ready")}" -> "ready"
+                    else -> return json("{}", 403)
+                }
+                return json("""{"account":{"id":"$id"},"servers":[{"id":"shared","name":"team","url":"https://team.example"}]}""")
+            }
+        }
+        val pending = async(Dispatchers.Default) { runCatching { account.home(slow) } }
+        try {
+            assertTrue(sent.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("shared", account.home(ready).servers.single().id)
+            assertTrue(!pending.isCompleted)
+            assertEquals(null, account.selected)
+            account.signOut("slow")
+        } finally {
+            release.countDown()
+        }
+        assertEquals(CloudException.Reason.SignInRequired, (pending.await().exceptionOrNull() as CloudException).reason)
+        assertEquals(null, account.choose(slow))
+        assertTrue(account.choose(ready) != null)
+        assertEquals("ready", account.selected?.id)
+    }
+
+    @Test
+    fun groupedReadsValidateTheOwnerAndSigningInAgainInvalidatesTheOldList() = runBlocking {
+        val account = account(store).also { it.restore() }
+        login(account, "one")
+        val first = account.profiles.value.single()
+        for (body in listOf("""{"servers":[]}""", """{"account":{"id":"two"},"servers":[]}""")) {
+            server.enqueue(json(body))
+            assertFails(CloudException.Reason.Failed) { account.home(first) }
+            assertEquals("/v1/servers", server.takeRequest().target)
+        }
+        account.leavePicker()
+        login(account, "one")
+        assertEquals(null, account.choose(first))
+        assertFails(CloudException.Reason.SignInRequired) { account.home(first) }
+        server.enqueue(json("""{"account":{"id":"one"},"servers":[],"onboarding_chat":true}"""))
+        assertTrue(account.home(account.profiles.value.single()).chat)
+        assertEquals("GET", server.takeRequest().method)
+    }
+
+    @Test
+    fun aLateRotationCannotResurrectASignedOutAccount() = runBlocking {
+        val account = account(store).also { it.restore() }
+        login(account, "leaving")
+        val sent = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse = when (request.target) {
+                "/token" -> {
+                    sent.countDown()
+                    release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    refreshed(jwt(audience), "late-rotation")
+                }
+                "/revoke" -> json("{}")
+                else -> json("{}", 404)
+            }
+        }
+        now += 3_600_000L
+        val call = async(Dispatchers.Default) { runCatching { account.servers() } }
+        assertTrue(sent.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        account.signOut("leaving")
+        release.countDown()
+        assertEquals(CloudException.Reason.SignInRequired, (call.await().exceptionOrNull() as CloudException).reason)
+        assertTrue(!saved().contains("late-rotation"))
+        assertTrue(account.profiles.value.isEmpty())
+        assertTrue(!account.choose("leaving"))
+    }
+
+    @Test
+    fun aMissingKeystoreKeyNeverOverwritesTheDirectory() = runBlocking {
+        val account = account(store).also { it.restore() }
+        login(account, "existing")
+        val envelope = prefs.all.toMap()
+        val locked = account(ExpoSecureStore(prefs, SoftwareKeys(), keychainService = CloudSessions.PREFS))
+        locked.restore()
+        assertTrue(locked.locked.value)
+        locked.restore()
+        assertEquals(envelope, prefs.all)
+        assertEquals(1, accounts.requestCount)
+        assertTrue(saved().contains("refresh-existing"))
+    }
+
+    @Test
+    fun automaticRotationContinuesAfterLeavingThePicker() = runBlocking {
+        val account = account(store).also { it.restore() }
+        login(account, "short", expires = 100)
+        account.leavePicker()
+        server.enqueue(refreshed(jwt(audience, tag = "new"), "rotated-after-connect"))
+        withTimeout(6000) { while (!saved().contains("rotated-after-connect")) delay(5) }
+        assertEquals("/token", server.takeRequest().target)
+        assertEquals(null, account.signIn.value)
+        assertTrue(account.choose("short"))
+    }
+
 
     private fun json(body: String, code: Int = 200) = MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build()
 
@@ -117,6 +316,19 @@ class CloudAccountTest {
         assertEquals(CloudAccountState.SignedOut(expired = true), account.state.value)
         assertEquals(1, accounts.requestCount)
         assertEquals(1, server.requestCount)
+    }
+
+    /** The list says whether a server made now waits (`server_waitlist`): only `true` is true, and missing is false. */
+    @Test
+    fun theListSaysWhetherNewServersWait() = runBlocking {
+        val account = account()
+        signIn(account, jwt(audience, tag = "a1"))
+        server.enqueue(json("""{"servers":[{"id":"s1","name":"acme","url":"https://acme.happy.computer/"}],"server_waitlist":true}"""))
+        assertEquals(Home(true, listOf(CloudServer("s1", "acme", "https://acme.happy.computer/")), Unit), account.home())
+        server.enqueue(json("""{"servers":[]}"""))
+        assertEquals(false, account.home().waitlist)
+        server.enqueue(json("""{"servers":[],"server_waitlist":"true"}"""))
+        assertEquals(false, account.home().waitlist)
     }
 
     /** Apple is the same web sign-in, the service sent to Apple instead. */
@@ -494,6 +706,30 @@ class CloudAccountTest {
         assertEquals("Bearer $access", request.headers["Authorization"])
     }
 
+    /** A second server while Happy Cloud has a waitlist: `409 limit`, the service's sentence kept to be said. */
+    @Test
+    fun aCreateOverTheLimitSaysTheServicesSentence() = runBlocking {
+        val account = account()
+        signIn(account, jwt(audience, tag = "a1"))
+        server.enqueue(json("""{"code":"limit","error":"You already have a server on the waitlist."}""", code = 409))
+        try {
+            account.create("acme", key)
+            fail("A create over the limit must throw")
+        } catch (e: CloudException) {
+            assertEquals(CloudException.Reason.Limit, e.reason)
+            assertEquals("You already have a server on the waitlist.", e.error)
+        }
+        assertEquals("POST /v1/servers", server.takeRequest().let { "${it.method} ${it.target}" })
+        server.enqueue(json("""{"code":"taken"}""", code = 409))
+        try {
+            account.create("acme", key)
+            fail("A taken name must throw")
+        } catch (e: CloudException) {
+            assertEquals(CloudException.Reason.Taken, e.reason)
+            assertEquals(null, e.error)
+        }
+    }
+
     @Test
     fun aServersDisplayNameAndPictureAreRead() = runBlocking {
         val account = account()
@@ -654,16 +890,65 @@ class CloudAccountTest {
         repeat(3) { server.takeRequest() }
 
         server.enqueue(json("""{"server":{"id":"s1","name":"acme","url":"https://acme.happy.computer/","role":"owner"}}""", 201))
-        assertEquals("acme", account.create("acme").name)
+        assertEquals("acme", account.create("acme", key).name)
         val create = server.takeRequest()
         assertEquals("POST /v1/servers", "${create.method} ${create.target}")
-        assertEquals("""{"name":"acme"}""", create.body?.utf8())
+        assertEquals("""{"name":"acme","idempotency_key":"$key"}""", create.body?.utf8())
 
         server.enqueue(json("""{"code":"taken","error":"Name taken"}""", 409))
-        assertFails(CloudException.Reason.Taken) { account.create("acme") }
+        assertFails(CloudException.Reason.Taken) { account.create("acme", key) }
         server.enqueue(json("""{"code":"invalid","error":"Bad name"}""", 400))
-        assertFails(CloudException.Reason.Invalid) { account.create("a") }
+        assertFails(CloudException.Reason.Invalid) { account.create("a", key) }
         repeat(2) { server.takeRequest() }
+    }
+
+    /** A create sent again after a 401 is the same create: the same idempotency key, so the API makes one server. */
+    @Test
+    fun aCreateSentAgainAfterA401KeepsItsKey() = runBlocking {
+        val account = account()
+        signIn(account, jwt(audience, tag = "a1"))
+        server.enqueue(json("""{"code":"unauthorized"}""", 401))
+        server.enqueue(refreshed(jwt(audience, tag = "a2"), "r2"))
+        server.enqueue(json("""{"server":{"id":"s1","name":"acme","url":"https://acme.happy.computer/","role":"owner"}}""", 200))
+        assertEquals("s1", account.create("acme", key).id)
+        val first = server.takeRequest().body?.utf8()
+        assertEquals("POST /token", server.takeRequest().let { "${it.method} ${it.target}" })
+        val again = server.takeRequest().body?.utf8()
+        assertEquals("""{"name":"acme","idempotency_key":"$key"}""", first)
+        assertEquals(first, again)
+    }
+
+    /** The onboarding chat's create carries its idempotency key too. */
+    @Test
+    fun anOnboardingChatCreateSendsItsKey() = runBlocking {
+        val account = account()
+        signIn(account, jwt(audience, tag = "a1"))
+        server.enqueue(json("""{"server":{"id":"s1","name":"chat-1","url":"https://chat-1.happy.computer/","role":"owner","onboarding_chat_open":true}}""", 201))
+        assertEquals("s1", CloudOnboardingChat(account).create(key).id)
+        val create = server.takeRequest()
+        assertEquals("POST /v1/servers", "${create.method} ${create.target}")
+        assertEquals("""{"onboarding_chat":true,"idempotency_key":"$key"}""", create.body?.utf8())
+    }
+
+    /** Completing the onboarding chat is a POST with a body (`{}`), which OkHttp needs to send it at all. */
+    @Test
+    fun anOnboardingChatCompleteSendsAnEmptyObject() = runBlocking {
+        val account = account()
+        signIn(account, jwt(audience, tag = "a1"))
+        server.enqueue(json("""{"server":{"id":"s1","name":"acme","url":"https://acme.happy.computer/","displayName":"Acme","createdAt":"2026-12-20T10:00:00Z"}}"""))
+        val named = CloudOnboardingChat(account).complete("s1")
+        assertEquals("Acme", named.title)
+        assertEquals(false, named.onboardingChatOpen)
+        val complete = server.takeRequest()
+        assertEquals("POST /v1/servers/s1/onboarding-chat/complete", "${complete.method} ${complete.target}")
+        assertEquals("{}", complete.body?.utf8())
+    }
+
+    @Test
+    fun aNewIdempotencyKeyIsAFreshUuidV4() {
+        val keys = List(3) { newIdempotencyKey() }
+        keys.forEach { assertTrue(it, Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}").matches(it)) }
+        assertEquals(3, keys.toSet().size)
     }
 
     @Test

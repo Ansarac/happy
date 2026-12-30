@@ -1,5 +1,8 @@
 package com.slopus.happy.ui.settings
 
+import com.slopus.happy.ui.start.FirstScreenTest
+import com.slopus.happy.ui.start.showFirst
+import com.slopus.happy.ui.start.testsFirstScreen
 import com.slopus.happy.ui.page
 import android.content.ActivityNotFoundException
 import android.os.Build
@@ -54,7 +57,6 @@ import com.slopus.happy.ui.connection.AgentVoiceRoute
 import com.slopus.happy.ui.connection.rememberAgentVoiceSummary
 import com.slopus.happy.ui.connection.LegacyDataStorageRoute
 import com.slopus.happy.ui.connection.PrivacyRoute
-import com.slopus.happy.ui.connection.rememberHappyCloudSwitch
 import com.slopus.happy.ui.connection.SupportRoute
 import com.slopus.happy.ui.connection.dataStorageRoutes
 import androidx.compose.foundation.ScrollState
@@ -98,14 +100,15 @@ fun NavGraphBuilder.settingsRoutes(graph: AppGraph, nav: NavHostController) {
         ChangelogScreen(changelog, onViewed = graph.changelog::markViewed, onBack = { nav.popBackStack() })
     }
     page<LanguageRoute> { entry ->
-        val settings by graph.settings.settings.collectAsStateWithLifecycle()
+        val selected by graph.language.selected.collectAsStateWithLifecycle()
         ProvideRowReveal(entry.toRoute<LanguageRoute>().reveal) {
             LanguageScreen(
-                preferredLanguage = settings.preferredLanguage,
+                preferredLanguage = selected,
                 detectedLanguageName = Languages.detectedName(graph.language.deviceLocales()),
                 onSelect = { code ->
+                    // Still the account's preferredLanguage for clients that read it; this device keeps its own.
                     graph.settings.change { it.copy(preferredLanguage = code) }
-                    graph.language.apply(code)
+                    graph.language.select(code)
                 },
                 onBack = { nav.popBackStack() },
             )
@@ -118,13 +121,9 @@ private fun Appearance(graph: AppGraph, nav: NavHostController) {
     val theme by graph.localSettings.themePreference.collectAsStateWithLifecycle()
     val animatedAvatars by graph.liveAvatars.enabled.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    val automatic = stringResource(R.string.settings_language_automatic)
-    val preferred = settings.preferredLanguage
-    val languageDetail = when {
-        preferred == null -> "$automatic (${Languages.detectedName(graph.language.deviceLocales())})"
-        Languages.byCode(preferred) != null -> Languages.byCode(preferred)!!.nativeName
-        else -> automatic
-    }
+    val selected by graph.language.selected.collectAsStateWithLifecycle()
+    val languageDetail = Languages.byCode(selected)?.nativeName
+        ?: stringResource(R.string.settings_language_system_named, Languages.detectedName(graph.language.deviceLocales()))
     AppearanceScreen(
         theme = theme,
         onThemeChange = graph.localSettings::setThemePreference,
@@ -165,11 +164,13 @@ private fun rememberMachineChoices(graph: AppGraph): State<List<MachineChoice>> 
     val account by graph.account.collectAsStateWithLifecycle()
     val presenceFlow = remember(account) { account?.presence?.machines ?: MutableStateFlow(emptyMap()) }
     val presence by presenceFlow.collectAsStateWithLifecycle()
-    return produceState(emptyList(), changes, presence) {
+    val unknown = stringResource(R.string.machine_unknown_name)
+    return produceState(emptyList(), changes, presence, unknown) {
         val machines = withContext(Dispatchers.IO) { graph.store.machines().map(Machine::from) }
         value = sortAgentMachines(
             collectMachineChoices(
                 machines.map { machine -> presence[machine.id]?.let { machine.copy(active = it.active, activeAt = it.activeAt) } ?: machine },
+                unknown,
             ),
         )
     }
@@ -259,8 +260,9 @@ internal fun rememberAboutActions(graph: AppGraph, nav: NavHostController): Abou
     val developerModeEnabled = stringResource(R.string.modals_developer_mode_enabled)
     val developerModeDisabled = stringResource(R.string.modals_developer_mode_disabled)
     val ok = stringResource(R.string.common_ok)
+    val cancel = stringResource(R.string.common_cancel)
     alerts.Host()
-    return remember(graph, nav, uriHandler, linkOpener, support, developerMode, developerModeEnabled, developerModeDisabled, ok) {
+    return remember(graph, nav, uriHandler, linkOpener, support, developerMode, developerModeEnabled, developerModeDisabled, ok, cancel) {
         AboutActions(
             onOpenUrl = { url -> openExternalUrl(uriHandler, url) },
             onWhatsNew = { nav.navigate(ChangelogRoute) },
@@ -272,6 +274,12 @@ internal fun rememberAboutActions(graph: AppGraph, nav: NavHostController): Abou
                 }
             },
             onSupport = support,
+            onFirstScreen = if (!testsFirstScreen) null else {
+                {
+                    val screens = FirstScreenTest.names.map { (variant, name) -> AlertButton(name) { nav.showFirst(graph, variant) } }
+                    alerts.show(Alert(FirstScreenTest.TITLE, buttons = screens + AlertButton(cancel)))
+                }
+            },
             onManageSubscriptions = {
                 if (linkOpener != null) linkOpener.openExternal(SettingsSpec.SUBSCRIPTIONS_URL)
                 else openExternalUrl(uriHandler, SettingsSpec.SUBSCRIPTIONS_URL)
@@ -363,8 +371,6 @@ private fun SettingsIndex(graph: AppGraph, nav: NavHostController, scroll: Scrol
         pages = rememberPageEntries(graph, nav, signedIn, profile ?: Profile.Defaults),
         voice = rememberAgentVoiceSummary(graph.offers, graph.subscription),
         scroll = scroll,
-        happyCloud = rememberHappyCloudSwitch(graph),
-        onHappyCloud = graph.happyCloud::set,
     )
     if (enteringUrl) EnterTerminalUrlPrompt(connect, onDismiss = { enteringUrl = false })
 }
@@ -377,7 +383,7 @@ private fun SettingsIndex(graph: AppGraph, nav: NavHostController, scroll: Scrol
  */
 @Composable
 private fun rememberPageEntries(graph: AppGraph, nav: NavHostController, account: AuthState.SignedIn, profile: Profile): List<SettingsEntry> {
-    val settings by graph.settings.settings.collectAsStateWithLifecycle()
+    val language by graph.language.selected.collectAsStateWithLifecycle()
     return accountPageEntries(
         anonId = account.encryption.anonId,
         publicId = account.publicId,
@@ -386,7 +392,7 @@ private fun rememberPageEntries(graph: AppGraph, nav: NavHostController, account
         server = serverHost(graph),
     ) { nav.navigate(AccountRoute(reveal = it)) } +
         backupPageEntries { nav.navigate(BackupRoute(reveal = it)) } +
-        languagePageEntries(settings.preferredLanguage, Languages.detectedName(graph.language.deviceLocales())) { nav.navigate(LanguageRoute(reveal = it)) }
+        languagePageEntries(language, Languages.detectedName(graph.language.deviceLocales())) { nav.navigate(LanguageRoute(reveal = it)) }
 }
 
 @Composable
@@ -515,7 +521,7 @@ private fun Account(graph: AppGraph, nav: NavHostController) {
             scope.launch {
                 push = push.copy(deletingToken = token.token)
                 try {
-                    pushRegistration.removeToken(token.token)
+                    com.slopus.happy.analytics.configuring(com.slopus.happy.analytics.ConfigAction.PushTokenDelete) { pushRegistration.removeToken(token.token) }
                     loadPush()
                 } catch (e: CancellationException) {
                     throw e

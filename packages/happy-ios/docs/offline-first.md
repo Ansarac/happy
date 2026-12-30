@@ -91,9 +91,9 @@ within a chat): `outbox` in `direct.sqlite` (agent,
 | Send a message | message outbox (existing), pending bubble, in order | message outbox (existing), "Sending…", in order, `dependsOn` |
 | Rename a task or bot | intent `rename`, title shown at once | — (no rename in the legacy app) |
 | Archive a task, bot or subtask | intent `archive` | intent `archive`: `session.archiving` kept through relaunch while it waits; one try now (`killSession`, else the server), the rest when the socket is back |
-| Leave a task / Surface | intent `leave` | intent `leave` (`leaveTask` RPC) |
+| Leave a task / Surface | intent `leave`; one for a cluster's vault from an older app takes it out of the sidebar | intent `leave` (`leaveTask` RPC) |
 | Edit a document Surface | every change kept at once in `documents/<surfaceId>/`, sent in batches under a mutation ID a retry repeats, the rest sent on reconnect or after a relaunch with or without the editor open (`DocumentSync`, docs/DOCUMENT-EDITOR.md) | — |
-| Rename a Surface | intent `rename`, kind `surface` (`PATCH /v0/surfaces/:id`) | — |
+| Rename a Happy Agent's Surface | intent `rename`, kind `surface` (`PATCH /v0/surfaces/:id`) | — |
 | Change a todo list (add, edit, check off, move, delete, restore) | intents `todo.create`, `todo.text`, `todo.status`, `todo.move`, one slot per todo and kind: shown at once over the list (`TodoReducer.overlay`), a todo's changes sent in the order made, the intent ID as the mutation ID and the todo ID as a creation's retry key; one the computer already has is dropped unsent; a 409 takes the computer's todo and sends the change again over it (3 tries, as desktop); any other 4xx is undone with a notice (`TodoLibrary`) | — |
 | See a Feed entry, Mark All Read | intents `feed.seen` (one slot per subject, `through` the entry's cursor) and `feed.readAll`: the dot and the count go at once (`FeedLibrary`), kept through a relaunch, the computer's answer closing the held entries; an older daemon's 404 counts as done, any other 4xx is dropped quietly | — (no Feed) |
 | Delete a session | — (no delete for agent work) | intent `delete`: gone here at once, a list read meanwhile doesn't bring it back (`LocalStore.deletePending`); refused, a full pass of the list brings it back |
@@ -133,6 +133,7 @@ Not covered yet, and why:
 | Artifact metadata | checkpoint `artifacts`, one catalog per account held by its engine, deleted ones kept as tombstones (`?includeDeleted=true`) so the Feed can still name them | — |
 | Feed | checkpoint `feed`: the newest 200 entries (references only: no title, picture or text), the unread count and its cursor, and whether the computer keeps a feed | — |
 | What only the Feed names | checkpoint `feed-lookups`: agents, team users, projects, workspaces, artifacts and todos the bootstrap doesn't hold, read by ID (`FeedLookups`), read again on their events and after a gap | — |
+| A cluster's vaults | checkpoint `vaults` (made the first time from the vaults kept in `desktop`) | — |
 | Surfaces, todo lists | checkpoints `surface-catalog` and `todos:<surfaceId>`: each list opened, its deleted ones once shown, and the names of who added them | — |
 | Documents opened | `documents/<surfaceId>/`: the Yjs replica, local changes since, the batch on its way (`DocumentKeep`) | — |
 | Media | `media/` (`MediaStore`, docs/media.md) | `media/` beside `files/` |
@@ -182,7 +183,9 @@ says it under its name, with the same spinner.
 
 | State (`LinkState`) | Home's title | A chat's subtitle |
 | --- | --- | --- |
-| No network path (`NetworkPath`, `NWPathMonitor`) | "Waiting for network…" | "waiting for network…" |
+| No network path (`NetworkPath`, `NWPathMonitor`), or the network check found no internet | "Waiting for network…" | "waiting for network…" |
+| The network check met a Wi-Fi's sign-in page | "Wi-Fi needs sign-in" | "Wi-Fi needs sign-in" |
+| The internet works but Happy Cloud or the relay doesn't (firewall, VPN, DNS filter) | "Network blocking Happy" | "network blocking Happy" |
 | Reaching the server or computer | "Connecting…" | "connecting…" |
 | Connected, catching up | "Updating…" | "updating…" |
 | Live | the name | the session's own status |
@@ -194,6 +197,28 @@ a link that isn't connected while the phone has a network is
 account is there. What the network can't fix (a pairing to redo, a
 sign-in that ended, an update to install) home's notice says, in its own
 words, while the headers say "Connecting…".
+
+**An ordinary reconnect says only "Connecting…".** Back from the
+background, a deploy, a daemon restarting: a link that comes back within
+ten seconds (`Connectivity.checkAfter`) shows no notice and is never
+checked, so nothing blames a network that is fine. Only a link still away
+after that is checked.
+
+**The network is blamed, never the server.** A link that stays away is
+checked (`Connectivity.diagnose`): no path is offline; otherwise Apple's
+captive-portal page (`http://captive.apple.com/hotspot-detect.html`) is
+loaded without following redirects. Anything but its "Success" is a
+Wi-Fi's sign-in page; "Success" means the internet works and the network
+stops Happy; no answer is offline. One check stands ten seconds on the
+same path, and is redone on later retries and dropped when the path
+changes or the link connects. A paired computer reached directly that
+doesn't answer may just be asleep, so only a Happy Cloud server's link
+and a Happy account's relay say "Network blocking Happy". Home's notice
+says what to do (sign in to the Wi-Fi; try cellular, another Wi-Fi or
+no VPN), and Settings › Connection offers Sign In to Wi-Fi, which opens
+the check's page in Safari for the Wi-Fi to answer. Every message about a
+failed connection says Happy couldn't connect (`Strings.Connectivity`),
+a gateway's 502, 503 or 504 included: never that the server is down.
 
 **One model per account, read by every header.** Each kind works its
 `LinkState` out of its own sources and feeds one `LinkIndicator`; home's

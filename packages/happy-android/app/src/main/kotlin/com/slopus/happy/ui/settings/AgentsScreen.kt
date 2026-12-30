@@ -64,16 +64,16 @@ fun showsPiDefaults(machines: List<MachineChoice>, overrides: AgentDefaultOverri
         machines.any { choice -> choice.happyMachine?.metadata?.cliAvailability?.pi == true }
 
 /** What pi's two defaults offer: its published models and the thinking levels of the one chosen, plus a saved value that left the catalog. */
-private fun piOptions(catalog: PiCatalog?, field: AgentDefaultField, model: String?, saved: String?): List<ModeOption> {
+private fun piOptions(catalog: PiCatalog?, field: AgentDefaultField, model: String?, saved: String?, translate: (Int) -> String): List<ModeOption> {
     val published = when (field) {
         AgentDefaultField.ModelMode -> catalog?.models.orEmpty()
-        else -> catalog?.thinkingLevels(model).orEmpty()
+        else -> catalog?.thinkingLevels(model, translate).orEmpty()
     }
-    return if (saved.isNullOrEmpty() || published.any { it.key == saved }) published else published + ModeOption(saved, optionLabel(field, saved))
+    return if (saved.isNullOrEmpty() || published.any { it.key == saved }) published else published + ModeOption(saved, optionLabel(field, saved, translate))
 }
 
-private fun optionLabel(field: AgentDefaultField, key: String): String =
-    if (field == AgentDefaultField.EffortLevel) ModeOptions.effortDisplayName(key) else key
+private fun optionLabel(field: AgentDefaultField, key: String, translate: (Int) -> String): String =
+    if (field == AgentDefaultField.EffortLevel) ModeOptions.effortDisplayName(key, translate) else key
 
 /** optionName: the option's name, the raw key when unlisted, "none" without one. */
 private fun optionName(options: List<ModeOption>, key: String?): String =
@@ -235,9 +235,9 @@ fun AgentsScreen(
             for (agent in configurableAgents) {
                 val code = AgentDefaults.codeDefaults(agent.wire, cliVersion)
                 val effective = AgentDefaults.resolve(overrides, agent.wire, cliVersion)
-                val models = ModeOptions.includeConfiguredModel(agent.wire, ModeOptions.modelModes(agent.wire), effective.modelMode)
+                val models = ModeOptions.includeConfiguredModel(agent.wire, ModeOptions.modelModes(agent.wire, resources::getString), effective.modelMode, resources::getString)
                     .filter { it.key != "default" }
-                val efforts = ModeOptions.effortLevelsForModel(agent.wire, effective.modelMode)
+                val efforts = ModeOptions.effortLevelsForModel(agent.wire, effective.modelMode, resources::getString)
                 val fields = buildList {
                     add(FieldConfig(AgentDefaultField.PermissionMode, stringResource(R.string.settings_agents_permission), Ionicon.ShieldCheckmarkOutline, ModeOptions.permissionModes(agent.wire, resources::getString), code.permissionMode))
                     if (models.isNotEmpty()) add(FieldConfig(AgentDefaultField.ModelMode, stringResource(R.string.settings_agents_model), Ionicon.HardwareChipOutline, models, code.modelMode))
@@ -252,8 +252,8 @@ fun AgentsScreen(
 
             if (showsPiDefaults(machines, overrides, piCatalog)) {
                 val saved = AgentDefaults.override(overrides, AgentKey.Pi.wire)
-                val models = piOptions(piCatalog, AgentDefaultField.ModelMode, null, saved.modelMode)
-                val efforts = piOptions(piCatalog, AgentDefaultField.EffortLevel, saved.modelMode, saved.effortLevel)
+                val models = piOptions(piCatalog, AgentDefaultField.ModelMode, null, saved.modelMode, resources::getString)
+                val efforts = piOptions(piCatalog, AgentDefaultField.EffortLevel, saved.modelMode, saved.effortLevel, resources::getString)
                 ItemGroup(title = AgentType.harnessName(AgentKey.Pi.wire)) {
                     Column {
                         if (piCatalog == null) {

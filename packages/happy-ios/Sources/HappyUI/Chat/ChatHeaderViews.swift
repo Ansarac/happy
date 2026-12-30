@@ -367,7 +367,7 @@ final class ChatLandscapeBackButton: UIControl {
         accessibilityTraits = .button
         accessibilityLabel = Strings.Common.back
         updateColors()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.updateColors()
         }
     }
@@ -405,7 +405,7 @@ final class ChatStatusBarStrip: UIView {
         layer.shadowOpacity = 0.1
         layer.shadowRadius = 3
         updateColors()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.updateColors()
         }
     }
@@ -444,6 +444,9 @@ final class ChatPlaceholderView: UIView {
         case empty(ChatEmptyState, ChatOlderPaging.EmptyStatus)
         case pendingChat(PendingChatPlaceholderModel)
         case deleted
+        /// A conversation its server doesn't have, with the server's own
+        /// words for it when it gave any (`ChatSnapshot.notFound`).
+        case notFound(String?)
     }
 
     /// Retry or Load more was pressed; which one is `content`.

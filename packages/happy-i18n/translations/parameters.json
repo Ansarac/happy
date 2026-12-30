@@ -1,7 +1,4 @@
 {
-  "mayJoin": {
-    "names": "text"
-  },
   "lastSeen": {
     "time": "text"
   },
@@ -44,6 +41,12 @@
   },
   "fileTooLargeMessage": {
     "name": "text",
+    "maxMb": "number"
+  },
+  "filesAtMost": {
+    "maxMb": "number"
+  },
+  "photosAtMost": {
     "maxMb": "number"
   },
   "uploadFailedMessage": {
@@ -271,5 +274,17 @@
   },
   "botFailed": {
     "reason": "text"
+  },
+  "revokeMessage": {
+    "email": "text"
+  },
+  "assistant": {
+    "name": "text"
+  },
+  "described": {
+    "description": "text"
+  },
+  "packAuthor": {
+    "name": "text"
   }
 }

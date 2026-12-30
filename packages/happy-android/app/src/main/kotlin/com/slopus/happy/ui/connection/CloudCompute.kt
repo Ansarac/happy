@@ -57,6 +57,13 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.toRoute
 import com.slopus.happy.AppGraph
+import com.slopus.happy.analytics.Analytics
+import com.slopus.happy.analytics.ConfigAction
+import com.slopus.happy.analytics.Control
+import com.slopus.happy.analytics.OverlayShown
+import com.slopus.happy.analytics.configError
+import com.slopus.happy.analytics.configuring
+import com.slopus.happy.analytics.Screen as AnalyticsScreen
 import com.slopus.happy.R
 import com.slopus.happy.agent.AgentApiException
 import com.slopus.happy.agent.ComputeAccess
@@ -69,6 +76,7 @@ import com.slopus.happy.agent.Computer
 import com.slopus.happy.agent.ComputeOwner
 import com.slopus.happy.agent.ComputeRole
 import com.slopus.happy.agent.ComputeSource
+import com.slopus.happy.agent.Computers
 import com.slopus.happy.agent.ComputeStatus
 import com.slopus.happy.agent.ComputeSystem
 import com.slopus.happy.agent.ComputerAdd
@@ -114,6 +122,7 @@ object ComputeTags {
     const val FEWER = "compute.concurrency.fewer"
     const val MORE = "compute.concurrency.more"
     const val SAVE = "compute.concurrency.save"
+    const val EDIT = "compute.edit"
     fun computer(id: String) = "compute.computer.$id"
     fun agent(id: String) = "compute.agent.$id"
     fun remove(agentId: String) = "compute.remove.$agentId"
@@ -126,8 +135,10 @@ object ComputeTags {
 
 internal fun NavGraphBuilder.cloudComputeRoutes(graph: AppGraph, nav: NavHostController) {
     page<CloudComputeRoute> { entry ->
-        val connectionId = entry.toRoute<CloudComputeRoute>().connectionId
-        CloudComputePage(graph, connectionId, onOpen = { nav.navigate(CloudComputerRoute(connectionId, it.id)) }) { nav.popBackStack() }
+        com.slopus.happy.ui.shares.SettingsPageShare("computes") {
+            val connectionId = entry.toRoute<CloudComputeRoute>().connectionId
+            CloudComputePage(graph, connectionId, onOpen = { nav.navigate(CloudComputerRoute(connectionId, it.id)) }) { nav.popBackStack() }
+        }
     }
     page<CloudComputerRoute> { entry ->
         val route = entry.toRoute<CloudComputerRoute>()
@@ -188,9 +199,9 @@ internal fun ComputePage(role: ComputeRole, source: ComputeSource, onOpen: (Comp
     ComputeScreen(
         state, role, pending, failure,
         ComputeActions(
-            onRetry = { scope.launch { source.refresh() } },
-            onAdd = { add = ComputerAdd.open(role) },
-            onOpen = onOpen,
+            onRetry = { Analytics.control(Control.Retry); scope.launch { source.refresh() } },
+            onAdd = { Analytics.control(Control.ComputerAdd); add = ComputerAdd.open(role) },
+            onOpen = { Analytics.open(AnalyticsScreen.Computer); onOpen(it) },
             onAnswer = { approval, approve ->
                 if (approval.key !in pending.answers) {
                     pending = pending.copy(answers = pending.answers + (approval.key to approve))
@@ -212,9 +223,10 @@ internal fun ComputePage(role: ComputeRole, source: ComputeSource, onOpen: (Comp
         onBack,
     )
     add?.let { current ->
+        OverlayShown(AnalyticsScreen.ComputerAdd)
         // The install carries a single-use secret: kept off screenshots and the recents thumbnail.
         PageDialog(
-            onDismissRequest = { if (current.closable) add = null },
+            onDismissRequest = { if (current.closable) { Analytics.control(Control.Close); add = null } },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, securePolicy = SecureFlagPolicy.SecureOn),
         ) {
             ComputerAddScreen(
@@ -224,19 +236,25 @@ internal fun ComputePage(role: ComputeRole, source: ComputeSource, onOpen: (Comp
                 onCreate = {
                     val creating = add?.create()
                     if (creating != null) {
+                        Analytics.control(Control.ComputerAdd)
                         add = creating
                         scope.launch {
+                            val attempt = Analytics.config(ConfigAction.ComputerAdd)
                             add = try {
-                                source.create(creating.draft)?.let { ComputerAdd.Shown(it) } ?: ComputerAdd.Failed(creating.draft, noCommand)
+                                source.create(creating.draft)
+                                    ?.let { attempt.ok(); ComputerAdd.Shown(it) }
+                                    ?: run { attempt.failed(com.slopus.happy.analytics.ConfigError.InvalidResponse); ComputerAdd.Failed(creating.draft, noCommand) }
                             } catch (e: CancellationException) {
+                                attempt.cancelled()
                                 throw e
                             } catch (e: Exception) {
+                                attempt.failed(configError(e))
                                 ComputerAdd.Failed(creating.draft, said(e))
                             }
                         }
                     }
                 },
-                onClose = { if (add?.closable != false) add = null },
+                onClose = { if (add?.closable != false) { Analytics.control(Control.Close); add = null } },
             )
         }
     }
@@ -365,8 +383,10 @@ private fun ComputerSummary(computer: Computer, modifier: Modifier = Modifier, o
 private val OS_NAMES = mapOf("macos" to "macOS", "linux" to "Linux", "windows" to "Windows")
 
 @Composable
-private fun agentsCount(computer: Computer): String =
-    pluralStringResource(R.plurals.compute_agents_count, computer.concurrency, computer.agents.size, computer.concurrency)
+private fun agentsCount(computer: Computer): String = when (val concurrency = computer.concurrency) {
+    null -> pluralStringResource(R.plurals.compute_agents_count_unlimited, computer.agents.size, computer.agents.size)
+    else -> pluralStringResource(R.plurals.compute_agents_count, concurrency, computer.agents.size, concurrency)
+}
 
 @Composable
 private fun StatusLabel(computer: Computer) {
@@ -392,7 +412,7 @@ private fun Badge(text: String, color: Color) {
         text,
         style = happyTextStyle(fontSize = 12, lineHeight = 16, weight = FontWeight.Medium),
         color = color,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(HappyTheme.colors.surfaceHigh).padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(HappyTheme.colors.surfaceHighest).padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }
 
@@ -457,6 +477,8 @@ class ComputerActions(
     val onRetry: () -> Unit = {},
     val onRemove: (ComputeAgent) -> Unit = {},
     val onSave: (Int) -> Unit = {},
+    /** Edit in the bar, its name; null offers none. */
+    val onEdit: ((Computer) -> Unit)? = null,
 )
 
 @Composable
@@ -466,12 +488,25 @@ private fun CloudComputerPage(graph: AppGraph, connectionId: String, computerId:
         ComputerScreen(ComputeSource.State.Loading, computerId, ComputeRole.None, ComputerPending(), null, ComputerActions(), onBack)
         return
     }
-    ComputerPage(role, source, computerId, onBack)
+    val session = remember(connectionId) { graph.agentSessions.session(connectionId) }
+    val edits = session?.let { rememberEntityAvatarEdits(it) }
+    ComputerPage(role, source, computerId, onEdit = edits?.let { { computer -> editComputer(it, source, computer) } }, onBack = onBack)
+}
+
+/** A computer's Edit: its name, all of it a person can change. The page is titled by it once the computers are read again. */
+internal fun editComputer(edits: EntityAvatarEdits, source: ComputeSource, computer: Computer) {
+    edits.edit(
+        EntityIconTarget(computer.id, computer.name, null, nameMax = Computers.NAME_MAX) { size, _ ->
+            ScaledMark(size, AgentHomeSpec.mark) { TileMark(Ionicon.DesktopOutline, RowTile.Gray) }
+        },
+        change = null,
+        rename = { source.rename(computer, it) },
+    )
 }
 
 /** One computer over [source], which the caller keeps read: removing its agents and changing its concurrency. */
 @Composable
-internal fun ComputerPage(role: ComputeRole, source: ComputeSource, computerId: String, onBack: () -> Unit) {
+internal fun ComputerPage(role: ComputeRole, source: ComputeSource, computerId: String, onEdit: ((Computer) -> Unit)? = null, onBack: () -> Unit) {
     val state by source.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var pending by remember(source) { mutableStateOf(ComputerPending()) }
@@ -481,15 +516,16 @@ internal fun ComputerPage(role: ComputeRole, source: ComputeSource, computerId: 
     ComputerScreen(
         state, computerId, role, pending, failure,
         ComputerActions(
-            onRetry = { scope.launch { source.refresh() } },
-            onRemove = { removing = it },
+            onRetry = { Analytics.control(Control.Retry); scope.launch { source.refresh() } },
+            onRemove = { Analytics.control(Control.ComputerRemove); removing = it },
             onSave = { concurrency ->
                 if (computer != null && !pending.saving) {
+                    Analytics.control(Control.Save)
                     pending = pending.copy(saving = true)
                     failure = null
                     scope.launch {
                         try {
-                            source.setConcurrency(computer, concurrency)
+                            configuring(ConfigAction.SettingSave) { source.setConcurrency(computer, concurrency) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -500,23 +536,26 @@ internal fun ComputerPage(role: ComputeRole, source: ComputeSource, computerId: 
                     }
                 }
             },
+            onEdit = onEdit,
         ),
         onBack,
     )
     removing?.let { agent ->
+        OverlayShown(AnalyticsScreen.ComputerRemoveConfirm)
         HappyAlert(Alert(
             title = stringResource(R.string.compute_remove_confirm, agent.title ?: stringResource(R.string.compute_request_agent)),
             message = stringResource(R.string.compute_remove_message),
             buttons = listOf(
-                AlertButton(stringResource(R.string.common_cancel)),
+                AlertButton(stringResource(R.string.common_cancel)) { Analytics.control(Control.Cancel) },
                 AlertButton(stringResource(R.string.compute_remove), destructive = true) {
+                    Analytics.control(Control.Confirm)
                     removing = null
                     if (computer != null && agent.id !in pending.removals) {
                         pending = pending.copy(removals = pending.removals + agent.id)
                         failure = null
                         scope.launch {
                             try {
-                                source.removeAgent(computer, agent)
+                                configuring(ConfigAction.ComputerRemove) { source.removeAgent(computer, agent) }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -550,7 +589,14 @@ internal fun ComputerScreen(
     onBack: () -> Unit,
 ) {
     val computer = (state as? ComputeSource.State.Loaded)?.snapshot?.computers?.firstOrNull { it.id == computerId }
-    Screen(header = { StackHeader(computer?.name ?: stringResource(R.string.compute_title), onBack) }) {
+    Screen(header = {
+        StackHeader(computer?.name ?: stringResource(R.string.compute_title), onBack) {
+            // Its name: greyed for whoever neither manages compute nor owns it.
+            if (computer != null && role != ComputeRole.None) actions.onEdit?.let { edit ->
+                BarIconButton(Ionicon.CreateOutline, stringResource(R.string.entity_icon_edit), { edit(computer) }, Modifier.testTag(ComputeTags.EDIT), enabled = computer.manageable(role))
+            }
+        }
+    }) {
         ItemList(modifier = Modifier.testTag(ComputeTags.LIST)) {
             if (role == ComputeRole.None) {
                 ItemGroup { Item(stringResource(R.string.compute_permission), titleLines = 0, showChevron = false) }
@@ -599,18 +645,26 @@ private fun ComputerGroups(computer: Computer, role: ComputeRole, pending: Compu
             )
         }
     }
-    var concurrency by remember(computer.concurrency) { mutableIntStateOf(computer.concurrency) }
+    val current = computer.concurrency
+    if (current == null) {
+        // Unlimited: nothing to step from, so it is said, not set.
+        ItemGroup(footer = stringResource(R.string.compute_concurrency_unlimited_footer)) {
+            Item(stringResource(R.string.compute_concurrency_title), detail = stringResource(R.string.compute_concurrency_unlimited), showChevron = false, modifier = Modifier.testTag(ComputeTags.CONCURRENCY))
+        }
+        return
+    }
+    var concurrency by remember(current) { mutableIntStateOf(current) }
     val limit = computer.concurrencyLimit
     ItemGroup(footer = stringResource(R.string.compute_concurrency_footer, limit)) {
         if (manageable) {
             ConcurrencyRow(concurrency, limit, enabled = !pending.saving) { concurrency = it }
-            if (concurrency != computer.concurrency) {
+            if (concurrency != current) {
                 Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     RoundButton(stringResource(R.string.common_save), onClick = { actions.onSave(concurrency) }, loading = pending.saving, modifier = Modifier.testTag(ComputeTags.SAVE))
                 }
             }
         } else {
-            Item(stringResource(R.string.compute_concurrency_title), detail = computer.concurrency.toString(), showChevron = false, modifier = Modifier.testTag(ComputeTags.CONCURRENCY))
+            Item(stringResource(R.string.compute_concurrency_title), detail = current.toString(), showChevron = false, modifier = Modifier.testTag(ComputeTags.CONCURRENCY))
         }
     }
 }
@@ -775,6 +829,7 @@ private fun CommandGroup(label: String, system: String, text: String) {
             icon = { Icon(if (copied) Ionicon.Checkmark else Ionicon.CopyOutline, 22.dp, HappyTheme.colors.textLink) },
             showChevron = false,
             onClick = {
+                Analytics.control(Control.ComputerCopyCommand)
                 scope.launch {
                     val clip = ClipData.newPlainText(label, text)
                     clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }

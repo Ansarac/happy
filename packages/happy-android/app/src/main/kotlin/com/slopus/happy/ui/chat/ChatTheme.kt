@@ -4,6 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
+import com.slopus.happy.ui.theme.RoleToken
+import com.slopus.happy.ui.theme.legible
+import com.slopus.happy.ui.theme.themed
 import com.slopus.happy.ui.theme.HappyTheme
 
 /**
@@ -49,6 +52,14 @@ data class ChatColors(
     val glassBorder: Color,
     val gitAdded: Color,
     val gitRemoved: Color,
+    val userMessageBackground: Color,
+    val diffAddedBorder: Color,
+    val diffRemovedBorder: Color,
+    val diffHunkHeaderBg: Color,
+    val diffHunkHeaderText: Color,
+    val terminalCommand: Color,
+    val terminalError: Color,
+    val terminalEmptyOutput: Color,
 )
 
 private fun c(hex: Long) = Color(hex or 0xFF000000)
@@ -68,6 +79,9 @@ val LightChatColors = ChatColors(
     radioActive = c(0x007AFF), radioInactive = c(0xC0C0C0),
     glassBorder = Color(0xD1FFFFFF),
     gitAdded = c(0x22c55e), gitRemoved = c(0xef4444),
+    userMessageBackground = c(0xf0eee6), diffAddedBorder = c(0x34D058), diffRemovedBorder = c(0xD73A49),
+    diffHunkHeaderBg = c(0xF1F8FF), diffHunkHeaderText = c(0x005CC5),
+    terminalCommand = c(0xE0E0E0), terminalError = c(0xFF5555), terminalEmptyOutput = c(0x6272A4),
 )
 
 val DarkChatColors = ChatColors(
@@ -86,17 +100,89 @@ val DarkChatColors = ChatColors(
     // glass.border, rgba(255, 255, 255, 0.14).
     glassBorder = Color(0x24FFFFFF),
     gitAdded = c(0x34C759), gitRemoved = c(0xFF453A),
+    userMessageBackground = c(0x2C2C2E), diffAddedBorder = c(0x3FB950), diffRemovedBorder = c(0xF85149),
+    diffHunkHeaderBg = c(0x161B22), diffHunkHeaderText = c(0x58A6FF),
+    terminalCommand = c(0xE0E0E0), terminalError = c(0xFF6B6B), terminalEmptyOutput = c(0x7B7B93),
 )
 
+/** The theme's chat colours: the base's, with the active library theme's roles ([HappyColors.chat]). */
 object ChatTheme {
     val colors: ChatColors
         @Composable @ReadOnlyComposable
-        get() = if (HappyTheme.colors.dark) DarkChatColors else LightChatColors
+        get() = HappyTheme.colors.chat
 }
 
 /** utils/userMessageBubbleColor.ts: the six bubble presets, `gray` by default. */
 @Immutable
-data class BubblePalette(val background: Color, val border: Color, val indicator: Color)
+data class BubblePalette(
+    val background: Color,
+    val border: Color,
+    val indicator: Color,
+    /** A saturated fill: what is in the bubble is drawn in [com.slopus.happy.ui.theme.OnFillColors]. */
+    val filled: Boolean = false,
+    /** The words on a saturated fill. */
+    val ink: Color = Color.White,
+)
+
+/** What a library theme recolours of the bubbles between people. */
+object BubbleTokens {
+    val own = RoleToken("OwnPeerBubble.background", "user-message-background", c(0x006EE6), c(0x006EE6))
+    val ownInk = RoleToken("OwnPeerBubble.ink", "user-message-text", Color.White, Color.White)
+    val incoming = RoleToken("PeerBubble.background", "incoming-message-background", Color.White, c(0x2C2C2E))
+    val agent = RoleToken("PeerBubble.agentBackground", "agent-message-background", Color.White, c(0x2C2C2E))
+    /** A reaction's chip in anyone else's bubble (iOS `MessagingTokens.bubbleReaction`): the messaging blue its wash is of, and its count. */
+    val reaction = RoleToken("PeerBubble.reaction", "text-link", c(0x006EE6), c(0x6CB4FF))
+    val reactionCount = RoleToken("PeerBubble.reactionCount", "text-link", c(0x0062CC), c(0x6CB4FF))
+    val all = listOf(own, ownInk, incoming, agent, reaction, reactionCount)
+}
+
+/**
+ * The reader's own bubble between people (a channel, a DM) and in an
+ * agent chat ([com.slopus.happy.ui.conversation.ConversationScreen], which
+ * keeps its own geometry), in both themes: filled with the deeper accent blue desktop and iOS use too
+ * (#006EE6; white on it is 4.8:1), so one's own messages stand clear of
+ * everyone else's gray. Its words, links and code are white
+ * ([com.slopus.happy.ui.theme.OnFillColors]), its time and mark white at 75%.
+ */
+val OwnPeerBubble = BubblePalette(c(0x006EE6), c(0x006EE6), c(0x64B5FF), filled = true)
+
+/** [OwnPeerBubble] in [colors]: a library theme recolours the bubble and its words. */
+fun ownPeerBubble(colors: com.slopus.happy.ui.theme.HappyColors): BubblePalette {
+    val fill = BubbleTokens.own.of(colors)
+    return OwnPeerBubble.copy(background = fill, border = fill, ink = BubbleTokens.ownInk.of(colors))
+}
+
+/**
+ * Everyone else's bubble between people, on the page's wallpaper: white in
+ * the light theme, #2C2C2E (the gray preset) in the dark, unless a library
+ * theme says otherwise, an [agent]'s apart from a person's. No outline; its
+ * depth is [peerDepth].
+ */
+fun peerBubblePalette(colors: com.slopus.happy.ui.theme.HappyColors, agent: Boolean = false): BubblePalette {
+    val fill = (if (agent) BubbleTokens.agent else BubbleTokens.incoming).of(colors)
+    return BubblePalette(fill, fill, c(0x8E8E93))
+}
+
+/**
+ * Another member's bubble on the agent chat's plain page: the gray preset,
+ * or in a library theme its pressed surface, a step from the page it lies
+ * on; never the theme's `user-message-background`, which is the reader's own.
+ */
+fun plainPeerBubblePalette(colors: com.slopus.happy.ui.theme.HappyColors): BubblePalette =
+    if (colors.roles.isEmpty()) userMessageBubblePalette("gray", colors.dark)
+    else userMessageBubblePalette("gray", colors.dark).copy(background = colors.surfacePressed, border = colors.surfacePressed)
+
+/**
+ * [userMessageBubblePalette] in [colors]: the `gray` preset (the default)
+ * takes the theme's `user-message-background`, which is the preset's own
+ * fill unless a library theme names it.
+ */
+fun userMessageBubblePalette(name: String?, colors: com.slopus.happy.ui.theme.HappyColors): BubblePalette {
+    val palette = userMessageBubblePalette(name, colors.dark)
+    val gray = userMessageBubblePalette("gray", colors.dark)
+    val background = colors.chat.userMessageBackground
+    return if (palette == gray && background != gray.background) palette.copy(background = background, border = background) else palette
+}
 
 fun userMessageBubblePalette(name: String?, dark: Boolean): BubblePalette {
     val light = mapOf(
@@ -117,4 +203,36 @@ fun userMessageBubblePalette(name: String?, dark: Boolean): BubblePalette {
     )
     val palettes = if (dark) darkPalettes else light
     return palettes[name] ?: palettes.getValue("gray")
+}
+
+/**
+ * The colour of a person's name in a conversation between people (a
+ * channel, a group DM), as Telegram's and WhatsApp's groups colour them:
+ * one of seven, picked by the person's user ID (FNV-1a, 32 bits, over its
+ * UTF-8, modulo seven), so a person is one colour in every conversation
+ * and on every platform (desktop and iOS use the same rule and colours).
+ * Each reads on a bubble in its theme: the deeper seven on the light
+ * bubbles, the paler seven on the dark ones.
+ */
+object PersonColors {
+    private val light = listOf(0xB93A32L, 0x9C530FL, 0x7A4FC0L, 0x26763AL, 0x17748AL, 0x2768B3L, 0xB03C78L).map(::c)
+    private val dark = listOf(0xFF8A80L, 0xFFB067L, 0xB79CFFL, 0x7BD88FL, 0x5FD4E3L, 0x7DBBFFL, 0xFF8FCBL).map(::c)
+
+    const val COUNT = 7
+
+    /** Which of the seven [userId] takes. */
+    fun index(userId: String): Int {
+        var hash = 0x811C9DC5.toInt()
+        for (byte in userId.toByteArray(Charsets.UTF_8)) hash = (hash xor (byte.toInt() and 0xFF)) * 0x01000193
+        return ((hash.toLong() and 0xFFFFFFFFL) % COUNT).toInt()
+    }
+
+    fun of(userId: String, dark: Boolean): Color = (if (dark) this.dark else light)[index(userId)]
+
+    /** [of] on the bubble a library theme gave them ([agent]: Happy's), moved towards its words until it reads. */
+    fun of(userId: String, colors: com.slopus.happy.ui.theme.HappyColors, agent: Boolean = false): Color {
+        val own = of(userId, colors.dark)
+        val ground = colors.themed(if (agent) "agent-message-background" else "incoming-message-background") ?: return own
+        return own.legible(ground, if (agent) colors.chat.agentMessageText else colors.text)
+    }
 }

@@ -51,6 +51,7 @@
     <string name="artifact_kind_video">影片</string>
     <string name="artifact_kind_document">檔案</string>
     <string name="artifact_kind_unknown">工件</string>
+    <string name="artifact_kind_model">3D 模型</string>
     <string name="artifact_kind_app">應用程式</string>
 
     <string name="artifact_card_kind_image_series">圖片系列</string>
@@ -64,10 +65,15 @@
     <string name="reference_unavailable_agent">無法使用的代理</string>
     <string name="reference_unavailable_workspace">無法使用的工作區</string>
     <string name="reference_unavailable_project">無法使用的專案</string>
+    <string name="reference_unavailable_quest">無法使用的征程</string>
     <string name="reference_unavailable_service">無法使用的服務</string>
     <string name="reference_unavailable_user">無法使用的使用者</string>
     <string name="reference_unavailable_surface">無法使用的空間</string>
+    <string name="reference_unavailable_vault">無法使用的保險庫</string>
+    <string name="reference_unavailable_channel">無法使用的頻道</string>
     <string name="reference_unavailable">無法使用的參照</string>
+    <string name="reference_no_access_agent">你無權存取的代理</string>
+    <string name="reference_no_access_agent_note">你無權存取此對話。</string>
 
     <string name="artifact_history">歷史記錄</string>
     <string name="artifact_history_version">版本 %1$s</string>
@@ -86,8 +92,8 @@
     <string name="feed_following">追蹤</string>
     <string name="feed_all">全部</string>
     <string name="feed_highlights">精選</string>
-    <string name="feed_highlights_empty_title">還沒有精選</string>
-    <string name="feed_highlights_empty">成品和新任務會顯示在這裡。</string>
+    <string name="feed_highlights_empty_title">還沒有精選內容</string>
+    <string name="feed_highlights_empty">精選是你參與的任務中帶圖片或摘要的成品。切換到「全部」可查看團隊的所有動態。</string>
     <string name="feed_show_more">顯示更多</string>
     <string name="feed_mark_all_read">全部標為已讀</string>
     <string name="feed_empty">還沒有任何動態。新的任務、機器人、文件、待辦清單和成品會顯示在這裡，連同它們的每一次變更。</string>
@@ -138,9 +144,6 @@
     <string name="artifact_name">名稱</string>
     <string name="artifact_create_failed">無法建立。</string>
     <string name="artifact_rename_failed">無法重新命名。</string>
-    <string name="artifact_picture_choose">選擇圖片…</string>
-    <string name="artifact_picture_change">更換圖片…</string>
-    <string name="artifact_picture_remove">移除圖片</string>
     <string name="artifact_picture_failed">無法更改圖片。</string>
     <string name="feed_team_view">團隊</string>
     <string name="feed_team_empty_title">團隊暫無動態</string>

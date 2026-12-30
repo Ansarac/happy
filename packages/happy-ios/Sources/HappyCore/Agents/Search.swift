@@ -83,12 +83,19 @@ public enum Search {
         case row(Row)
         case surface(AgentWire.Surface)
         case artifact(ArtifactSummary)
+        /// A Space the person joined, opened live (or its draft while it has
+        /// no live version).
+        case space(id: String, title: String, preview: Bool)
+        /// An automaton the person sees, opened as its conversation.
+        case automaton(Automaton)
 
         public var label: String {
             switch self {
             case .row(let row): row.label
             case .surface(let surface): surface.name
             case .artifact(let artifact): artifact.title
+            case .space(_, let title, _): title
+            case .automaton(let automaton): automaton.name
             }
         }
     }
@@ -103,43 +110,55 @@ public enum Search {
     }
 
     /// A sidebar row's key: a conversation is its agent's, a Surface its
-    /// own (a document's as a document), and any other space only the
-    /// phone's, which the computer never returns.
+    /// own (a document's as a document), one of the app's own pages the
+    /// computer's `page:<pageId>` (`PlaceRows.pageId`), and any other
+    /// space only the phone's, which the computer never returns.
     public static func key(_ row: Row) -> String? {
         switch row.kind {
         case .session:
             return row.agentId.map { "agent:\($0)" }
         case .space:
+            if row.targetKind == "vault", let id = row.targetId { return Vaults.item(id) }
             if row.targetKind == "surface", let id = row.targetId { return row.surfaceType == "document" ? "document:\(id)" : "surface:\(id)" }
-            if ["task", "bot", "agent"].contains(row.targetKind ?? ""), let agentId = row.agentId { return "agent:\(agentId)" }
+            if ["task", "bot", "agent", "automaton"].contains(row.targetKind ?? ""), let agentId = row.agentId { return "agent:\(agentId)" }
+            // A Space opened here, or shared with the person.
+            if let space = row.openSpace { return "space:\(space.id)" }
+            if row.targetKind == "space", let id = row.targetId { return "space:\(id)" }
+            // A channel is its own, wherever it is filed.
+            if row.targetKind == MessagingRows.channelKind, let id = row.targetId { return "channel:\(id)" }
+            if let page = PlaceRows.pageId(row) { return "page:\(page)" }
             return row.id
         default:
             return nil
         }
     }
 
-    public static func key(_ surface: AgentWire.Surface) -> String {
-        surface.type == "document" ? "document:\(surface.id)" : "surface:\(surface.id)"
+    /// A Surface's key, or a cluster's vault's (`cluster`).
+    static func key(_ surface: AgentWire.Surface, cluster: Bool) -> String {
+        cluster ? Vaults.item(surface.id) : surface.type == "document" ? "document:\(surface.id)" : "surface:\(surface.id)"
     }
 
     /// The Surface kinds found by their own name (desktop's `surfaceRows`),
     /// while the phone shows them (`SurfaceKinds`): one that only points at
     /// an artifact, a bot or a task is found under that thing's name, and a
     /// kind this build doesn't know isn't found.
-    static var surfaceKinds: Set<String> { Set(["chat", "vault"].filter(SurfaceKinds.shown)) }
+    static var surfaceKinds: Set<String> { Set(["vault"].filter(SurfaceKinds.shown)) }
 
     /// What the phone finds for `query` in what it holds, as desktop's
     /// palette finds its own (`localFound`): the sidebar's bots, tasks and
     /// conversations, each also by its subtasks' titles (which aren't
     /// found apart), and the tasks the person isn't in (`unjoined`); the
     /// catalog's Surfaces; and the artifacts, todo lists and documents
-    /// among them.
+    /// among them; the Spaces the person joined and the automata they see.
     /// Best name first (`rank`, a Surface also by its kind and an artifact
     /// by its type), then what is the person's own before what isn't
     /// (desktop's tier: a project's conversation or a Surface), then the
     /// latest changed. A key the sidebar holds is its row, which opens as
-    /// the sidebar does.
-    public static func local(rows: [Row], unjoined: [Row] = [], surfaces: [AgentWire.Surface] = [], artifacts: [ArtifactSummary] = [], query: String) -> [Local] {
+    /// the sidebar does. On a `cluster` the catalog is its vaults, which no
+    /// one joins. A narrowed `scope` finds only its own kind, and with
+    /// nothing typed all of it, the latest changed first.
+    public static func local(rows: [Row], unjoined: [Row] = [], surfaces: [AgentWire.Surface] = [], artifacts: [ArtifactSummary] = [], spaces: [SpaceApp] = [], automata: [Automaton] = [],
+                             cluster: Bool = false, query: String, scope: Scope = .everything) -> [Local] {
         struct Candidate {
             var key: String
             var found: Found
@@ -168,7 +187,7 @@ public enum Search {
             guard let key = key(row) else { continue }
             var candidate = Candidate(key: key, found: .row(flat), updatedAt: row.activityTime ?? 0)
             switch row.targetKind {
-            case "surface":
+            case "surface", "vault":
                 guard let id = row.targetId else { continue }
                 joined.insert(id)
                 let type = row.surfaceType ?? catalog[id]?.type
@@ -176,8 +195,10 @@ public enum Search {
                 candidate.secondary = [surfaceTypeLabel(type)]
                 candidate.updatedAt = catalog[id]?.updatedAt ?? 0
                 candidate.detail = surfaceTypeLabel(type)
-            case "task", "bot", "agent":
-                candidate.detail = agentKindLabel(row.targetKind == "agent" ? "chat" : row.targetKind)
+            case "task", "bot", "agent", "automaton":
+                candidate.detail = row.about?.kind.label ?? agentKindLabel(row.targetKind == "agent" ? "chat" : row.targetKind)
+            case "space", "openSpace":
+                candidate.detail = L.native_search_space
             default:
                 if row.kind == .session {
                     // A project's conversation is one of its tabs on desktop, after what the sidebar lists.
@@ -191,21 +212,34 @@ public enum Search {
         }
         for row in unjoined {
             guard let agentId = row.agentId else { continue }
-            candidates.append(Candidate(key: "agent:\(agentId)", found: .row(row), tier: 1, updatedAt: row.activityTime ?? 0, detail: "Task you have not joined"))
+            candidates.append(Candidate(key: "agent:\(agentId)", found: .row(row), tier: 1, updatedAt: row.activityTime ?? 0,
+                                        detail: row.about.map { "\($0.kind.label) · \(L.native_searchShown_notJoined)" } ?? L.native_search_taskYouHaveNot))
         }
         for surface in surfaces where !joined.contains(surface.id) && surfaceKinds.contains(surface.type) {
-            candidates.append(Candidate(key: key(surface), found: .surface(surface), secondary: [surfaceTypeLabel(surface.type)], tier: 1,
-                                        updatedAt: surface.updatedAt ?? 0, detail: surfaceTypeLabel(surface.type)))
+            let kind = surfaceTypeLabel(surface.type)
+            candidates.append(Candidate(key: key(surface, cluster: cluster), found: .surface(surface), secondary: [kind], tier: cluster ? 0 : 1,
+                                        updatedAt: surface.updatedAt ?? 0, detail: cluster ? kind : L.native_search_notJoined(kind: kind)))
+        }
+        for space in spaces where space.valid && (space.publishedVersion != nil || space.draftVersion != nil) {
+            candidates.append(Candidate(key: "space:\(space.id)", found: .space(id: space.id, title: space.title, preview: space.publishedVersion == nil),
+                                        secondary: [L.native_search_space], tier: 1, detail: space.joined == true ? L.native_search_spaceJoined : L.native_search_space))
+        }
+        for automaton in automata where automaton.archivedAt == nil {
+            guard let agentId = automaton.agentId else { continue }
+            candidates.append(Candidate(key: "agent:\(agentId)", found: .automaton(automaton), secondary: [agentKindLabel("automaton")], tier: 1,
+                                        detail: [agentKindLabel("automaton"), automaton.username.map { "@\($0)" }].compactMap { $0 }.joined(separator: " · ")))
         }
         for artifact in artifacts where !artifact.deleted {
             candidates.append(Candidate(key: "artifact:\(artifact.id)", found: .artifact(artifact), secondary: [artifactTypeLabel(artifact.type)],
                                         updatedAt: artifact.updatedAt, detail: artifactTypeLabel(artifact.type)))
         }
         var seen: Set<String> = []
+        let lists = scope != .everything && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return candidates.enumerated()
             .compactMap { entry -> (order: (Int, Int, Double, Int), local: Local)? in
                 let candidate = entry.element
-                guard let rank = rank(candidate.found.label, query, secondary: candidate.secondary) else { return nil }
+                guard scope.holds(Search.scope(candidate.found)),
+                      let rank = lists ? 0 : rank(candidate.found.label, query, secondary: candidate.secondary) else { return nil }
                 return ((rank, candidate.tier, -candidate.updatedAt, entry.offset), Local(key: candidate.key, found: candidate.found, rank: rank, detail: candidate.detail))
             }
             .sorted { $0.order < $1.order }

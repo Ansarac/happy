@@ -11,7 +11,8 @@ public struct Intent: Codable, Equatable, Sendable {
         case archive
         case unarchive
         case leave
-        /// A Surface opened without being in it (`Store.join`).
+        /// A Surface or task opened without being in it (`Store.join`,
+        /// `TaskAccess`), its `kind` in the value.
         case join
         case delete
         case rename
@@ -19,6 +20,8 @@ public struct Intent: Codable, Equatable, Sendable {
         /// A bot or task moved in home's list (`SidebarReorder`): each move
         /// is kept as its own, so they reach the computer in the order made.
         case reorder
+        // Pins and folders were kinds here; one still kept from then no
+        // longer reads, and is never sent.
         /// A todo list's changes (`TodoOp`): one slot per todo for each.
         case todoCreate = "todo.create"
         case todoText = "todo.text"
@@ -397,6 +400,9 @@ public struct IntentOverlay: Equatable, Sendable {
     public var removed: Set<String> = []
     /// Things brought back from the archive.
     public var restored: Set<String> = []
+    /// Tasks opened here and being joined or restored (`TaskAccess`), by
+    /// ID, with when (ms): in the person's list until the server says.
+    public var brought: [String: Double] = [:]
     /// Names given here, by target.
     public var titles: [String: String] = [:]
     /// Answers given here, by question ID.
@@ -412,13 +418,16 @@ public struct IntentOverlay: Equatable, Sendable {
             switch intent.kind {
             case .read: read.insert(intent.target)
             case .archive, .leave, .delete: removed.insert(intent.target)
-            case .unarchive: restored.insert(intent.target)
+            case .unarchive:
+                restored.insert(intent.target)
+                if intent.value["kind"]?.stringValue == "task" { brought[intent.target] = Double(intent.createdAt) }
             case .rename: if let title = intent.value["title"]?.stringValue ?? intent.value.stringValue { titles[intent.target] = title }
             case .answer: answers[intent.target] = intent.value
             case .reorder:
                 guard let kind = intent.value["kind"]?.stringValue else { break }
                 moves.append(SidebarReorder.Move(kind: kind, id: intent.target, afterId: intent.value["afterId"]?.stringValue))
-            case .join, .todoCreate, .todoText, .todoStatus, .todoMove, .feedSeen, .feedReadAll: break
+            case .join: if intent.value["kind"]?.stringValue == "task" { brought[intent.target] = Double(intent.createdAt) }
+            case .todoCreate, .todoText, .todoStatus, .todoMove, .feedSeen, .feedReadAll: break
             }
         }
     }
@@ -450,6 +459,7 @@ public struct IntentOverlay: Equatable, Sendable {
             if let targetId = row.targetId, let title = titles[targetId] {
                 row.label = title
                 row.titled = true
+                row.isPlaceholder = false
             }
             result.append(row)
         }

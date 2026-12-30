@@ -10,8 +10,6 @@ import XCTest
 @MainActor
 final class InstanceSwitchUITests: XCTestCase {
     private let app = XCUIApplication()
-    /// The local happy-server the driver runs (`.context/hs-data`).
-    private static let server = "http://127.0.0.1:3077"
 
     private static let skipsQuiescence: Bool = {
         guard let process = NSClassFromString("XCUIApplicationProcess") else { return false }
@@ -69,10 +67,10 @@ final class InstanceSwitchUITests: XCTestCase {
         XCTAssertTrue(anyRow.waitForExistence(timeout: 90))
     }
 
-    /// A computer's home: its V2, search alone in the pill.
+    /// A computer's home: its V2, with search at the head of its list.
     private func assertAgentHome(_ message: String) {
         XCTAssertTrue(anyRow.waitForExistence(timeout: 15), message)
-        XCTAssertTrue(element("search").exists, "no search on the computer's home")
+        XCTAssertTrue(element("search-field").exists, "no search on the computer's home")
         XCTAssertFalse(app.buttons["Filter"].exists, "the computer's home still has a filter")
         XCTAssertFalse(app.buttons["Scan QR code"].exists)
     }
@@ -113,7 +111,11 @@ final class InstanceSwitchUITests: XCTestCase {
         pause(2)
     }
 
-    func testSwitchingDecidesHome() {
+    func testSwitchingDecidesHome() throws {
+        let port = try XCTUnwrap(ProcessInfo.processInfo.environment["HAPPY_SERVER_PORT"].flatMap(UInt16.init),
+                                 "Set TEST_RUNNER_HAPPY_SERVER_PORT to the local happy-server driver's bound port")
+        XCTAssertNotEqual(port, 0)
+        let serverURL = "http://127.0.0.1:\(port)"
         agentHome()
         assertAgentHome("not the computer's home at first")
         pause(1)
@@ -132,9 +134,9 @@ final class InstanceSwitchUITests: XCTestCase {
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         // A run before may have left it set.
-        if (field.value as? String)?.hasPrefix(Self.server) != true {
+        if (field.value as? String)?.hasPrefix(serverURL) != true {
             field.tap()
-            field.typeText(Self.server)
+            field.typeText(serverURL)
             app.buttons["Save"].firstMatch.tap()
             let confirm = app.alerts.buttons["Continue"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 10), "the local server wasn't accepted")

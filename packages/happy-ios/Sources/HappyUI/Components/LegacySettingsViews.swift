@@ -15,14 +15,14 @@ public final class SettingsHeaderView: UIView {
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        card.backgroundColor = UIColor(Palette.surface)
+        card.backgroundColor = UIColor(Palette.groupedCard)
         card.layer.cornerRadius = SettingsHeaderLayout.Metrics.cornerRadius
         card.layer.cornerCurve = .continuous
         logoView.contentMode = .scaleAspectFit
         addSubview(card)
         card.addSubview(logoView)
         updateAppearance()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self, UITraitDisplayScale.self]) { (self: Self, _) in
             self.updateAppearance()
         }
     }
@@ -47,7 +47,7 @@ public final class SettingsHeaderView: UIView {
         // logotype-dark is the dark artwork for light backgrounds.
         let dark = traitCollection.userInterfaceStyle == .dark
         logoView.image = .happy(dark ? "logotype-light" : "logotype-dark")
-        logoView.accessibilityLabel = "Happy"
+        logoView.accessibilityLabel = "Happy"  // localization: ignore (brand)
         card.layer.borderColor = UIColor(Palette.legacyDivider).resolvedColor(with: traitCollection).cgColor
         card.layer.borderWidth = 0.5
     }
@@ -95,7 +95,7 @@ public final class SettingsProfileHeaderView: UIView {
         self.content = content
         self.pictures = pictures
         super.init(frame: .zero)
-        card.backgroundColor = UIColor(Palette.surface)
+        card.backgroundColor = UIColor(Palette.groupedCard)
         card.layer.cornerRadius = SettingsProfileHeaderLayout.Metrics.cornerRadius
         card.layer.cornerCurve = .continuous
         addSubview(card)
@@ -104,7 +104,7 @@ public final class SettingsProfileHeaderView: UIView {
         }
         apply()
         updateBorder()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.updateBorder()
         }
     }
@@ -290,7 +290,7 @@ public final class BubblePreviewView: UIView {
             addSubview(line)
         }
         apply()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.apply()
         }
     }
@@ -592,7 +592,7 @@ public final class CenteredMessageView: UIView {
     public init(message: String, style: TextStyle, color: ColorToken) {
         label = StyledLabel(style: style, color: color, alignment: .center)
         super.init(frame: .zero)
-        backgroundColor = UIColor(Palette.groupedBackground)
+        backgroundColor = UIColor(Palette.groupedGround)
         label.string = message
         addSubview(label)
     }

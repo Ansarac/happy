@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import AVFoundation
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import OSLog
@@ -109,6 +110,9 @@ final class DeviceCamera: CameraEngine {
                     return
                 }
                 let granted = await AVCaptureDevice.requestAccess(for: .video)
+                if configuration.mode == .qr {
+                    Analytics.shared.permissionAnswered(.camera, granted: granted, surface: .qrScan)
+                }
                 guard let self, self.generation == generation else { return }
                 if granted { core.run(configuration) } else { state.availability = .denied }
             }

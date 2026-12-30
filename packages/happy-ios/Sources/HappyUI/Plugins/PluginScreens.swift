@@ -1,24 +1,28 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
-import SafariServices
 import UIKit
 
 /// The ways into a Happy Cloud server's plugins.
 @MainActor
 enum PluginScreens {
     /// Opens one plugin's page on `session` from `controller`: a Gen UI
-    /// `plugin` action, a plugins gate in onboarding, a row of the list.
+    /// `plugin` action, a plugins gate in onboarding, a row of the store.
     /// Pushed on the controller's navigation; presented in one of its own
-    /// when it has none.
+    /// when it has none. `configure` opens its setup sheet over it once
+    /// it shows; `installationId` opens that installation's.
     @discardableResult
-    static func open(pluginId: String, session: Session, from controller: UIViewController) -> PluginViewController {
+    static func open(pluginId: String, session: Session, from controller: UIViewController, configure: Bool = false, installationId: String? = nil) -> PluginViewController {
         let page = PluginViewController(session: session, pluginId: pluginId)
+        page.configuresOnAppear = configure || installationId != nil
+        page.configureInstallationId = installationId
         if let navigation = controller.navigationController ?? (controller as? UINavigationController) {
             navigation.pushViewController(page, animated: true)
             return page
         }
         page.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak page] _ in
+            Analytics.shared.controlUsed(.close, on: .plugin)
             page?.dismiss(animated: true)
         })
         let navigation = UINavigationController(rootViewController: page)
@@ -26,58 +30,113 @@ enum PluginScreens {
         controller.present(navigation, animated: true)
         return page
     }
-}
 
-/// Plugins' marks as a page's rows draw them: the picture once read (its
-/// ThumbHash until then) over the plugin glyph, which keeps the icon's
-/// lane and shows for a plugin without one. Each picture is asked for
-/// once; `arrived` redraws the page when one comes.
-@MainActor
-final class PluginMarks {
-    private let session: Session
-    private let arrived: () -> Void
-    private var pictures: [String: UIImage] = [:]
-    private var asked: Set<String> = []
-
-    init(session: Session, arrived: @escaping () -> Void) {
-        self.session = session
-        self.arrived = arrived
-    }
-
-    func apply(_ image: PluginImage?, to row: inout SettingsRow) {
-        row.icon = ("plugin", .blue)
-        guard let image else { return }
-        row.squareImage = true
-        row.image = pictures[image.path] ?? ThumbHashImages.image(image.thumbhash)
-        guard asked.insert(image.path).inserted else { return }
-        let pixels = Int(SettingsLayout.Metrics.tile * UIScreen.main.scale)
-        Task { @MainActor [weak self, session] in
-            guard let picture = await session.images.picture(image.path, thumbhash: image.thumbhash, pixels: pixels) else { return }
-            self?.pictures[image.path] = picture
-            self?.arrived()
-        }
+    /// Whose a new installation is, asked where the plugin leaves it open
+    /// and the person may make either: just theirs, or the team's, whose
+    /// agents then all act as the account signed in with. `then` hears
+    /// what to install as; nothing on Cancel.
+    static func askWhose(_ plugin: Plugin, catalog: PluginCatalog, from controller: UIViewController, then: @escaping (Bool?) -> Void) {
+        typealias Text = Strings.Plugins
+        guard catalog.asksWhose(plugin) else { return then(catalog.installsPrivately(plugin)) }
+        let choices = [(Text.justForMe, Text.justForMeSummary, true), (Text.forTheTeam, Text.forTheTeamSummary, false)]
+        // The plugin's own default first.
+        let ordered = plugin.sharing == .private ? choices : choices.reversed()
+        let alert = UIAlertController(title: Text.whoFor, message: ordered.map { "\($0.0): \($0.1)" }.joined(separator: "\n\n"), preferredStyle: .alert)
+        for (title, _, own) in ordered { alert.addAction(UIAlertAction(title: title, style: .default) { _ in then(own) }) }
+        alert.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel))
+        controller.present(alert, animated: true)
     }
 }
 
-/// Desktop's Plugins page (HappyAgentPluginsPage): what the team has
-/// installed, then every plugin the server offers, then Happy's own
-/// features, each installed or not for the person's account. A row opens
-/// the plugin. Opened from home's Plugins row under Artifacts, on a Happy
+/// The Plugin Store, as the App Store lists apps: search in the bar, then
+/// Discover / Installed / Made by your team, featured cards, and shelves
+/// by category, each plugin a row with one pill (Install, Open,
+/// Configure) and how many times it is installed. Installed plugins stay
+/// on Discover: one may be installed again. Opened from home's Plugins row and Settings, on a Happy
 /// Cloud server.
-final class PluginsViewController: SettingsPageViewController {
+final class PluginsViewController: UIViewController, UISearchResultsUpdating, AnalyticsPlaced {
+    var analyticsScreen: AnalyticsEvent.Screen? { .plugins }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        placeWillDisappear()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        placeDisappeared(analyticsScreen)
+    }
+
     private let session: Session
     private var watch: Watch?
-    private lazy var marks = PluginMarks(session: session) { [weak self] in self?.reload() }
+    private lazy var art = PluginArt(session: session) { [weak self] in self?.render() }
+    private let scroll = UIScrollView()
+    private let segments = UISegmentedControl(items: [Strings.Plugins.discover, Strings.Plugins.installed, Strings.Plugins.madeByTeam])
+    private let featuredStrip = UIScrollView()
+    private var cards: [PluginFeaturedCardView] = []
+    private var shelfTitles: [UILabel] = []
+    /// One row per shelf and plugin, by "shelf/plugin", kept while shown.
+    private var rowViews: [String: PluginRowView] = [:]
+    private let message = UILabel.store(StoreFonts.rowTagline, Palette.settingsSecondary, lines: 0)
+    private var segment: PluginStoreSegment = .discover
+    private var query = ""
+    /// Plugins a write runs for: a spinner in their pill.
+    private(set) var busy: Set<String> = []
+    private(set) var shelves: [PluginShelf] = []
+    private var featured: [Plugin] = []
+
+    /// What each shelf shows, by its ID: for the tests.
+    var shownShelves: [String: [String]] { Dictionary(uniqueKeysWithValues: shelves.map { ($0.id, $0.plugins.map(\.id)) }) }
+    /// The custom plugins shown, by name: for the tests.
+    var shownCustom: [String] { shelves.flatMap(\.custom).map(\.name) }
+    /// The pill a plugin wears on the current tab, if listed.
+    func shownAction(_ pluginId: String) -> PluginStoreAction? {
+        guard let catalog = session.plugins.state.catalog, let plugin = catalog.plugin(pluginId),
+              shelves.contains(where: { $0.plugins.contains { $0.id == pluginId } }) || featured.contains(where: { $0.id == pluginId }) else { return nil }
+        return catalog.action(plugin, busy: busy.contains(pluginId))
+    }
 
     init(session: Session) {
         self.session = session
-        super.init(title: Strings.Plugins.title)
+        super.init(nibName: nil, bundle: nil)
+        title = Strings.Plugins.title
     }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        sidebarVisited(.item("nav:plugins"), session: session)
         view.accessibilityIdentifier = "plugins"
-        watch = session.plugins.watch { [weak self] in self?.reload() }
+        view.backgroundColor = UIColor(Palette.storeGround)
+        navigationItem.largeTitleDisplayMode = .never
+        let search = UISearchController(searchResultsController: nil)
+        search.searchResultsUpdater = self
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = Strings.Plugins.searchPlaceholder
+        navigationItem.searchController = search
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+        scroll.alwaysBounceVertical = true
+        scroll.keyboardDismissMode = .onDrag
+        view.addSubview(scroll)
+        segments.selectedSegmentIndex = 0
+        // "Made by your team" is longer than the others; equal thirds cut it off.
+        segments.apportionsSegmentWidthsByContent = true
+        segments.accessibilityIdentifier = "plugins-segments"
+        segments.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            segment = PluginStoreSegment.allCases[max(0, segments.selectedSegmentIndex)]
+            render()
+        }, for: .valueChanged)
+        featuredStrip.showsHorizontalScrollIndicator = false
+        featuredStrip.decelerationRate = .fast
+        message.textAlignment = .center
+        message.isUserInteractionEnabled = true
+        message.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(retry)))
+        for view in [segments, featuredStrip, message] as [UIView] { scroll.addSubview(view) }
+        watch = session.plugins.watch { [weak self] in self?.render() }
+        render()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -85,364 +144,206 @@ final class PluginsViewController: SettingsPageViewController {
         session.plugins.load()
     }
 
-    override func makeRows() -> [[SettingsRow]] {
-        typealias Text = Strings.Plugins
-        switch session.plugins.state {
-        case .loading:
-            return [[SettingsRow(id: "plugins-loading", title: Text.loading, accessory: .none, dimmed: true)]]
-        case .failed:
-            return [[
-                SettingsRow(id: "plugins-failed", title: Text.loadFailed, accessory: .none, dimmed: true),
-                SettingsRow(id: "plugins-retry", title: Text.tryAgain, icon: ("refresh", .action), accessory: .none, action: { [weak self] in self?.session.plugins.load() }),
-            ]]
-        case .loaded(let catalog):
-            return cards(catalog)
-        }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        placeAppeared(analyticsScreen)
     }
 
-    private func cards(_ catalog: PluginCatalog) -> [[SettingsRow]] {
+    func updateSearchResults(for searchController: UISearchController) {
+        let text = searchController.searchBar.text ?? ""
+        guard text != query else { return }
+        query = text
+        render()
+    }
+
+    /// Search for `text`, as typing it would: for the harness.
+    func search(_ text: String) {
+        navigationItem.searchController?.searchBar.text = text
+        query = text
+        render()
+    }
+
+    /// Shows tab `segment`, as a tap on it would.
+    func show(_ segment: PluginStoreSegment) {
+        self.segment = segment
+        segments.selectedSegmentIndex = PluginStoreSegment.allCases.firstIndex(of: segment) ?? 0
+        render()
+    }
+
+    @objc private func retry() {
+        if case .failed = session.plugins.state { session.plugins.load() }
+    }
+
+    private func render() {
+        guard isViewLoaded else { return }
         typealias Text = Strings.Plugins
-        var cards: [[SettingsRow]] = []
-        let integrations = Set(catalog.integrations.map(\.id))
-        if let installations = catalog.installations?.filter({ catalog.plugin($0.pluginId)?.kind != .feature }) {
-            var card = installations.map { installation in
-                var row = SettingsRow(id: "installation-\(installation.id)", title: installation.title, action: { [weak self] in self?.open(installation.pluginId) })
-                row.subtitle = Text.status(installation)
-                row.dimmed = !installation.available
-                mark(installation.image ?? catalog.plugin(installation.pluginId)?.image, in: &row)
-                return row
-            }
-            if card.isEmpty {
-                card = [SettingsRow(id: "plugins-installed-empty", title: Text.nothingInstalled, accessory: .none, dimmed: true)]
-                card[0].footer = catalog.canManage ? Text.nothingInstalledHint : nil
-            }
-            card[0].header = Text.installed
+        guard let catalog = session.plugins.state.catalog else {
+            shelves = []
+            featured = []
+            message.text = session.plugins.state == .failed ? "\(Text.loadFailed) \(Text.tryAgain)." : Text.loading
+            apply(catalog: nil)
+            return
+        }
+        segments.setTitle(Text.discover, forSegmentAt: 0)
+        segments.setTitle(Text.segment(Text.installed, count: catalog.installedCount), forSegmentAt: 1)
+        segments.setTitle(Text.segment(Text.madeByTeam, count: catalog.teamCount), forSegmentAt: 2)
+        shelves = catalog.shelves(segment, query: query)
+        featured = segment == .discover && query.trimmingCharacters(in: .whitespaces).isEmpty ? catalog.featured : []
+        message.text = !query.trimmingCharacters(in: .whitespaces).isEmpty ? Text.noResults
+            : segment == .installed ? Text.nothingInstalledYet
+            : segment == .team ? Text.nothingFromTeam
+            : Text.noneOffered
+        apply(catalog: catalog)
+    }
+
+    private func apply(catalog: PluginCatalog?) {
+        let scale = traitCollection.displayScale
+        // Cards.
+        while cards.count < featured.count {
+            let card = PluginFeaturedCardView()
+            featuredStrip.addSubview(card)
             cards.append(card)
         }
-        var available = catalog.plugins.filter { integrations.contains($0.id) }.map { plugin in
-            var row = SettingsRow(id: "plugin-\(plugin.id)", title: plugin.name,
-                                  value: catalog.installations(of: plugin.id).isEmpty ? nil : Text.installedValue,
-                                  action: { [weak self] in self?.open(plugin.id) })
-            row.subtitle = plugin.description.isEmpty ? Text.version(plugin.version) : plugin.description
-            row.subtitleLines = 2
-            mark(plugin.image, in: &row)
-            return row
-        }
-        if available.isEmpty { available = [SettingsRow(id: "plugins-none", title: Text.noneOffered, accessory: .none, dimmed: true)] }
-        available[0].header = Text.available
-        if !catalog.canManage {
-            available[available.count - 1].footer = catalog.installations == nil ? Text.membersCantSeeInstalled : Text.membersCantInstall
-        }
-        cards.append(available)
-        // Every member's own, whatever `canManage` says.
-        var features = catalog.features.map { plugin in
-            var row = SettingsRow(id: "plugin-\(plugin.id)", title: plugin.name, value: catalog.installed(plugin) ? Text.installedValue : Text.notInstalledValue,
-                                  action: { [weak self] in self?.open(plugin.id) })
-            row.subtitle = plugin.description.isEmpty ? nil : plugin.description
-            row.subtitleLines = 2
-            mark(plugin.image, in: &row)
-            return row
-        }
-        if !features.isEmpty {
-            features[0].header = Text.features
-            features[features.count - 1].footer = Text.featuresHint
-            cards.append(features)
-        }
-        return cards
-    }
-
-    private func mark(_ image: PluginImage?, in row: inout SettingsRow) { marks.apply(image, to: &row) }
-
-    private func open(_ pluginId: String) {
-        PluginScreens.open(pluginId: pluginId, session: session, from: self)
-    }
-}
-
-/// Desktop's plugin page (HappyAgentPluginPage): what the plugin is, each
-/// of the team's installations of it and what each still needs, then the
-/// tools it gives agents. A manager installs it here, sets each
-/// installation up by one of its plugin's methods (typed fields, or the
-/// provider's page in the in-app browser, closed once it is active), signs
-/// it out and removes it.
-final class PluginViewController: SettingsPageViewController {
-    let pluginId: String
-    let session: Session
-    private var watch: Watch?
-    private lazy var marks = PluginMarks(session: session) { [weak self] in self?.reload() }
-    /// The rows whose act is running: a spinner in place of their value.
-    private(set) var busy: Set<String> = []
-    /// The provider's page while a sign-in runs there, and the installation it is for.
-    private var browser: (page: SFSafariViewController, installationId: String)?
-    /// Hears every catalog the page reads while it lives, the one it
-    /// opens on first: a Gen UI `plugin` element that opened it watches
-    /// for an active installation.
-    var onCatalog: ((PluginCatalog) -> Void)? {
-        didSet { session.plugins.state.catalog.map { onCatalog?($0) } }
-    }
-
-    init(session: Session, pluginId: String) {
-        self.session = session
-        self.pluginId = pluginId
-        super.init(title: session.plugins.state.catalog?.name(of: pluginId) ?? Strings.Plugins.title)
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.accessibilityIdentifier = "plugin"
-        watch = session.plugins.watch { [weak self] in self?.changed() }
-    }
-
-    private func changed() {
-        guard let catalog = session.plugins.state.catalog else { return reload() }
-        onCatalog?(catalog)
-        title = catalog.name(of: pluginId)
-        // Signed in on the provider's page: the server says so, and the page goes.
-        if let browser, catalog.installations?.first(where: { $0.id == browser.installationId })?.status == .active {
-            self.browser = nil
-            browser.page.dismiss(animated: true)
-        }
-        reload()
-    }
-
-    override func makeRows() -> [[SettingsRow]] {
-        typealias Text = Strings.Plugins
-        switch session.plugins.state {
-        case .loading:
-            return [[SettingsRow(id: "plugin-loading", title: Text.loading, accessory: .none, dimmed: true)]]
-        case .failed:
-            return [[
-                SettingsRow(id: "plugin-failed", title: Text.loadFailed, accessory: .none, dimmed: true),
-                SettingsRow(id: "plugin-retry", title: Text.tryAgain, icon: ("refresh", .action), accessory: .none, action: { [weak self] in self?.session.plugins.load() }),
-            ]]
-        case .loaded(let catalog):
-            return cards(catalog)
-        }
-    }
-
-    func cards(_ catalog: PluginCatalog) -> [[SettingsRow]] {
-        typealias Text = Strings.Plugins
-        let plugin = catalog.plugin(pluginId)
-        let installations = catalog.installations(of: pluginId)
-        guard plugin != nil || !installations.isEmpty else {
-            return [[SettingsRow(id: "plugin-missing", title: Text.notOffered, accessory: .none, dimmed: true)]]
-        }
-        if let plugin, plugin.kind == .feature { return featureCards(plugin, catalog: catalog) }
-        var head = SettingsRow(id: "plugin-head", title: catalog.name(of: pluginId), accessory: .none)
-        head.subtitle = plugin.map { Text.version($0.version) }
-        mark(plugin?.image ?? installations.first?.image, in: &head)
-        let about: String? = if let plugin { plugin.description.isEmpty ? nil : plugin.description } else { Text.noLongerOffered }
-        head.footer = [about, catalog.canManage ? nil : Text.membersCantSetUp].compactMap { $0 }.joined(separator: "\n\n")
-        var cards: [[SettingsRow]] = [[head]]
-        if let plugin, catalog.canManage {
-            cards.append([acting(SettingsRow(id: "plugin-install", title: installations.isEmpty ? Text.install : Text.installAgain, icon: ("add", .action),
-                                             accessory: .none, action: { [weak self] in self?.install(plugin) }))])
-        }
-        for installation in installations {
-            cards.append(card(installation, catalog: catalog))
-        }
-        if let tools = plugin?.tools, !tools.isEmpty {
-            var card = tools.map { tool in
-                var row = SettingsRow(id: "tool-\(tool.name)", title: tool.name, accessory: .none)
-                row.subtitle = tool.summary.isEmpty ? nil : tool.summary
-                row.subtitleLines = 0
-                return row
+        while cards.count > featured.count { cards.removeLast().removeFromSuperview() }
+        if let catalog {
+            for (card, plugin) in zip(cards, featured) {
+                guard let feature = plugin.store?.featured else { continue }
+                let width = PluginFeaturedCardLayout.strip(width: view.bounds.width, count: featured.count).cards.first?.width ?? view.bounds.width
+                card.show(plugin, feature: feature, action: catalog.action(plugin, busy: busy.contains(plugin.id)),
+                          picture: art.image(feature.image.still, points: max(width, PluginFeaturedCardLayout.Metrics.height * CGFloat(feature.image.aspect)), scale: scale),
+                          icon: art.image(plugin.image, points: PluginFeaturedCardLayout.Metrics.barIcon, scale: scale))
+                card.opened = { [weak self] in self?.open(plugin.id) }
+                card.pill.tapped = { [weak self] in self?.act(plugin.id) }
             }
-            card[0].header = Text.tools
-            cards.append(card)
         }
-        return cards
-    }
-
-    /// A feature plugin: what it is, then Install or Uninstall for the
-    /// person's own account, which anyone may do; nothing to set up, sign
-    /// in to or label. Uninstalling says that it deletes nothing.
-    private func featureCards(_ plugin: Plugin, catalog: PluginCatalog) -> [[SettingsRow]] {
-        typealias Text = Strings.Plugins
-        let installed = catalog.installed(plugin)
-        var head = SettingsRow(id: "plugin-head", title: plugin.name, value: installed ? Text.installedValue : Text.notInstalledValue, accessory: .none)
-        head.subtitle = plugin.version.isEmpty ? nil : Text.version(plugin.version)
-        mark(plugin.image, in: &head)
-        head.footer = plugin.description.isEmpty ? nil : plugin.description
-        var act = installed
-            ? acting(SettingsRow(id: "plugin-uninstall", title: Text.uninstall, icon: ("trash", .action), accessory: .none, destructive: true,
-                                 action: { [weak self] in self?.confirmUninstall(plugin, catalog: catalog) }))
-            : acting(SettingsRow(id: "plugin-install", title: Text.install, icon: ("add", .action), accessory: .none,
-                                 action: { [weak self] in self?.installFeature(plugin) }))
-        act.footer = installed ? Text.uninstallKeeps(plugin.name) : Text.installBrings(plugin.name)
-        var cards: [[SettingsRow]] = [[head], [act]]
-        if !plugin.tools.isEmpty {
-            var card = plugin.tools.map { tool in
-                var row = SettingsRow(id: "tool-\(tool.name)", title: tool.name, accessory: .none)
-                row.subtitle = tool.summary.isEmpty ? nil : tool.summary
-                row.subtitleLines = 0
-                return row
-            }
-            card[0].header = Text.tools
-            cards.append(card)
+        featuredStrip.isHidden = featured.isEmpty
+        // Shelves.
+        while shelfTitles.count < shelves.count {
+            let label = UILabel.store(StoreFonts.shelfTitle, Palette.text)
+            label.accessibilityTraits = .header
+            scroll.addSubview(label)
+            shelfTitles.append(label)
         }
-        return cards
-    }
-
-    /// One installation: its state, then what a manager can do with it.
-    private func card(_ installation: PluginInstallation, catalog: PluginCatalog) -> [SettingsRow] {
-        typealias Text = Strings.Plugins
-        let id = installation.id
-        var status = SettingsRow(id: "installation-\(id)-status", title: Text.status, value: Text.status(installation), accessory: .none)
-        status.header = installation.title
-        status.dimmed = !installation.available
-        var card = [status]
-        if catalog.canManage, installation.available {
-            if case .signIn(let methods) = catalog.setup(installation) {
-                for method in methods {
-                    card.append(acting(SettingsRow(id: "installation-\(id)-method-\(method.id)", title: Text.setUp(with: method.label), icon: (Self.glyph(method), .action),
-                                                   accessory: .none, action: { [weak self] in self?.setUp(installation, method: method) })))
+        while shelfTitles.count > shelves.count { shelfTitles.removeLast().removeFromSuperview() }
+        for (label, shelf) in zip(shelfTitles, shelves) { label.text = shelf.title }
+        var kept: Set<String> = []
+        if let catalog {
+            for shelf in shelves {
+                for (index, plugin) in shelf.plugins.enumerated() {
+                    let row = row("\(shelf.id)/\(plugin.id)", &kept)
+                    row.show(plugin, action: catalog.action(plugin, busy: busy.contains(plugin.id)), count: catalog.installationCount(of: plugin.id),
+                             picture: art.image(plugin.image, points: PluginRowLayout.Metrics.icon, scale: scale), separator: index < shelf.rows.count - 1)
+                    row.opened = { [weak self] in self?.open(plugin.id) }
+                    row.pill.tapped = { [weak self] in self?.act(plugin.id) }
+                }
+                for (index, plugin) in shelf.custom.enumerated() {
+                    let row = row(shelf.key(plugin), &kept)
+                    row.show(plugin, picture: art.image(plugin.image, points: PluginRowLayout.Metrics.icon, scale: scale), separator: index < shelf.custom.count - 1)
+                    row.opened = { [weak self] in self?.open(plugin) }
                 }
             }
-            if installation.isSignedIn {
-                card.append(acting(SettingsRow(id: "installation-\(id)-sign-out", title: Text.signOut, icon: ("log-out-outline", .action), accessory: .none,
-                                               action: { [weak self] in self?.signOut(installation) })))
-            }
-            card.append(acting(SettingsRow(id: "installation-\(id)-remove", title: Text.remove, icon: ("trash", .action), accessory: .none, destructive: true,
-                                           action: { [weak self] in self?.confirmRemove(installation) })))
         }
-        return card
+        for (key, row) in rowViews where !kept.contains(key) {
+            row.removeFromSuperview()
+            rowViews.removeValue(forKey: key)
+        }
+        message.isHidden = !shelves.isEmpty
+        segments.isHidden = catalog == nil
+        view.setNeedsLayout()
     }
 
-    private static func glyph(_ method: PluginAuthMethod) -> String {
-        if case .oauth = method { return "globe-outline" }
-        return "key-outline"
-    }
-
-    /// A row whose act is running shows a spinner and does nothing more.
-    private func acting(_ row: SettingsRow) -> SettingsRow {
-        guard busy.contains(row.id) else { return row }
-        var row = row
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.startAnimating()
-        row.valueView = spinner
-        row.action = nil
+    /// The row kept as `key`, made the first time.
+    private func row(_ key: String, _ kept: inout Set<String>) -> PluginRowView {
+        kept.insert(key)
+        if let row = rowViews[key] { return row }
+        let row = PluginRowView()
+        scroll.addSubview(row)
+        rowViews[key] = row
         return row
     }
 
-    private func mark(_ image: PluginImage?, in row: inout SettingsRow) { marks.apply(image, to: &row) }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        scroll.frame = view.bounds
+        let width = scroll.readableColumn(width: view.bounds.width)
+        let rows = shelves.map { shelf in
+            shelf.rows.map { rowViews[$0]?.layout(width: width).size.height ?? 0 }
+        }
+        let layout = PluginStoreListLayout(width: width, featured: !featured.isEmpty,
+                                           shelves: zip(shelfTitles, rows).map { .init(title: .label($0.0), rows: $0.1) },
+                                           empty: shelves.isEmpty ? .label(message) : nil)
+        segments.frame = layout.segments
+        if let strip = layout.featured {
+            featuredStrip.frame = strip
+            let cardsLayout = PluginFeaturedCardLayout.strip(width: strip.width, count: cards.count)
+            for (card, frame) in zip(cards, cardsLayout.cards) { card.frame = frame }
+            featuredStrip.contentSize = CGSize(width: cardsLayout.contentWidth, height: strip.height)
+        }
+        for (index, (label, shelf)) in zip(shelfTitles, shelves).enumerated() where index < layout.shelves.count {
+            label.frame = layout.shelves[index].title
+            for (row, frame) in zip(shelf.rows, layout.shelves[index].rows) { rowViews[row]?.frame = frame }
+        }
+        message.frame = layout.empty ?? .zero
+        scroll.contentSize = CGSize(width: width, height: layout.contentHeight)
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        render()
+    }
 
     // MARK: Acts
 
-    /// Runs `act` with `row` spinning; a refusal is said under `failure`.
-    private func run<T: Sendable>(
-        _ row: String,
-        failure: String,
-        _ act: @escaping @Sendable (AgentClient) async throws -> T,
-        then: @escaping (T) -> Void = { _ in }
-    ) {
-        guard !busy.contains(row) else { return }
-        busy.insert(row)
-        reload()
+    private func open(_ pluginId: String, configure: Bool = false, installationId: String? = nil) {
+        PluginScreens.open(pluginId: pluginId, session: session, from: self, configure: configure, installationId: installationId)
+    }
+
+    /// The page of one made on the server.
+    func open(_ plugin: CustomPlugin) {
+        navigationController?.pushViewController(CustomPluginViewController(session: session, plugin: plugin), animated: true)
+    }
+
+    /// What a pill does: Install installs here (and goes on to setting it
+    /// up when it needs that); Configure opens its setup over its page;
+    /// Open and View open its page.
+    func act(_ pluginId: String) {
+        guard let catalog = session.plugins.state.catalog, let plugin = catalog.plugin(pluginId) else { return }
+        switch catalog.action(plugin, busy: busy.contains(pluginId)) {
+        case .install:
+            PluginScreens.askWhose(plugin, catalog: catalog, from: self) { [weak self] own in self?.install(plugin, private: own) }
+        // Of several, its page says which one waits.
+        case .configure: open(pluginId, configure: catalog.installations(of: pluginId).count < 2)
+        case .open, .view: open(pluginId)
+        case .working: break
+        }
+    }
+
+    private func install(_ plugin: Plugin, private own: Bool?) {
+        let (pluginId, engine, feature) = (plugin.id, session.engine, plugin.kind == .feature)
+        busy.insert(pluginId)
+        render()
+        Haptics.play(.pick)
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let value = try await session.plugins.write(act)
-                busy.remove(row)
-                reload()
-                then(value)
+                let installation = try await session.plugins.write { try await $0.installPlugin(pluginId, private: own) }
+                busy.remove(pluginId)
+                render()
+                if feature { await engine.refreshFeatures() }
+                else if installation.status != .active, !plugin.authMethods.isEmpty { open(pluginId, installationId: installation.id) }
             } catch {
-                busy.remove(row)
-                reload()
-                Alerts.show(failure, Strings.Plugins.words(error), on: self)
+                busy.remove(pluginId)
+                render()
+                Alerts.show(Strings.Plugins.installFailed, Strings.Plugins.words(error), on: self)
             }
         }
-    }
-
-    /// Installs it once more; an installation with one way to set it up
-    /// goes straight to it.
-    func install(_ plugin: Plugin) {
-        let pluginId = plugin.id
-        run("plugin-install", failure: Strings.Plugins.installFailed, { try await $0.installPlugin(pluginId) }) { [weak self] installation in
-            guard installation.status != .active, plugin.authMethods.count == 1, let method = plugin.authMethods.first else { return }
-            self?.setUp(installation, method: method)
-        }
-    }
-
-    /// Installs a feature plugin for the person's account; installed
-    /// already, the server answers it as it is.
-    func installFeature(_ plugin: Plugin) {
-        let (pluginId, engine) = (plugin.id, session.engine)
-        run("plugin-install", failure: Strings.Plugins.installFailed, { try await $0.installPlugin(pluginId) }) { _ in
-            Task { await engine.refreshFeatures() }
-        }
-    }
-
-    func confirmUninstall(_ plugin: Plugin, catalog: PluginCatalog) {
-        typealias Text = Strings.Plugins
-        let alert = UIAlertController(title: Text.uninstallTitle(plugin.name), message: Text.uninstallKeeps(plugin.name), preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel))
-        alert.addAction(UIAlertAction(title: Text.uninstall, style: .destructive) { [weak self] _ in self?.uninstallFeature(plugin, catalog: catalog) })
-        present(alert, animated: true)
-    }
-
-    /// Its installation's ID is the plugin's (API.md, "Feature plugins");
-    /// one already uninstalled counts as uninstalled.
-    func uninstallFeature(_ plugin: Plugin, catalog: PluginCatalog) {
-        let id = catalog.installations(of: plugin.id).first?.id ?? plugin.id
-        let engine = session.engine
-        run("plugin-uninstall", failure: Strings.Plugins.uninstallFailed, { try await $0.removePluginInstallation(id) }) { _ in
-            Task { await engine.refreshFeatures() }
-        }
-    }
-
-    func setUp(_ installation: PluginInstallation, method: PluginAuthMethod) {
-        switch method {
-        case .fields(_, let label, let fields):
-            let form = FieldsFormViewController(title: label, fields: fields.map(FieldsFormViewController.Field.init), footer: Strings.Plugins.setupHint,
-                                               action: Strings.Plugins.connect, failure: Strings.Plugins.setupFailed, words: Strings.Plugins.words) { [weak self] values in
-                guard let self else { throw CancellationError() }
-                let id = installation.id
-                _ = try await session.plugins.write { try await $0.configurePluginInstallation(id, method: method.id, values: values) }
-            }
-            navigationController?.pushViewController(form, animated: true)
-        case .oauth:
-            let id = installation.id
-            run("installation-\(id)-method-\(method.id)", failure: Strings.Plugins.connectFailed, { try await $0.connectPluginInstallation(id, method: method.id) }) { [weak self] url in
-                self?.openSignIn(url, installationId: id)
-            }
-        }
-    }
-
-    /// The provider's page in the app's own browser. The server finishes
-    /// the sign-in; `plugins.changed` says so and the page goes
-    /// (`changed`). Closed by hand, the list is read again.
-    private func openSignIn(_ url: URL, installationId: String) {
-        let page = SFSafariViewController(url: url)
-        page.dismissButtonStyle = .close
-        page.delegate = self
-        browser = (page, installationId)
-        present(page, animated: true)
-    }
-
-    func signOut(_ installation: PluginInstallation) {
-        let id = installation.id
-        run("installation-\(id)-sign-out", failure: Strings.Plugins.signOutFailed) { try await $0.disconnectPluginInstallation(id) }
-    }
-
-    func confirmRemove(_ installation: PluginInstallation) {
-        typealias Text = Strings.Plugins
-        let alert = UIAlertController(title: Text.removeTitle(installation.title), message: Text.removeMessage, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: Strings.Common.cancel, style: .cancel))
-        alert.addAction(UIAlertAction(title: Text.removeConfirm, style: .destructive) { [weak self] _ in self?.remove(installation) })
-        present(alert, animated: true)
-    }
-
-    func remove(_ installation: PluginInstallation) {
-        let id = installation.id
-        run("installation-\(id)-remove", failure: Strings.Plugins.removeFailed) { try await $0.removePluginInstallation(id) }
     }
 }
 
-extension PluginViewController: @MainActor SFSafariViewControllerDelegate {
-    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-        browser = nil
-        session.plugins.load()
-    }
+private extension PluginShelf {
+    func key(_ plugin: CustomPlugin) -> String { "\(id)/custom:\(plugin.id)" }
+    /// Its rows' keys, top to bottom.
+    var rows: [String] { plugins.map { "\(id)/\($0.id)" } + custom.map(key) }
 }
 
 extension FieldsFormViewController.Field {

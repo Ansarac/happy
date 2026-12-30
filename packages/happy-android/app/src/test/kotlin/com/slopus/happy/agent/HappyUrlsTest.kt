@@ -237,10 +237,49 @@ class HappyUrlsTest {
     }
 
     @Test
+    fun aSettingsUrlMayNameOneSetting() {
+        val url = "happy://settings/general?setting=hide-subtasks"
+        val link = HappyLink.Settings("general", setting = "hide-subtasks")
+        assertEquals(link, parse(url))
+        assertEquals(url, HappyUrls.format(link))
+        assertEquals(HappyUrl(link, instance), HappyUrls.parse("happy://$instance/settings/general?setting=hide-subtasks"))
+        assertEquals("happy://$instance/settings/general?setting=hide-subtasks", HappyUrls.format(link, instance))
+        // One nothing has is still a link: its page just opens.
+        assertEquals(HappyLink.Settings("voice", setting = "no-such-2"), parse("happy://settings/voice?setting=no-such-2"))
+        for (page in HappyUrls.SETTINGS_PAGES) assertEquals(page, '/' !in page, HappyUrls.parse("happy://settings/$page?setting=theme") != null)
+        for (query in listOf(
+            "setting=", "setting", "setting=Hide", "setting=hide_subtasks", "setting=-a", "setting=a-", "setting=a--b", "setting=a%20b",
+            "setting=a&setting=b", "setting=a&to=team", "to=team&setting=a", "setting=a#top", "setting=a\n", "Setting=a", "x=1",
+            "setting=" + "a".repeat(65),
+        )) assertNull(query, HappyUrls.parse("happy://settings/general?$query"))
+        assertThrows(IllegalArgumentException::class.java) { HappyUrls.format(HappyLink.Settings("general", setting = "Not One")) }
+        assertThrows(IllegalArgumentException::class.java) { HappyUrls.format(HappyLink.Settings("providers/add", setting = "theme")) }
+    }
+
+    @Test
     fun settingsUrlsHaveAnInstanceForm() {
         val url = "happy://$instance/settings/mobile-access"
         assertEquals(HappyUrl(HappyLink.Settings("mobile-access"), instance), HappyUrls.parse(url))
         assertEquals(url, HappyUrls.format(HappyLink.Settings("mobile-access"), instance))
         assertNull(HappyUrls.parse("happy://$instance/settings/nowhere"))
+    }
+
+    @Test
+    fun aMessageOfAConversationOrAChannelHasItsOwnLink() {
+        val agent = HappyLink.Message(HappyLink.MessagePlace.Agent("a1"), "m7")
+        val channel = HappyLink.Message(HappyLink.MessagePlace.Channel("c1"), "m8")
+        assertEquals(HappyUrl(agent), HappyUrls.parse("happy://agents/a1/messages/m7"))
+        assertEquals(HappyUrl(channel), HappyUrls.parse("happy://channels/c1/messages/m8"))
+        assertEquals("happy://agents/a1/messages/m7", HappyUrls.format(agent))
+        assertEquals("happy://channels/c1/messages/m8", HappyUrls.format(channel))
+        assertEquals(HappyUrl(channel, instance), HappyUrls.parse("happy://$instance/channels/c1/messages/m8"))
+        // A channel itself is a reference, distinct from its messages.
+        val whole = HappyLink.Reference(HappyReferenceKind.Channel, "c1")
+        assertEquals(HappyUrl(whole), HappyUrls.parse("happy://channels/c1"))
+        assertEquals("happy://channels/c1", HappyUrls.format(whole))
+        for (url in listOf("happy://channels/c1?version=2", "happy://channels/c1/messages/", "happy://agents/a1/messages/m7/x", "happy://channels/c1/messages/m8?x=1")) {
+            assertNull(url, HappyUrls.parse(url))
+            assertTrue(url, HappyUrls.owns(url))
+        }
     }
 }

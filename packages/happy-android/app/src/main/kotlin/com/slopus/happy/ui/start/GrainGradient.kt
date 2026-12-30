@@ -23,10 +23,11 @@
  *
  * Changes from the original: GLSL ES 3.0 to AGSL; only the "corners" shape,
  * with Paper's defaults (fit contain, scale 1, no rotation or offset,
- * speed 1, softness 0.5, intensity 0.5, noise 0.25, four colours) fixed in
+ * softness 0.5, intensity 0.5, noise 0.25, four colours) fixed in
  * the source; the noise texture behind randomR replaced by Paper's
  * proceduralHash21 over the same 100-cell period; fwidth, which AGSL lacks,
  * replaced by forward differences of the grain one pixel right and one down.
+ * It moves at half Paper's speed ([GRAIN_SPEED]).
  * The grain, which never moves, is worked out once per size into a bitmap
  * (`grainField`) that every frame reads, as happy-ios's `grain_field` does.
  */
@@ -51,10 +52,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,6 +75,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -91,7 +96,7 @@ object GrainGradientTags {
 
 /**
  * Paper's Grain Gradient, "corners" shape, behind [modifier]'s bounds. It
- * moves at Paper's default speed while the screen is resumed, a frame on
+ * moves at half Paper's speed ([GRAIN_SPEED]) while the screen is resumed, a frame on
  * every one of the display's (120 a second on the Fold's and other
  * high-rate screens, which `MaxRefreshRate` asks for, 60 elsewhere), as
  * happy-ios's does, and holds still while covered or in the background, and
@@ -106,13 +111,65 @@ object GrainGradientTags {
  * it is, so its first frame is late rather than drawn without its grain.
  * Nothing fades in. Before Android 13 there is no runtime shader: the same
  * frame 0 is drawn once by OpenGL ES ([ShaderStills]).
+ *
+ * [maxRate] caps the frames a second it moves at, for a screen whose
+ * see-through rows and faded edges are composited over it again on every
+ * frame it draws (onboarding's AI and Tools steps: 30, as iOS's); while
+ * [held] says so (a finger scrolling what lies over it) it holds still where
+ * it is, and goes on from there once let go. Each frame is drawn in its own
+ * layer: nothing over it is recorded again because it moved.
  */
 @Composable
-fun GrainGradient(palette: GrainPalette, modifier: Modifier = Modifier) {
+fun GrainGradient(palette: GrainPalette, modifier: Modifier = Modifier, maxRate: Int? = null, held: () -> Boolean = { false }) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && GrainCache.available) {
-        ShaderGrainGradient(palette, modifier)
+        ShaderGrainGradient(palette, modifier, maxRate, held)
     } else {
         StillGrainGradient(palette, modifier)
+    }
+}
+
+/** How fast the sky moves beside Paper's default. The clock and its frame cap keep real time; only the time drawn is scaled. */
+internal const val GRAIN_SPEED = 0.5
+
+/** The shader's `u_time`, in seconds, once the clock has moved [elapsed] nanoseconds. */
+internal fun grainTime(elapsed: Long): Float = (elapsed / 1_000_000_000.0 * GRAIN_SPEED).toFloat()
+
+/**
+ * The gradient's clock: the nanoseconds it has moved, summed whole so its
+ * rate holds however long it runs, and shown at most [maxRate] times a
+ * second (every frame without one). [frame] takes each of the display's
+ * frames and gives the time to draw, or null where the frame shows nothing
+ * new; [hold] stops it where it is, so time stands still until the next
+ * frame after it starts it again.
+ */
+internal class GrainClock(maxRate: Int?, start: Long = 0L) {
+    /** The time last given to draw. */
+    var shown = start
+        private set
+    private var moved = 0L
+    private var last: Long? = null
+    // A tenth short of the period, so a frame a little early still counts (four of 120's, two of 60's, three of 90's at 30).
+    private val period = maxRate?.let { 900_000_000L / it } ?: 0L
+
+    fun frame(now: Long): Long? {
+        val before = last
+        last = now
+        if (before == null) return null
+        moved += now - before
+        if (moved < period) return null
+        shown += moved
+        moved = 0L
+        return shown
+    }
+
+    fun hold() {
+        last = null
+    }
+
+    fun reset() {
+        shown = 0L
+        moved = 0L
+        last = null
     }
 }
 
@@ -132,23 +189,27 @@ internal class GrainField(val size: IntSize, val bitmap: Bitmap, val shader: Bit
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
-private fun ShaderGrainGradient(palette: GrainPalette, modifier: Modifier) {
-    // Nanoseconds moved, summed whole so the clock's rate holds however long it runs.
+private fun ShaderGrainGradient(palette: GrainPalette, modifier: Modifier, maxRate: Int?, held: () -> Boolean) {
+    // Nanoseconds moved, as last shown: only a frame that shows something new is drawn.
     val elapsed = remember { mutableLongStateOf(0L) }
+    // Another cap goes on from where the last one was.
+    val clock = remember(maxRate) { GrainClock(maxRate, elapsed.longValue) }
     val moves = rememberShadersMove()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, moves) {
+    val holds by rememberUpdatedState(held)
+    LaunchedEffect(lifecycle, moves, clock) {
         if (!moves) {
+            clock.reset()
             elapsed.longValue = 0L
             return@LaunchedEffect
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            // Time stands still while paused; it picks up where it stopped.
-            var last = withInfiniteAnimationFrameNanos { it }
-            while (true) {
-                withInfiniteAnimationFrameNanos { now ->
-                    elapsed.longValue += now - last
-                    last = now
+            // Time stands still while paused or held; it picks up where it stopped, asking for no frames meanwhile.
+            snapshotFlow { holds() }.collectLatest { still ->
+                clock.hold()
+                if (still) return@collectLatest
+                while (true) {
+                    withInfiniteAnimationFrameNanos { now -> clock.frame(now)?.let { elapsed.longValue = it } }
                 }
             }
         }
@@ -167,13 +228,13 @@ private fun ShaderGrainGradient(palette: GrainPalette, modifier: Modifier) {
     }
     if (programs == null) return StillGrainGradient(palette, modifier)
     Box(
-        modifier.testTag(GrainGradientTags.SHADER).onSizeChanged { size = it }.drawBehind {
+        modifier.testTag(GrainGradientTags.SHADER).onSizeChanged { size = it }.graphicsLayer {}.drawBehind {
             val sized = field?.takeIf { it.size.width.toFloat() == this.size.width && it.size.height.toFloat() == this.size.height }
             // Until the field is worked out, the grain is worked out in the frame: the same picture.
             val shader = if (sized != null) programs.corners.also { it.setInputBuffer("u_field", sized.shader) } else GrainCache.wholeHere()
             if (shader == null) return@drawBehind drawFallback(palette)
             shader.setFloatUniform("u_resolution", this.size.width, this.size.height)
-            shader.setFloatUniform("u_time", (elapsed.longValue / 1_000_000_000.0).toFloat())
+            shader.setFloatUniform("u_time", grainTime(elapsed.longValue))
             shader.setColorUniform("u_colorBack", palette.back.toArgb())
             palette.colors.forEachIndexed { i, color -> shader.setColorUniform("u_color$i", color.toArgb()) }
             drawRect(ShaderBrush(shader))

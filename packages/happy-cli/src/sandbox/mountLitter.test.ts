@@ -134,12 +134,12 @@ describe('excludeLinesFor', () => {
         const outer = join(root, 'outer');
         mkdirSync(join(outer, '.git'), { recursive: true });
         mkdirSync(join(outer, 'sub', '.git'), { recursive: true });
-        mkdirSync(join(root, 'plain'));
         expect(excludeLinesFor([
             join(outer, '.bashrc'),
             join(outer, 'sub', '.env'),
             join(outer, 'deep', 'er', '.claude'),
-            join(root, 'plain', '.bashrc'),
+            // Not under root: the test scratch directory is inside this repository.
+            '/plain/.bashrc',
         ])).toEqual(['/.bashrc', '/.env', '/deep/er/.claude']);
     });
 

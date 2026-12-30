@@ -43,10 +43,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.slopus.happy.analytics.Analytics
+import com.slopus.happy.analytics.AnalyticsEvent
+import com.slopus.happy.analytics.PermissionKind
+import com.slopus.happy.analytics.PermissionSurface
 import com.slopus.happy.camera.CameraBinding
 import com.slopus.happy.camera.CameraFailure
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.slopus.happy.HappyApplication
@@ -162,6 +165,7 @@ internal fun QrScannerRoute(scan: ScanRequest = ScanRequest(), onResult: (ScanRe
     val granted = { ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED }
     var access by remember { mutableStateOf(if (granted()) CameraAccess.Granted else CameraAccess.Asking) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        Analytics.record(AnalyticsEvent.PermissionResult(PermissionKind.Camera, granted = ok, PermissionSurface.QrScan))
         access = if (ok) CameraAccess.Granted else CameraAccess.Denied
     }
     LaunchedEffect(Unit) {
@@ -192,15 +196,27 @@ internal fun QrScannerRoute(scan: ScanRequest = ScanRequest(), onResult: (ScanRe
         access = access,
         torchOn = camera?.takeIf { it.cameraInfo.hasFlashUnit() }?.let { torchOn },
         onTorch = {
+            com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.PairTorch)
             torchOn = !torchOn
             camera?.cameraControl?.enableTorch(torchOn)
         },
-        onBack = { onResult(ScanResult.Cancelled) },
+        onBack = { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Close); onResult(ScanResult.Cancelled) },
         ways = scan.ways,
         serverLabel = scan.serverLabel,
         explanation = if (scan.explains) androidx.compose.ui.res.stringResource(com.slopus.happy.R.string.scan_explanation) else null,
-        onWay = { onResult(ScanResult.Chose(it)) },
+        onWay = {
+            com.slopus.happy.analytics.Analytics.control(
+                when (it) {
+                    ScannerWay.EnterLink -> com.slopus.happy.analytics.Control.PairEnterLink
+                    ScannerWay.Restore -> com.slopus.happy.analytics.Control.WelcomeRestoreAccount
+                    ScannerWay.Server -> com.slopus.happy.analytics.Control.WelcomeCustomServer
+                    ScannerWay.Help -> com.slopus.happy.analytics.Control.Help
+                },
+            )
+            onResult(ScanResult.Chose(it))
+        },
         onOpenSettings = {
+            com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.PairCameraSettings)
             context.startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
             )
@@ -233,6 +249,7 @@ private fun QrCameraBinding(
     val currentOnFailed by rememberUpdatedState(onFailed)
     val analysis = remember {
         ImageAnalysis.Builder()
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
             .setResolutionSelector(
                 ResolutionSelector.Builder()
                     .setResolutionStrategy(
@@ -245,11 +262,14 @@ private fun QrCameraBinding(
     }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val main = remember(context) { ContextCompat.getMainExecutor(context) }
-    DisposableEffect(analysis) {
-        analysis.setAnalyzer(executor, QrAnalyzer { text -> main.execute { currentOnDecoded(text) } })
-        onDispose {
+    DisposableEffect(executor) { onDispose { executor.shutdown() } }
+    LifecycleResumeEffect(analysis) {
+        // Main thread only: a code still on its way when the scanner pauses is dropped.
+        var open = true
+        analysis.setAnalyzer(executor, QrAnalyzer { text -> main.execute { if (open) currentOnDecoded(text) } })
+        onPauseOrDispose {
+            open = false
             analysis.clearAnalyzer()
-            executor.shutdown()
         }
     }
     CameraBinding(

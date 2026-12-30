@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.slopus.happy.agent.AgentProfileState
-import com.slopus.happy.agent.CompletionSound
 import com.slopus.happy.agent.WireProfile
 import com.slopus.happy.agent.WireProfilePhoto
 import com.slopus.happy.ui.PHONE
@@ -50,6 +49,7 @@ import com.slopus.happy.ui.settings.SettingsProfile
 import com.slopus.happy.ui.settings.SettingsTags
 import com.slopus.happy.ui.theme.HappyTheme
 import com.slopus.happy.ui.theme.ThemePreference
+import androidx.compose.ui.test.assertIsNotEnabled
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Assert.assertTrue
@@ -89,8 +89,8 @@ class AgentConnectionSettingsTest {
         onPrivacy = { done += "privacy" },
     )
 
-    private fun show(dark: Boolean = false, daemonVersion: String? = null, voice: AgentVoiceSummary = AgentVoiceSummary(com.slopus.happy.call.CallAllowance.FREE_MILLIS)) = rule.setHappyContent(dark) {
-        page = HappyTheme.colors.grouped.background.toArgb()
+    private fun show(dark: Boolean = false, daemonVersion: String? = null, voice: AgentVoiceSummary = AgentVoiceSummary(com.slopus.happy.call.CallAllowance.FREE_MILLIS), serverEditable: Boolean = true) = rule.setHappyContent(dark) {
+        page = HappyTheme.colors.surface.toArgb()
         AgentConnectionSettingsScreen(
             profile = SettingsProfile("agent-connection-1", "Studio", "Connected"),
             accounts = accounts,
@@ -101,6 +101,8 @@ class AgentConnectionSettingsTest {
             daemonVersion = daemonVersion,
             aboutActions = AboutActions(onSupport = { done += "support" }),
             voice = voice,
+            onEditServer = { done += "edit" },
+            serverEditable = serverEditable,
         )
     }
 
@@ -127,14 +129,22 @@ class AgentConnectionSettingsTest {
         assertDp("name 12 under", picture.bottom + 12.dp, name.top)
     }
 
+    /** The picture's one item, Edit, opens the picker on the server's name and avatar; greyed, never hidden, where the person may not. */
     @Test
-    fun thePicturesMenuAsksTheChiefWithAnUnsentPrefix() {
+    fun thePicturesEditOpensThePicker() {
         show()
         rule.node(SettingsPageTags.PICTURE).performClick()
-        rule.node(SettingsPageTags.EDIT_AVATAR).performClick()
+        rule.node(SettingsPageTags.EDIT_AVATAR).assertDoesNotExist()
+        rule.node(SettingsPageTags.EDIT_NAME).assertDoesNotExist()
+        rule.node(SettingsPageTags.EDIT_SERVER).performClick()
+        assertEquals(listOf("edit"), done)
+    }
+
+    @Test
+    fun thePicturesEditIsGreyedForWhoeverMayNot() {
+        show(serverEditable = false)
         rule.node(SettingsPageTags.PICTURE).performClick()
-        rule.node(SettingsPageTags.EDIT_NAME).performClick()
-        assertEquals(listOf("Change your avatar to ", "Change your name to "), done)
+        rule.node(SettingsPageTags.EDIT_SERVER).assertIsNotEnabled()
     }
 
     @Test
@@ -171,14 +181,18 @@ class AgentConnectionSettingsTest {
         assertEquals(listOf("privacy"), done)
     }
 
-    /** Privacy's page: the Analytics switch, the words on what it shares under it. */
+    /** Privacy's page: the Analytics switch, the words on what it sends under it, and the privacy policy. */
     @Test
     fun privacyHoldsTheAnalyticsSwitch() {
         val set = mutableListOf<Boolean>()
         rule.setHappyContent { PrivacyScreen(analytics = true, onAnalytics = { set += it }, onBack = {}) }
         rule.onNodeWithText("Privacy").assertIsDisplayed()
         rule.onNodeWithText("Analytics").assertIsDisplayed()
-        rule.onNodeWithText("Shares usage data", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("This switch is this phone’s own", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Happy sends product analytics to PostHog", substring = true).assertExists()
+        rule.onNodeWithText("Each install has a random ID", substring = true).assertExists()
+        rule.onNodeWithText("Never sent: message content", substring = true).assertExists()
+        rule.node(PrivacyTags.POLICY).assertExists()
         rule.node(PrivacyTags.ANALYTICS_SWITCH).assertIsOn().performClick()
         assertEquals(listOf(false), set)
     }
@@ -393,7 +407,7 @@ class AgentConnectionSettingsTest {
     }
 
     @Test
-    fun theBarIsThePagesOwnGreyInLight() {
+    fun theBarIsThePagesOwnColourInLight() {
         show(dark = false)
         assertGround(page, barCorner())
     }
@@ -424,20 +438,6 @@ class AgentConnectionSettingsTest {
         rule.node(AgentPagesTags.HIDE_PROJECTS).assertIsOn().performClick()
         assertEquals(listOf(false), hidden)
         rule.onNodeWithText("Home leaves your projects out, here and in Happy Desktop.").assertIsDisplayed()
-    }
-
-    @Test
-    fun appearanceChecksTheCompletionSoundAndPicksAnother() {
-        val picked = mutableListOf<CompletionSound>()
-        rule.setHappyContent {
-            AgentAppearanceScreen(ThemePreference.Adaptive, {}, projectsHidden = false, onProjectsHidden = {}, onBack = {}, completionSound = CompletionSound.Focused, onCompletionSound = { picked += it })
-        }
-        rule.onNodeWithText("COMPLETION SOUND").performScrollTo().assertIsDisplayed()
-        rule.node(AgentPagesTags.sound(CompletionSound.Never)).performScrollTo().performClick()
-        assertEquals(listOf(CompletionSound.Never), picked)
-        rule.onNode(hasTestTag(AgentPagesTags.sound(CompletionSound.Focused)) and hasAnyDescendant(hasText("When focused")), useUnmergedTree = true).assertExists()
-        rule.onNode(hasTestTag(AgentPagesTags.sound(CompletionSound.Always)) and hasAnyDescendant(hasText("Always")), useUnmergedTree = true).assertExists()
-        rule.onNodeWithText("A chime when a conversation finishes", substring = true).performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -478,7 +478,7 @@ class AgentConnectionSettingsTest {
             AgentConnectionSettingsScreen(
                 profile = SettingsProfile("agent-connection-1", "Studio", "Connected"),
                 accounts = accounts,
-                actions = AgentSettingsActions(onAgents = {}, onProviders = {}, onPolicy = { opened = it }, onCompute = {}, onZones = {}, onSecrets = {}, onUsage = {}),
+                actions = AgentSettingsActions(onAgents = {}, onProviders = {}, onPolicy = { opened = it }, onCompute = {}, onSecrets = {}, onUsage = {}),
                 about = AboutInfo("1.8.0 (412)"),
             )
         }
@@ -488,8 +488,7 @@ class AgentConnectionSettingsTest {
         fun y(tag: String) = rule.onNode(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
         assertTrue(y(PolicyDocumentTags.row(com.slopus.happy.agent.PolicyDocument.Instructions)) > y(CloudProvidersTags.ROW))
         assertTrue(y(ComputeTags.ROW) > y(PolicyDocumentTags.row(com.slopus.happy.agent.PolicyDocument.Security)))
-        assertTrue(y(AgentSettingsTags.ZONES) > y(ComputeTags.ROW))
-        assertTrue(y(AgentSettingsTags.SECRETS) > y(AgentSettingsTags.ZONES))
+        assertTrue(y(AgentSettingsTags.SECRETS) > y(ComputeTags.ROW))
         assertTrue(y(AgentUsageTags.ROW) > y(AgentSettingsTags.SECRETS))
         rule.onNodeWithText("Instructions").performScrollTo().performClick()
         assertEquals(com.slopus.happy.agent.PolicyDocument.Instructions, opened)

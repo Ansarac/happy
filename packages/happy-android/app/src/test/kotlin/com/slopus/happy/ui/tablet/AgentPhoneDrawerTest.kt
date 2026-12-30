@@ -37,6 +37,10 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.swipeLeft
 import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,6 +49,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import com.slopus.happy.ui.artifacts.BrowserRoute
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -52,9 +57,11 @@ import java.io.File
 
 /**
  * A Happy Agent account on a phone has the drawer (Steve): home's bar has
- * its ☰, the account menu and search, not Settings, which is the
+ * its ☰ and the account menu, not Settings, which is the
  * drawer's; the account menu switches from the bar and the drawer's
- * header alike; a swipe brings the drawer over any screen; a pick is the
+ * header alike; a swipe brings the drawer over a root (home, a place it
+ * opened) and goes back over a screen nested in one, and one across the
+ * drawer shuts it; a pick is the
  * stack's new root over home, whose back is the drawer's button, and Home
  * goes back to home alone.
  */
@@ -177,22 +184,57 @@ class AgentPhoneDrawerTest {
     }
 
     @Test
-    fun aSwipeOpensTheDrawerOverAScreenPushedOnHomeAndBackStaysItsBack() {
+    fun aSwipeOpensTheDrawerOverARootAndGoesBackOverANestedScreen() {
         rule.setContent { HappyApp(graph, onNavigationReady = { nav = it }) }
         rule.waitUntilAtLeastOneExists(hasTestTag(AgentHomeTags.BAR), 10_000)
-        // Settings pushed over home (not the drawer's root): its back is back, and a swipe still brings the drawer.
-        rule.runOnUiThread { nav.navigate(SettingsRoute()) }
-        rule.waitUntil(5_000) { stack() == listOf("home", "settings") }
         rule.waitForIdle()
-        rule.onRoot().performTouchInput { swipeRight(startX = 40.dp.toPx(), endX = 300.dp.toPx()) }
+        // Over home a swipe brings it, and one across it shuts it.
+        swipeAcrossTheBar()
         rule.waitUntil(5_000) { drawerShown() }
-        assertEquals(listOf("home", "settings"), stack())
-        // Back shuts it and leaves Settings; the next back goes home.
+        rule.onNodeWithTag(AgentDrawerTags.SHEET, useUnmergedTree = true).performTouchInput { swipeLeft(startX = right - 20.dp.toPx(), endX = left) }
+        rule.waitUntil(5_000) { !drawerShown() }
+        // Settings the drawer opened is a root: a swipe brings the drawer there too.
+        openDrawer()
+        rule.node(AgentDrawerTags.SETTINGS).performClick()
+        rule.waitUntil(5_000) { stack() == listOf("home", "settings") && !drawerShown() }
+        rule.waitForIdle()
+        swipeAcrossTheBar()
+        rule.waitUntil(5_000) { drawerShown() }
         back()
         rule.waitUntil(5_000) { !drawerShown() }
+        // A page nested in Settings: a swipe goes back to Settings, and brings no drawer.
+        rule.runOnUiThread { nav.navigate(SettingsRoute()) }
+        rule.waitUntil(5_000) { stack() == listOf("home", "settings", "settings") }
         rule.waitForIdle()
-        assertEquals(listOf("home", "settings"), stack())
+        swipeAcrossTheBar()
+        rule.waitUntil(5_000) { stack() == listOf("home", "settings") }
+        rule.waitForIdle()
+        assertFalse(drawerShown())
+    }
+
+    @Test
+    fun aSwipeOverAWebPageIsThePagesAndNeverGoesBack() {
+        rule.setContent { HappyApp(graph, onNavigationReady = { nav = it }) }
+        rule.waitUntilAtLeastOneExists(hasTestTag(AgentHomeTags.BAR), 10_000)
+        rule.runOnUiThread { nav.navigate(SettingsRoute()) }
+        rule.waitUntil(5_000) { stack() == listOf("home", "settings") }
+        // The in-app browser pushed over a screen: a sideways drag across its page, a map's pan, stays the page's.
+        rule.runOnUiThread { nav.navigate(BrowserRoute(agent, "http://localhost:5287")) }
+        rule.waitUntil(5_000) { stack().size == 3 }
+        rule.waitForIdle()
+        rule.onRoot().performTouchInput { swipe(Offset(100.dp.toPx(), 400.dp.toPx()), Offset(300.dp.toPx(), 400.dp.toPx())) }
+        rule.waitForIdle()
+        assertEquals(3, stack().size)
+        assertFalse(drawerShown())
+        // Back still leaves it, and over the screen under it the swipe goes back again.
         back()
+        rule.waitUntil(5_000) { stack() == listOf("home", "settings") }
+        rule.waitForIdle()
+        swipeAcrossTheBar()
         rule.waitUntil(5_000) { stack() == listOf("home") }
     }
+
+    /** Across the bar's title, where nothing of the page's own takes the finger. */
+    private fun swipeAcrossTheBar() =
+        rule.onRoot().performTouchInput { swipe(Offset(100.dp.toPx(), 32.dp.toPx()), Offset(300.dp.toPx(), 32.dp.toPx())) }
 }

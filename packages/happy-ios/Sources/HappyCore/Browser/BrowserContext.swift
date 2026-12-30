@@ -7,7 +7,7 @@ extension AgentClient {
             let object = try await artifact(artifactID)
             let source = object["updatedSource"] ?? object["source"]
             if let id = source?["workspaceId"]?.stringValue ?? source?["projectId"]?.stringValue, BrowserPolicy.validID(id) { return id }
-            if let id = source?["agentId"]?.stringValue { return try await agent(id).workspaceId }
+            if let id = source?["agentId"]?.stringValue { return try await workspace(ofAgent: id) }
             for (key, resource, field) in [("botId", "bots", "bot"), ("taskId", "tasks", "task")] {
                 if let id = source?[key]?.stringValue, BrowserPolicy.validID(id) {
                     let object = try await decode(JSONValue.self, "GET", "/v0/\(resource)/\(id)")
@@ -16,7 +16,7 @@ extension AgentClient {
                 }
             }
         }
-        if let agentID, !agentID.isEmpty { return try await agent(agentID).workspaceId }
+        if let agentID, !agentID.isEmpty { return try await workspace(ofAgent: agentID) }
         // The API has no unscoped host CONNECT route. A confirmed local host
         // workspace provides exactly that network context; never pick a runner.
         struct Listing: Decodable {
@@ -26,9 +26,17 @@ extension AgentClient {
             }
             let workspaces: [Workspace]
         }
+        guard !workspaceless else { throw BrowserError.unavailable }
         let listing = try await decode(Listing.self, "GET", "/v0/workspaces")
         guard let workspace = listing.workspaces.first(where: { $0.status == "active" && $0.compute.type == "host" && $0.compute.runnerId == nil }) else { throw BrowserError.unavailable }
         return workspace.id
+    }
+
+    /// The workspace `agentID` runs in; unavailable on a Happy Cloud
+    /// server, whose agents have none.
+    private func workspace(ofAgent agentID: String) async throws -> String {
+        guard let id = try await agent(agentID).workspaceId else { throw BrowserError.unavailable }
+        return id
     }
 
     /// The network `agentID`'s commands run in, as desktop finds it:
@@ -45,7 +53,8 @@ extension AgentClient {
     /// The agent's network and which destinations its tunnels carry
     /// (`destinations`; every one where the answer doesn't say).
     public func agentRoute(_ agentID: String) async throws -> (network: BrowserNetwork, destinations: BrowserDestinations) {
-        let workspaceID = try await agent(agentID).workspaceId
+        if workspaceless { return try await agentProxy(agentID) }
+        let workspaceID = try await workspace(ofAgent: agentID)
         guard BrowserPolicy.validID(workspaceID) else { throw BrowserError.unavailable }
         do {
             let answer = try await decode(JSONValue.self, "GET", "/v0/workspaces/\(Self.escape(workspaceID))/agents/\(Self.escape(agentID))/proxy")
@@ -59,29 +68,74 @@ extension AgentClient {
             throw BrowserError.upstream(status)
         }
     }
+
+    /// The same on a workspaceless server: `GET /v0/agents/:id/proxy`
+    /// names the agent's network.
+    private func agentProxy(_ agentID: String) async throws -> (network: BrowserNetwork, destinations: BrowserDestinations) {
+        guard BrowserPolicy.validID(agentID) else { throw BrowserError.unavailable }
+        do {
+            let answer = try await decode(JSONValue.self, "GET", "/v0/agents/\(Self.escape(agentID))/proxy")
+            guard let id = answer["networkId"]?.stringValue, BrowserPolicy.validNetworkID(id) else { throw BrowserError.unavailable }
+            return (.network(id), BrowserDestinations(answer["destinations"]?.stringValue))
+        } catch AgentClientError.status(404, _, _) {
+            throw BrowserError.unavailable
+        } catch AgentClientError.status(let status, let code, _) {
+            if BrowserCompute.gone(status: status, code: code) { throw BrowserError.computeGone }
+            throw BrowserError.upstream(status)
+        }
+    }
 }
 
-/// An agent's network for one page: read when the page opens, and read
+/// An agent's network, or the one a computer link opens through, for one page: read when the page opens, and read
 /// again when the computer stops serving it (404), as when the agent's
 /// container environment changed (happy-agent API.md,
 /// `CONNECT /v0/networks/:networkId/proxy`).
 public actor BrowserAgentNetwork {
-    public nonisolated let agentID: String
     private let client: AgentClient
+    private let route: @Sendable (_ through: String?) async throws -> (network: BrowserNetwork, destinations: BrowserDestinations, agentID: String?)
+    /// A computer link's: whichever agent it opens through may leave the
+    /// computer, and the server then names another.
+    private nonisolated let isComputer: Bool
     private var known: BrowserNetwork?
+    /// The agent a computer link's network is of, preferred when it is read again.
+    private var through: String?
     private var destinations = BrowserDestinations.all
     /// The network refused a destination outside its loopback
     /// (`403 destination_not_allowed`) though its lookup didn't say so.
     private var refusedOutside = false
 
     public init(client: AgentClient, agentID: String) {
-        self.client = client; self.agentID = agentID
+        self.client = client
+        isComputer = false
+        route = { _ in let route = try await client.agentRoute(agentID); return (route.network, route.destinations, nil) }
+    }
+
+    public init(client: AgentClient, computerID: String, agentID: String?) {
+        self.client = client
+        isComputer = true
+        route = { try await client.computerRoute(computerID, agentID: $0 ?? agentID) }
+    }
+
+    /// A network goes with its agent, so one whose agent may have moved to
+    /// another computer is read again before the next tunnel.
+    public func follow(_ store: Store) async {
+        for await event in await store.events(matching: ["agent.updated"], wanted: { $0["payload"]?["changes"]?["compute"] != nil }) {
+            if case .event(let event) = event, event["payload"]?["agentId"]?.stringValue != through { continue }
+            known = nil
+        }
+    }
+
+    /// Whether a tunnel refused with `error` means its network is to be read again.
+    nonisolated func isStale(_ error: BrowserError) -> Bool {
+        if error == .upstream(404) { return true }
+        return isComputer && [.computeGone, .upstream(403), .upstream(409)].contains(error)
     }
 
     public func current() async throws -> BrowserNetwork {
         if let known { return known }
-        let route = try await client.agentRoute(agentID)
+        let route = try await route(through)
         known = route.network
+        through = route.agentID
         destinations = route.destinations
         return route.network
     }

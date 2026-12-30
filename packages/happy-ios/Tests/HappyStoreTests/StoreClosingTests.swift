@@ -1,3 +1,4 @@
+import HappyTestSupport
 import Foundation
 import GRDB
 import XCTest
@@ -9,7 +10,7 @@ import HappyWire
 /// `SQLITE_IOERR_VNODE` for a file unlinked under an open connection.
 final class StoreClosingTests: XCTestCase {
     private func onDisk() throws -> (LocalStore, URL) {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("happy-close-\(UUID().uuidString)")
+        let directory = TestScratch.directory.appendingPathComponent("happy-close-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return (try LocalStore.open(at: directory.appendingPathComponent("store.sqlite")), directory)
     }
@@ -27,6 +28,8 @@ final class StoreClosingTests: XCTestCase {
         XCTAssertThrowsError(try store.writer.read { try Int.fetchOne($0, sql: "SELECT 1") }) {
             XCTAssertEqual(($0 as? DatabaseError)?.resultCode, .SQLITE_MISUSE)
         }
+        try store.close()
+        XCTAssertTrue(store.isClosed, "closing twice is harmless")
     }
 
     /// Erase, close, remove, as signing out does: the files go and a
@@ -41,12 +44,5 @@ final class StoreClosingTests: XCTestCase {
         for _ in 0..<2 {
             XCTAssertThrowsError(try store.profile()) { XCTAssertEqual($0 as? LocalStoreError, .closed) }
         }
-    }
-
-    func testClosingTwiceIsFine() throws {
-        let (store, _) = try onDisk()
-        try store.close()
-        try store.close()
-        XCTAssertTrue(store.isClosed)
     }
 }

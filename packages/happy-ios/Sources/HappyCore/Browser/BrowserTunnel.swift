@@ -59,8 +59,9 @@ public enum BrowserNetwork: Equatable, Sendable {
 
     /// The artifact route's refusals that mean its page can't open: the
     /// artifact is missing or not live, or its network isn't served (404);
-    /// the network's machine opens no connections (501) or is away (503).
-    public static let unavailable: Set<Int> = [404, 501, 503]
+    /// the network's machine opens no connections (501). One that is away
+    /// (503) may be back any moment, so that stays the status it is.
+    public static let unavailable: Set<Int> = [404, 501]
 }
 
 /// Which destinations a network's tunnels carry, as the agent's network
@@ -90,7 +91,10 @@ public enum BrowserDestinations: Equatable, Sendable {
 
 extension AgentClient {
     /// The computer's recorder, when the client's transport counts.
-    var metrics: ConnectionMetrics? { (transport as? MeteredAgentTransport)?.metrics ?? (transport as? AgentEndpointTransport)?.metrics }
+    var metrics: ConnectionMetrics? {
+        let transport = (transport as? ClientIdTransport)?.base ?? transport
+        return (transport as? MeteredAgentTransport)?.metrics ?? (transport as? AgentEndpointTransport)?.metrics
+    }
 
     /// Authentication is injected here and never returned to the web process.
     public func browserTunnel(workspaceID: String, target: BrowserPolicy.Authority) async throws -> any BrowserStream {
@@ -102,6 +106,8 @@ extension AgentClient {
     /// `BrowserError.liveUnavailable`; nothing falls back to another network.
     public func browserTunnel(_ network: BrowserNetwork, target: BrowserPolicy.Authority) async throws -> any BrowserStream {
         guard let path = network.path else { throw BrowserError.forbidden }
+        // A workspaceless server has no workspace proxy.
+        if workspaceless, case .workspace = network { throw BrowserError.unavailable }
         let start = ConnectionMetrics.uptime()
         let stream: any BrowserStream
         do { stream = try await transport.proxyTunnel(path, credential: token) } catch {

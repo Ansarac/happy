@@ -98,9 +98,22 @@ public final class ShellViewController: UIViewController {
         fatalError("init(coder:) is not supported")
     }
 
-    public override var childForStatusBarStyle: UIViewController? { callBarShown ? nil : isExpanded ? main : phone }
+    public override var childForStatusBarStyle: UIViewController? { statusBarOverCall ? nil : isExpanded ? main : phone }
     /// White over the call's bar.
-    public override var preferredStatusBarStyle: UIStatusBarStyle { callBarShown ? .lightContent : .default }
+    public override var preferredStatusBarStyle: UIStatusBarStyle { statusBarOverCall ? .lightContent : .default }
+    /// The status bar's words are over the call's bar: it shows, and the
+    /// status bar runs across the top. iOS 27.1 stands an iPhone Duo's up
+    /// the window's side (`verticalBarEdge`), beside the bar over the
+    /// app's own ground, where it keeps the app's style.
+    private var statusBarOverCall: Bool { callBarShown && !statusBarUpTheSide }
+    private var statusBarUpTheSide = false
+
+    private var hasVerticalBar: Bool {
+        #if compiler(>=6.4.1)
+        if #available(iOS 27.1, *) { return traitCollection.verticalBarEdge != .unspecified }
+        #endif
+        return false
+    }
     public override var childForStatusBarHidden: UIViewController? { isExpanded ? main : phone }
     public override var childForHomeIndicatorAutoHidden: UIViewController? { isExpanded ? main : phone }
     /// A phone's stack decides, so a screen held upright there
@@ -240,6 +253,12 @@ public final class ShellViewController: UIViewController {
     private func placeCallBar() {
         let bounds = view.bounds
         let landscape = bounds.width > bounds.height
+        // A fold or a turn can stand the status bar up the side, or lay it back.
+        if hasVerticalBar != statusBarUpTheSide {
+            statusBarUpTheSide = hasVerticalBar
+            if callBarShown { setNeedsStatusBarAppearanceUpdate() }
+        }
+        callWindow?.host.statusBarUpTheSide = statusBarUpTheSide
         callBar.environment = CallBarView.Environment(
             safeArea: LayoutInsets(view.safeAreaInsets),
             statusBar: view.window?.windowScene?.statusBarManager?.statusBarFrame.height ?? view.safeAreaInsets.top,
@@ -279,7 +298,13 @@ public final class ShellViewController: UIViewController {
     /// iPhone, the one behind the place its drawer made the root.
     var agentHome: AgentHomeViewController? {
         if let home = stack.first as? AgentHomeViewController { return home }
-        return isExpanded ? nil : PhoneDrawer.home(of: phone)
+        return isExpanded ? nil : PhoneDrawer.home(of: phone) as? AgentHomeViewController
+    }
+
+    /// A Happy CLI account's home the stack is over, as `agentHome`.
+    var legacyHome: LegacyHomeViewController? {
+        if let home = stack.first as? LegacyHomeViewController { return home }
+        return isExpanded ? nil : PhoneDrawer.home(of: phone) as? LegacyHomeViewController
     }
 
     /// The screen on top: the main panel's (its placeholder, with nothing
@@ -303,6 +328,16 @@ public final class ShellViewController: UIViewController {
     var showsSidebar: Bool {
         guard isExpanded, let split else { return false }
         return split.displayMode != .secondaryOnly
+    }
+
+    /// Home's sidebar in view: beside the main panel, or on a phone home
+    /// made the root again, whatever was pushed over it going. A search
+    /// open over it closes, as its results would cover it.
+    func revealHome() {
+        agentHome?.endSearch()
+        if isExpanded { return setSidebarHidden(false) }
+        guard let home = agentHome else { return }
+        if let drawer = PhoneDrawer.of(phone) { drawer.showHome() } else { setStack([home], animated: true) }
     }
 
     /// Hides or shows the sidebar, as its button and ⌃⌘S do.
@@ -465,9 +500,11 @@ public final class ShellViewController: UIViewController {
         defer { rewriting = false }
         let stack = SplitStack.collapsed(sidebar: sidebar.viewControllers, main: main.viewControllers, placeholder: placeholder)
         isExpanded = false
-        sidebar.setViewControllers([], animated: false)
-        main.setViewControllers([placeholder], animated: false)
-        leave(sidebar, main)
+        ScreenMoves.perform(in: view) {
+            sidebar.setViewControllers([], animated: false)
+            main.setViewControllers([placeholder], animated: false)
+            leave(sidebar, main)
+        }
         phone.setViewControllers(stack, animated: false)
         placeToggle()
         updateTopEdges()
@@ -481,8 +518,10 @@ public final class ShellViewController: UIViewController {
         defer { rewriting = false }
         let columns = SplitStack.expanded(phone.viewControllers, placeholder: placeholder)
         isExpanded = true
-        phone.setViewControllers([], animated: false)
-        leave(phone)
+        ScreenMoves.perform(in: view) {
+            phone.setViewControllers([], animated: false)
+            leave(phone)
+        }
         sidebar.setViewControllers(columns.sidebar, animated: false)
         main.setViewControllers(columns.main, animated: false)
         followMainPanel()
@@ -686,7 +725,9 @@ enum MainPanelKey {
         if let chat = controller as? ChatViewController, !chat.shownAgentId.isEmpty { return "agent:\(chat.shownAgentId)" }
         if controller is SettingsViewController { return "settings" }
         if controller is ArtifactsViewController { return "artifacts" }
+        if controller is AutomationsViewController { return "automations" }
         if controller is FeedViewController { return "feed" }
+        if controller is InboxViewController { return "inbox" }
         return nil
     }
 }

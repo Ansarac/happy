@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import HappyCore
 import HappyLayout
 import UIKit
 
@@ -36,20 +37,14 @@ final class StartGalleryView: UIView, UIScrollViewDelegate {
         let body: String
     }
 
-    /// The toggle's Happy Cloud: desktop's Cloud slides, the Happy Cloud
-    /// mark in liquid metal, then 🤖, 🔒, ✨, 👐.
-    static let cloudSlides: [Slide] = zip(
-        [Art.cloud, .scene(.robot), .scene(.closedLock), .scene(.sparkles), .scene(.openHands)],
-        Strings.CloudConnect.slides
+    /// The first screen's: desktop's welcome deck, what Happy is. Its logo, then its scenes (👾, 🦙, 🪄).
+    static let startSlides: [Slide] = zip(
+        [Art.logo, .scene(.alienMonster), .scene(.llama), .scene(.wand)],
+        Strings.Start.slides
     ).map { Slide(art: $0, title: $1.title, body: $1.body) }
-    /// Their lines run to two or three: longer than the first screen's.
-    static let cloudInterval: TimeInterval = 12
 
-    /// The toggle's My computer: 📺, 🦙, 👾, 🪄.
-    static let computerSlides: [Slide] = zip(
-        [Art.scene(.tv), .scene(.llama), .scene(.alienMonster), .scene(.wand)],
-        Strings.Start.computerSlides
-    ).map { Slide(art: $0, title: $1.title, body: $1.body) }
+    /// The sign-in's: the Happy Cloud mark in liquid metal, and what it is.
+    static let cloudSlides = [Slide(art: .cloud, title: HappyCloud.name, body: Strings.CloudConnect.about)]
 
     /// Desktop holds a slide 15 s for its longer words; a phone's are one
     /// line.
@@ -67,10 +62,8 @@ final class StartGalleryView: UIView, UIScrollViewDelegate {
     /// A slide's scene is due to come on (`stage`).
     private var staging = false
     private var timer: Timer?
-    private var layout: StartLayout?
-    /// How long a slide shows before the next: `advanceInterval` unless
-    /// the slides' lines are longer.
-    private let interval: TimeInterval
+    /// The frames last applied; a test reads them.
+    private(set) var layout: StartLayout?
     /// A tap on the logo's mark (Happy Cloud's ten taps to its test
     /// sign-in); the scenes keep their own tap, a replay.
     var onArtTap: (() -> Void)? {
@@ -91,9 +84,8 @@ final class StartGalleryView: UIView, UIScrollViewDelegate {
     /// Whether it moves on by itself: never with Reduce Motion or VoiceOver.
     static var advances: Bool { !UIAccessibility.isReduceMotionEnabled && !UIAccessibility.isVoiceOverRunning }
 
-    init(slides: [Slide] = StartGalleryView.computerSlides, interval: TimeInterval = StartGalleryView.advanceInterval) {
+    init(slides: [Slide] = StartGalleryView.startSlides) {
         pages = slides.map { Page(art: $0.art, title: $0.title, body: $0.body) }
-        self.interval = interval
         super.init(frame: .zero)
         pager.isPagingEnabled = true
         pager.showsHorizontalScrollIndicator = false
@@ -130,13 +122,13 @@ final class StartGalleryView: UIView, UIScrollViewDelegate {
 
     /// The slides' words alone, drawn as a page draws them but never
     /// shown: for the next screen to lay itself out as this one is
-    /// (`InstallDesktopLayout`). Keep them in the view hierarchy, hidden,
+    /// (`ConnectLayout`). Keep them in the view hierarchy, hidden,
     /// so they measure at the person's text size.
     @MainActor final class Measure {
         let labels: [(title: StyledLabel, body: StyledLabel)]
         private let dots = UIPageControl()
 
-        init(slides: [Slide] = StartGalleryView.computerSlides) {
+        init(slides: [Slide] = StartGalleryView.startSlides) {
             labels = slides.map { (StartGalleryView.titleLabel($0.title), StartGalleryView.bodyLabel($0.body)) }
         }
 
@@ -264,7 +256,7 @@ final class StartGalleryView: UIView, UIScrollViewDelegate {
         timer?.invalidate()
         timer = nil
         guard isRunning, Self.advances, pages.count > 1, !pager.isTracking else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: Self.advanceInterval, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.show((self.index + 1) % self.pages.count, animated: true)

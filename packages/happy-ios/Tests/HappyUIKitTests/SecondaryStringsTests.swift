@@ -34,7 +34,8 @@ final class SecondaryStringsTests: XCTestCase {
         XCTAssertEqual(Strings.FilesDetail.changedFiles(1), "1 changed file")
         XCTAssertEqual(Strings.FilesDetail.changedFiles(3), "3 changed files")
         XCTAssertEqual(Strings.FilesDetail.loadingFile("a.swift"), "Loading a.swift...")
-        XCTAssertEqual(Strings.DiffDetail.showMoreLines(1), "Show 1 more lines")
+        XCTAssertEqual(Strings.DiffDetail.showMoreLines(1), "Show 1 more line")
+        XCTAssertEqual(Strings.DiffDetail.showMoreLines(3), "Show 3 more lines")
         // A function's English is not a literal the strings check can read:
         // each is compared with the English catalog here.
         for count in [0, 1, 2, 11, 59] {
@@ -56,7 +57,7 @@ final class SecondaryStringsTests: XCTestCase {
         XCTAssertEqual(S.quickActions, russian("sessionInfo.quickActions"))
         XCTAssertEqual(S.sessionDeleted, russian("errors.sessionDeleted"))
         XCTAssertEqual(S.justNow, russian("time.justNow"))
-        XCTAssertEqual(S.copyMetadataAndLogs, russian("sessionInfo.copyMetadata") + "\n& Client Logs")
+        XCTAssertEqual(S.copyMetadataAndLogs, russian("sessionInfo.copyMetadata") + russian.text.native_sessionDetail_copyMetadataAndLogs)
         XCTAssertEqual(Strings.MachineDetail.deleteFooter, russian("machine.deleteFooter"))
         XCTAssertEqual(Strings.MachineDetail.sessions, russian("tabs.sessions"))
         XCTAssertEqual(Strings.MachineDetail.rename, russian("common.rename"))
@@ -76,10 +77,11 @@ final class SecondaryStringsTests: XCTestCase {
         XCTAssertNotEqual(Strings.Tablet.newSession, "New session")
         XCTAssertNotEqual(Strings.MachineDetail.stopDaemon, "Stop Daemon")
         // machine/[id].tsx writes its stop and rename alerts in English (56,
-        // 60, 144).
-        XCTAssertEqual(Strings.MachineDetail.stopDaemonCancel, "Cancel")
-        XCTAssertEqual(Strings.MachineDetail.stopDaemonConfirm, "Stop Daemon")
-        XCTAssertEqual(Strings.MachineDetail.renameErrorTitle, "Error")
+        // 60, 144); here they are in the language too.
+        XCTAssertEqual(Strings.MachineDetail.stopDaemonCancel, russian.text.native_machineDetail_stopDaemonCancel)
+        XCTAssertEqual(Strings.MachineDetail.stopDaemonConfirm, russian.text.native_machineDetail_stopDaemonConfirm)
+        XCTAssertEqual(Strings.MachineDetail.renameErrorTitle, russian.text.native_machineDetail_renameErrorTitle)
+        XCTAssertNotEqual(Strings.MachineDetail.stopDaemonConfirm, "Stop Daemon")
     }
 }
 #endif

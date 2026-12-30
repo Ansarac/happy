@@ -1,5 +1,6 @@
 // swift-tools-version: 6.2
 
+import Foundation
 import PackageDescription
 
 // One package serves three consumers:
@@ -23,6 +24,19 @@ let cryptoBackend: Target.Dependency = .product(
     condition: .when(platforms: [.linux])
 )
 
+// Happy Calls' media transport (packages/happy-calls-core): linked once
+// `build-ios.sh` there has built its xcframework, which isn't committed.
+// Without it a Debug build leaves calls' media out with a warning (`canImport`), and any other
+// build fails (HappyCallsApp.swift).
+let callsCore = FileManager.default.fileExists(atPath: Context.packageDirectory + "/../happy-calls-core/dist/HappyCallsCoreFFI.xcframework")
+
+// Widget scripts' interpreter (packages/happy-widget-core): linked once its
+// clients/widget-core/build-ios.sh has built the package it is, bindings and
+// all. Without it a Debug build runs no script and a Preview or Release build
+// fails (WidgetCore.swift).
+let widgetCorePath = "../happy-widget-core/clients/widget-core/dist/ios"
+let widgetCore = FileManager.default.fileExists(atPath: Context.packageDirectory + "/" + widgetCorePath + "/HappyWidgetCoreFFI.xcframework")
+
 let package = Package(
     name: "HappyIOS",
     defaultLocalization: "en",
@@ -34,7 +48,9 @@ let package = Package(
         // The app itself. xtool expects this to be the product it packages.
         .library(name: "HappyApp", targets: ["HappyApp"]),
         // Everything the app is built from, for the XcodeGen app target.
-        .library(name: "HappyKit", targets: ["HappyCrypto", "HappyWire", "HappyStore", "HappyCore", "HappyAnalytics", "HappyLayout", "HappyIcons", "HappyUI"]),
+        .library(name: "HappyKit", targets: ["HappyCrypto", "HappyWire", "HappyStore", "HappyCore", "HappyAnalytics", "HappyLayout", "HappyIcons", "HappyDrawing", "HappyPicker", "HappyUI"]),
+        // What the share extension links (Share/FullApp.yml): its screens and nothing of HappyUI.
+        .library(name: "HappyShareKit", targets: ["HappyWire", "HappyCore", "HappyLayout", "HappyIcons", "HappyDrawing", "HappyPicker", "HappyShare"]),
         .library(name: "HappyGuestKit", targets: ["HappyGuest", "HappyGuestUI"]),
         // Native platform shells share services/models, never UI frameworks.
         .library(name: "HappyClientKit", targets: ["HappyCrypto", "HappyWire", "HappyStore", "HappyCore", "HappyLayout", "HappyIcons"]),
@@ -47,7 +63,7 @@ let package = Package(
         .package(url: "https://github.com/elevenlabs/elevenlabs-swift-sdk.git", exact: "3.4.0"),
         // Native Home and chat's optional renderer. Pin the pre-1.0 API used by
         // NodeRow and the custom keyframe scroller.
-        .package(url: "https://github.com/slopus/ultraview.git", revision: "f8ddf59370296aa764100049073eecdd67909ab5"),
+        .package(url: "https://github.com/slopus/ultraview.git", revision: "ef2c300584ed770a8d1a47a0f56c087f746762c4"),
         .package(url: "https://github.com/slopus/tailcat-swift.git", revision: "98ab07701e7d420b9ee3e0bc452100b830dfb0ae"),
         // The state pictures (`StateSceneView`), desktop's Lottie scenes.
         // lottie-spm is Lottie's prebuilt xcframework, so it adds no source
@@ -57,8 +73,13 @@ let package = Package(
         // Happy Cloud's Continue with Google: Google's own sign-in, whose ID
         // token, bound to a nonce, the accounts service takes natively.
         .package(url: "https://github.com/google/GoogleSignIn-iOS.git", exact: "10.1.0"),
-    ],
+        // Chat LaTeX: native TeX typesetting and bundled OpenType math fonts,
+        // without a web view, remotely loaded resources or a JS bridge.
+        .package(url: "https://github.com/erweixin/RaTeX.git", exact: "0.1.16"),
+    ] + (callsCore ? [.package(path: "../happy-calls-core")] : [])
+        + (widgetCore ? [.package(path: widgetCorePath)] : []),
     targets: [
+        .target(name: "HappyTestSupport", path: "Tests/HappyTestSupport"),
         .target(name: "HappyGuest", dependencies: [cryptoBackend]),
         .target(name: "HappyGuestUI", dependencies: ["HappyGuest", "HappyLayout"]),
         .testTarget(name: "HappyGuestTests", dependencies: ["HappyGuest"]),
@@ -82,6 +103,8 @@ let package = Package(
             name: "HappyCore",
             dependencies: [
                 "HappyCrypto", "HappyWire", "HappyStore",
+                // Themes: `CustomTheme` and its roles (Foundation only).
+                "HappyLayout",
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "Tailcat", package: "tailcat-swift"),
                 .target(name: "CDecoders", condition: .when(platforms: [.linux])),
@@ -92,7 +115,7 @@ let package = Package(
             // HappyCore never imports it. Deleting this target and the
             // facade's call sites in HappyUI and HappyApp removes it all.
             name: "HappyAnalytics",
-            dependencies: ["HappyCore", "HappyWire", "HappyStore"]
+            dependencies: ["HappyCore", "HappyCrypto", "HappyWire", "HappyStore"]
         ),
         .target(
             // Foundation only, no UIKit: sizes in, frames out.
@@ -106,14 +129,39 @@ let package = Package(
             exclude: ["LICENSES.md"]
         ),
         .target(
+            // What the app's screens and the share extension both draw with:
+            // fonts, colours, icons and marks. Extension-safe: no
+            // `UIApplication.shared`, and none of HappyUI's dependencies.
+            name: "HappyDrawing",
+            dependencies: ["HappyCore", "HappyLayout", "HappyIcons"],
+            resources: [.process("Resources")]
+        ),
+        .target(
+            // The chat picker (`ChatPickerViewController`), extension-safe
+            // as HappyDrawing is.
+            name: "HappyPicker",
+            dependencies: ["HappyCore", "HappyWire", "HappyLayout", "HappyDrawing"]
+        ),
+        .target(
+            // The share extension's screens (`ShareViewController`),
+            // extension-safe as HappyDrawing is.
+            name: "HappyShare",
+            dependencies: ["HappyCore", "HappyWire", "HappyLayout", "HappyIcons", "HappyDrawing", "HappyPicker"]
+        ),
+        .target(
             name: "HappyUI",
             dependencies: [
-                "HappyCore", "HappyAnalytics", "HappyCrypto", "HappyWire", "HappyStore", "HappyLayout", "HappyIcons",
+                "HappyDrawing", "HappyPicker", "HappyCore", "HappyAnalytics", "HappyCrypto", "HappyWire", "HappyStore", "HappyLayout", "HappyIcons",
                 .product(name: "ElevenLabs", package: "elevenlabs-swift-sdk", condition: .when(platforms: [.iOS])),
                 .product(name: "UltraView", package: "ultraview", condition: .when(platforms: [.iOS])),
                 .product(name: "Lottie", package: "lottie-spm", condition: .when(platforms: [.iOS])),
                 .product(name: "GoogleSignIn", package: "GoogleSignIn-iOS", condition: .when(platforms: [.iOS])),
-            ],
+                .product(name: "RaTeX", package: "RaTeX", condition: .when(platforms: [.iOS])),
+            ] + (callsCore ? [.product(name: "HappyCallsCore", package: "happy-calls-core", condition: .when(platforms: [.iOS]))] : [])
+                + (widgetCore ? [.product(name: "HappyWidgetCore", package: "ios", condition: .when(platforms: [.iOS]))] : []),
+            // Links to HappyDrawing's, for what reads them by this path
+            // (happy-android's avatars, scripts/mobile-captures).
+            exclude: ["Resources/Fonts", "Resources/AvatarPlaceholders"],
             // Fonts and images live with the code that draws them, so
             // `Bundle.module` resolves the same way under xtool and Xcode.
             resources: [.process("Resources")]
@@ -133,16 +181,16 @@ let package = Package(
         ),
         .testTarget(
             name: "HappyStoreTests",
-            dependencies: ["HappyStore"]
+            dependencies: ["HappyTestSupport", "HappyStore"]
         ),
         .testTarget(
             name: "HappyCoreTests",
-            dependencies: ["HappyCore", "HappyCrypto"],
+            dependencies: ["HappyTestSupport", "HappyCore", "HappyCrypto"],
             resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "HappyAnalyticsTests",
-            dependencies: ["HappyAnalytics", "HappyCore", "HappyStore"]
+            dependencies: ["HappyTestSupport", "HappyAnalytics", "HappyCore", "HappyStore"]
         ),
         .testTarget(
             name: "HappyLayoutTests",
@@ -157,7 +205,7 @@ let package = Package(
             // Needs UIKit to measure real views. Compiles to nothing on Linux;
             // runs in the iOS simulator through the XcodeGen project.
             name: "HappyUIKitTests",
-            dependencies: ["HappyUI", "HappyLayout", "HappyIcons", "HappyCore"],
+            dependencies: ["HappyTestSupport", "HappyUI", "HappyShare", "HappyLayout", "HappyIcons", "HappyCore"],
             // Read from the XcodeGen bundle, which copies them.
             exclude: ["Fixtures"]
         ),

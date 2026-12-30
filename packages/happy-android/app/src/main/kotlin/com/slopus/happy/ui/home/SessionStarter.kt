@@ -181,7 +181,7 @@ class SessionStarter(
                 } catch (e: WorktreeException) {
                     StartResult.Failed(e.words)
                 } catch (e: Exception) {
-                    StartResult.Failed(Words.said(e.message, R.string.home_start_failed))
+                    StartResult.Failed(Words.of(e, R.string.home_start_failed))
                 },
             )
         }
@@ -308,7 +308,7 @@ class SessionStarter(
             // A model the catalog no longer lists would fail the spawn: it goes, and so does what hung on it.
             val model = piDefaults.modelMode?.takeIf { it.isNotBlank() && (catalog == null || catalog.hasModel(it)) }
             val effort = piDefaults.effortLevel?.takeIf { level ->
-                catalog == null || if (model != null) catalog.accepts(model, level) else catalog.thinkingLevels(null).any { it.key == level }
+                catalog == null || if (model != null) catalog.accepts(model, level) else catalog.thinkingLevels(null) { "" }.any { it.key == level }
             }
             SpawnSessionOptions(machineId = machine.id, directory = spawnDirectory, agent = agent.wire, modelMode = model, effortLevel = effort)
         } else {
@@ -361,7 +361,7 @@ class SessionStarter(
     ): StartResult {
         val sessionId = createdSessions[prepared.signature] ?: when (val spawned = create(prepared, confirmDirectory)) {
             is SpawnSessionResult.Success -> spawned.sessionId
-            is SpawnSessionResult.Error -> return StartResult.Failed(Words.Said(spawned.errorMessage))
+            is SpawnSessionResult.Error -> return StartResult.Failed(Words.said(spawned.errorMessage, R.string.home_start_failed))
             is SpawnSessionResult.Pending -> return StartResult.Failed(Words.ours(R.string.home_start_still_syncing))
             is SpawnSessionResult.RequestToApproveDirectoryCreation -> return StartResult.Abandoned
         }

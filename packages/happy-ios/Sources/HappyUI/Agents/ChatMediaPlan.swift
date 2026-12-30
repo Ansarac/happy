@@ -102,60 +102,191 @@ enum ChatMediaPlan {
         var action: ChatRowAction
         /// A file's: its chip and detail follow its download.
         var file: Media? = nil
-        /// An app's: what its button says, in place of the chevron.
-        var button: String? = nil
+        /// On the wallpaper, in no bubble: its ground is the bubbles'.
+        var standsAlone = false
     }
 
-    static func card(file media: Media) -> Card {
+    /// A Happy link's card in an agent's message: its kind's glyph, what
+    /// it names and the server's line on it; a tap opens it.
+    static func happyCard(_ preview: LinkPreview) -> Card {
+        let glyph: String = switch preview.happy?.type {
+        case "agent": "chatbubbles-outline"
+        case "channel": "people-outline"
+        case "user": "person-outline"
+        case "artifact": "document-text-outline"
+        case "space": "apps-outline"
+        case "vaultFile", "file": "document-outline"
+        case "message": "chatbubble-outline"
+        case "settings": "settings-outline"
+        default: "link-outline"
+        }
+        // The server's line already names its kind ("Task · Working").
+        let detail = [preview.description, preview.siteName].compactMap { $0?.isEmpty == false ? $0 : nil }.first ?? ""
+        return Card(glyph: .ionicons(glyph), title: preview.title ?? "", detail: detail, action: .openURL(preview.url))
+    }
+
+    static func card(file media: Media, standsAlone: Bool = false) -> Card {
         Card(
             glyph: .ionicons("document-outline"), title: media.item.name,
             detail: Strings.fileDetail(kind: media.item.kind, mimeType: media.item.mimeType, size: media.item.size),
-            action: .openMedia(media.key), file: media
+            action: .openMedia(media.key), file: media, standsAlone: standsAlone
         )
     }
 
-    static func card(artifact: Artifact) -> Card {
-        Card(
-            glyph: glyph(artifact.type),
-            title: artifact.title.isEmpty ? Strings.untitledArtifact : artifact.title,
-            detail: Strings.artifactDetail(type: artifact.type, version: artifact.version),
-            action: .openArtifact(artifact)
-        )
+    /// An artifact's card (`ArtifactCardLayout`): its picture, else its
+    /// kind's tile, over its title and kind; a tap opens it, an app
+    /// (`ArtifactPageMode`, never run in the conversation) full screen.
+    struct ArtifactCard {
+        var artifact: Artifact
+        var app: Bool
+        var preview: References.Preview?
     }
 
-    /// An app (`ArtifactPageMode`): never run in the conversation, its
-    /// card says so and offers to open it full screen.
-    static func card(app artifact: Artifact) -> Card {
-        Card(
-            glyph: .ionicons("game-controller"),
-            title: artifact.title.isEmpty ? Strings.untitledArtifact : artifact.title,
-            detail: Strings.ArtifactApp.kind,
-            action: .openArtifact(artifact),
-            button: Strings.ArtifactApp.open
-        )
-    }
-
-    /// Desktop's `ArtifactTypeGlyph`, from the glyphs the app carries.
-    static func glyph(_ type: String) -> Icon {
-        switch type {
-        case "markdown": .ionicons("document-text-outline")
-        case "html": .ionicons("globe-outline")
-        case "image": .ionicons("image-outline")
-        case "image_series": .ionicons("images")
-        case "video": .ionicons("videocam")
-        case "document": .ionicons("document-outline")
-        case "gen_ui": .ionicons("apps-outline")
-        default: .ionicons("cube-outline")
+    /// `standsAlone`: on the wallpaper where the agent's bubbles start, so
+    /// its ground, corners and depth are theirs.
+    static func draw(_ card: ArtifactCard, in frame: CGRect, standsAlone: Bool = false, environment: TextEnvironment?) -> (items: [ChatDrawItem], hit: ChatHit) {
+        typealias C = ArtifactCardLayout
+        typealias M = CardListMetrics
+        let layout = ArtifactCardLayout(frame: frame, bordered: !standsAlone)
+        let scale = environment?.scale.multiplier ?? 1
+        let artifact = card.artifact
+        let radius = standsAlone ? MessageLayout.Metrics.messagingRadius : C.radius
+        var items: [ChatDrawItem] = [.box(standsAlone
+            ? ChatBox(frame: frame, fill: Palette.agentBubble, radius: radius, depth: Palette.bubbleDepth)
+            : ChatBox(frame: frame, fill: Palette.cardFill, border: Palette.divider, borderWidth: C.border, radius: radius))]
+        let inner = standsAlone ? radius : radius - C.border
+        if let preview = card.preview {
+            // As the Artifacts list's slot: a picture its shape or wider
+            // fills it; a narrower one stands whole in the middle.
+            let ratio = CGFloat(preview.ratio ?? 0)
+            let fills = ArtifactCoverSlot.fills(ratio: ratio, slot: layout.slot.size)
+            items.append(.box(ChatBox(frame: layout.slot, fill: ArtifactListItems.coverGround(background: preview.background), radius: inner, corners: .top)))
+            let picture = ArtifactCoverSlot.picture(ratio: ratio, in: layout.slot, scale: environment?.displayScale ?? 1)
+            items.append(.cover(ChatCover(preview: preview, radius: fills ? inner : 0), frame: picture))
+        } else {
+            let look = card.app ? (icon: Icon.ionicons("game-controller"), ink: Palette.tileBlue, fill: Palette.tileBlueFill) : ArtifactListItems.tile(type: artifact.type)
+            items.append(.box(ChatBox(frame: layout.slot, fill: look.fill, radius: inner, corners: .top)))
+            items.append(.icon(look.icon, size: C.glyph, frame: layout.glyph, tint: look.ink))
         }
+        let title = artifact.title.isEmpty ? Strings.untitledArtifact : artifact.title
+        let kind = card.app ? Strings.ArtifactApp.kind : Strings.Artifacts.kind(artifact.type)
+        items.append(line(title, weight: .semiBold, size: M.titleSize, color: Palette.text, frame: layout.title, scale: scale, environment: environment))
+        items.append(line(kind, weight: .regular, size: M.subtitleSize, color: Palette.settingsSecondary, frame: layout.detail, scale: scale, environment: environment))
+        return (items, ChatHit(frame: frame, action: .openArtifact(artifact)))
+    }
+
+    /// A web link's preview in a person's bubble (`LinkPreviewCardLayout`),
+    /// as Telegram draws one: a faint block with a bar down its edge, the
+    /// site's name, the page's title and a few of its words in the bubble's
+    /// ink, and its picture over its ThumbHash; a tap opens the link.
+    struct LinkCard {
+        /// The bubble's: its ground faintly, the bar and site's name, and its words.
+        struct Inks {
+            var fill: ColorToken
+            var accent: ColorToken
+            var text: ColorToken
+        }
+
+        var preview: LinkPreview
+        var inks: Inks
+        /// Its title, at most two lines, and its words, at most three.
+        var title: MeasuredText?
+        var description: MeasuredText?
+
+        init(_ preview: LinkPreview, inks: Inks, environment: TextEnvironment?) {
+            self.preview = preview
+            self.inks = inks
+            title = preview.kind == .image ? nil : preview.title.map {
+                MeasuredText(LinkCard.titleStyle.string($0, color: inks.text, in: environment), maxLines: 2)
+            }
+            description = preview.kind == .image ? nil : preview.description.map {
+                MeasuredText(LinkCard.descriptionStyle.string($0, color: inks.text, in: environment), maxLines: 3)
+            }
+        }
+
+        static let titleStyle = ChatTextStyle(.system(.semibold), size: 14, lineHeight: 18)
+        static let descriptionStyle = ChatTextStyle(.system(.regular), size: 14, lineHeight: 18)
+
+        var content: LinkPreviewCardLayout.Content {
+            let kind: LinkPreviewCardLayout.Content.Kind = switch preview.kind {
+            case .page: .page
+            case .image: .image
+            case .video: .video
+            case .happy: .page
+            }
+            return LinkPreviewCardLayout.Content(kind: kind, image: preview.image.map { CGSize(width: $0.width, height: $0.height) },
+                                                 title: title?.measurable, description: description?.measurable)
+        }
+
+        /// What VoiceOver reads of it.
+        var label: String { [preview.title, preview.site].compactMap { $0 }.joined(separator: ", ") }
+    }
+
+    static func draw(_ card: LinkCard, layout: LinkPreviewCardLayout, environment: TextEnvironment?) -> (items: [ChatDrawItem], hit: ChatHit) {
+        typealias C = LinkPreviewCardLayout
+        let scale = environment?.scale.multiplier ?? 1
+        let preview = card.preview
+        let frame = layout.frame
+        let picture = preview.image.map { References.Preview(path: $0.path, width: $0.width, height: $0.height, thumbhash: $0.thumbhash) }
+        var items: [ChatDrawItem] = []
+        if layout.style == .image {
+            if let picture { items.append(.cover(ChatCover(preview: picture, radius: C.radius, rounded: true), frame: frame)) }
+            return (items, ChatHit(frame: frame, action: .openURL(preview.url)))
+        }
+        items.append(.box(ChatBox(frame: frame, fill: card.inks.fill, radius: C.radius)))
+        if let bar = layout.bar {
+            items.append(.box(ChatBox(frame: bar, fill: card.inks.accent, radius: C.radius, corners: [.layerMinXMinYCorner, .layerMinXMaxYCorner])))
+        }
+        if let site = layout.site {
+            items.append(line(preview.site, weight: .semiBold, size: 14, color: card.inks.accent, frame: site, scale: scale, environment: environment))
+        }
+        if let title = card.title, let at = layout.title { items.append(.text(title.layout(for: at), at)) }
+        if let description = card.description, let at = layout.description { items.append(.text(description.layout(for: at), at)) }
+        if let emoji = preview.image?.emoji, let image = layout.image {
+            // An emoji avatar, drawn as text on its neutral tile.
+            items.append(.box(ChatBox(frame: image, fill: Palette.tileNeutralFill, radius: C.imageRadius)))
+            items.append(emojiLine(emoji, frame: image, environment: environment))
+        } else if let picture, let image = layout.image {
+            items.append(.cover(ChatCover(preview: picture, radius: C.imageRadius, rounded: true), frame: image))
+        }
+        if let play = layout.play {
+            items.append(.box(ChatBox(frame: play, fill: Palette.mediaBadge, radius: play.height / 2)))
+            items.append(.icon(.ionicons("play"), size: 20, frame: play.insetBy(dx: (play.width - 20) / 2, dy: (play.height - 20) / 2), tint: Palette.mediaBadgeText))
+        }
+        return (items, ChatHit(frame: frame, action: .openURL(preview.url)))
+    }
+
+    /// An emoji centred in `frame`, its glyph about two thirds of it.
+    private static func emojiLine(_ emoji: String, frame: CGRect, environment: TextEnvironment?) -> ChatDrawItem {
+        let font = UIFont(name: "AppleColorEmoji", size: min(frame.width, frame.height) * 0.56) ?? .systemFont(ofSize: frame.height * 0.56)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.minimumLineHeight = frame.height
+        paragraph.maximumLineHeight = frame.height
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: paragraph, .baselineOffset: (frame.height - font.lineHeight) / 4]
+        if let environment { attributes[.chatDisplayScale] = environment.displayScale }
+        return .text(ChatTextLayout(NSAttributedString(string: emoji, attributes: attributes), width: frame.width, maxLines: 1), frame)
+    }
+
+    /// One line exactly the frame's height, the glyphs centred in it.
+    private static func line(_ text: String, weight: Fonts.Weight, size: CGFloat, color: ColorToken, frame: CGRect, scale: CGFloat, environment: TextEnvironment?) -> ChatDrawItem {
+        let font = Fonts.ui(weight, size: size * min(scale, 1.2))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.minimumLineHeight = frame.height
+        paragraph.maximumLineHeight = frame.height
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: UIColor(color), .paragraphStyle: paragraph, .baselineOffset: (frame.height - font.lineHeight) / 4,
+        ]
+        if let environment { attributes[.chatDisplayScale] = environment.displayScale }
+        return .text(ChatTextLayout(NSAttributedString(string: text, attributes: attributes), width: frame.width, maxLines: 1), frame)
     }
 
     /// The card's boxes, glyph, title and detail in `frame`, and its tap.
     static func draw(_ card: Card, in frame: CGRect, environment: TextEnvironment?) -> (items: [ChatDrawItem], hit: ChatHit) {
         typealias C = ResultCardLayout
         let scale = environment?.scale.multiplier ?? 1
-        let buttonFont = Fonts.ui(.semiBold, size: 13 * min(scale, 1.2))
-        let words = card.button.map { ($0 as NSString).size(withAttributes: [.font: buttonFont]).width + 1 }
-        let layout = ResultCardLayout(frame: frame, opens: true, button: words)
+        let layout = ResultCardLayout(frame: frame, opens: true)
         func line(_ text: String, weight: Fonts.Weight, size: CGFloat, color: ColorToken, frame: CGRect) -> ChatDrawItem {
             // One line exactly the frame's height, the glyphs centred in it.
             let font = Fonts.ui(weight, size: size * min(scale, 1.2))
@@ -170,7 +301,8 @@ enum ChatMediaPlan {
             return .text(ChatTextLayout(NSAttributedString(string: text, attributes: attributes), width: frame.width, maxLines: 1), frame)
         }
         var items: [ChatDrawItem] = [
-            .box(ChatBox(frame: frame, fill: Palette.cardFill, border: Palette.divider, borderWidth: 1, radius: C.radius)),
+            .box(card.standsAlone ? ChatBox(frame: frame, fill: Palette.agentBubble, radius: C.radius, depth: Palette.bubbleDepth)
+                : ChatBox(frame: frame, fill: Palette.cardFill, border: Palette.divider, borderWidth: 1, radius: C.radius)),
             .box(ChatBox(frame: layout.chip, fill: Palette.cardChip, radius: C.chipRadius)),
             line(card.title, weight: .semiBold, size: 14, color: Palette.cardTitle, frame: layout.title),
         ]
@@ -187,10 +319,6 @@ enum ChatMediaPlan {
         } else {
             items.append(.icon(card.glyph, size: C.glyph, frame: layout.glyph, tint: Palette.cardDetail))
             items.append(line(card.detail, weight: .medium, size: 12, color: Palette.cardDetail, frame: layout.detail))
-        }
-        if let words = card.button, let button = layout.button, let label = layout.buttonLabel {
-            items.append(.box(ChatBox(frame: button, fill: Palette.cardChip, radius: button.height / 2)))
-            items.append(line(words, weight: .semiBold, size: 13, color: Palette.cardTitle, frame: label))
         }
         if let chevron = layout.chevron {
             items.append(.icon(.ionicons("chevron-forward"), size: 16, frame: chevron, tint: Palette.cardDetail))

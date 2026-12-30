@@ -57,6 +57,7 @@
     <string name="artifact_kind_video">Видео</string>
     <string name="artifact_kind_document">Файл</string>
     <string name="artifact_kind_unknown">Артефакт</string>
+    <string name="artifact_kind_model">3D-модель</string>
     <string name="artifact_kind_app">Приложение</string>
 
     <string name="artifact_card_kind_image_series">Серия изображений</string>
@@ -70,10 +71,15 @@
     <string name="reference_unavailable_agent">недоступный агент</string>
     <string name="reference_unavailable_workspace">недоступная рабочая область</string>
     <string name="reference_unavailable_project">недоступный проект</string>
+    <string name="reference_unavailable_quest">недоступный квест</string>
     <string name="reference_unavailable_service">недоступный сервис</string>
     <string name="reference_unavailable_user">недоступный пользователь</string>
     <string name="reference_unavailable_surface">недоступное пространство</string>
+    <string name="reference_unavailable_vault">недоступное хранилище</string>
+    <string name="reference_unavailable_channel">недоступный канал</string>
     <string name="reference_unavailable">недоступная ссылка</string>
+    <string name="reference_no_access_agent">агент, к которому у вас нет доступа</string>
+    <string name="reference_no_access_agent_note">У вас нет доступа к этому разговору.</string>
 
     <string name="artifact_history">История</string>
     <string name="artifact_history_version">Версия %1$s</string>
@@ -92,8 +98,8 @@
     <string name="feed_following">Подписки</string>
     <string name="feed_all">Все</string>
     <string name="feed_highlights">Главное</string>
-    <string name="feed_highlights_empty_title">Главного пока нет</string>
-    <string name="feed_highlights_empty">Здесь появляются артефакты и новые задачи.</string>
+    <string name="feed_highlights_empty_title">Пока ничего главного</string>
+    <string name="feed_highlights_empty">Главное — это артефакты с картинкой или кратким описанием из задач, в которых вы участвуете. Переключитесь на «Все», чтобы увидеть всё в команде.</string>
     <string name="feed_show_more">Показать ещё</string>
     <string name="feed_mark_all_read">Прочитать всё</string>
     <string name="feed_empty">Пока ничего не произошло. Здесь появятся новые задачи, боты, документы, списки дел и артефакты — со всеми их изменениями.</string>
@@ -162,9 +168,6 @@
     <string name="artifact_name">Название</string>
     <string name="artifact_create_failed">Не удалось создать.</string>
     <string name="artifact_rename_failed">Не удалось переименовать.</string>
-    <string name="artifact_picture_choose">Выбрать картинку…</string>
-    <string name="artifact_picture_change">Сменить картинку…</string>
-    <string name="artifact_picture_remove">Убрать картинку</string>
     <string name="artifact_picture_failed">Не удалось изменить картинку.</string>
     <string name="feed_team_view">Команда</string>
     <string name="feed_team_empty_title">От команды пока ничего</string>

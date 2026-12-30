@@ -55,6 +55,7 @@
     <string name="artifact_kind_video">Vídeo</string>
     <string name="artifact_kind_document">Arquivo</string>
     <string name="artifact_kind_unknown">Artefato</string>
+    <string name="artifact_kind_model">Modelo 3D</string>
     <string name="artifact_kind_app">App</string>
 
     <string name="artifact_card_kind_image_series">Série de imagens</string>
@@ -68,10 +69,15 @@
     <string name="reference_unavailable_agent">um agente indisponível</string>
     <string name="reference_unavailable_workspace">um espaço de trabalho indisponível</string>
     <string name="reference_unavailable_project">um projeto indisponível</string>
+    <string name="reference_unavailable_quest">uma missão indisponível</string>
     <string name="reference_unavailable_service">um serviço indisponível</string>
-    <string name="reference_unavailable_user">um usuário indisponível</string>
+    <string name="reference_unavailable_user">uma conta indisponível</string>
     <string name="reference_unavailable_surface">um espaço indisponível</string>
+    <string name="reference_unavailable_vault">um cofre indisponível</string>
+    <string name="reference_unavailable_channel">um canal indisponível</string>
     <string name="reference_unavailable">uma referência indisponível</string>
+    <string name="reference_no_access_agent">um agente ao qual você não tem acesso</string>
+    <string name="reference_no_access_agent_note">Você não tem acesso a esta conversa.</string>
 
     <string name="artifact_history">Histórico</string>
     <string name="artifact_history_version">Versão %1$s</string>
@@ -83,15 +89,15 @@
     <string name="artifact_diff_since">Alterações desde a versão %1$s</string>
 
     <string name="artifact_delete_title">Excluir “%1$s”?</string>
-    <string name="artifact_delete_message">Ele é excluído para todos neste computador. As conversas que o mostravam dirão que foi excluído.</string>
+    <string name="artifact_delete_message">Ele é excluído para todo mundo neste computador. As conversas que o mostravam dirão que foi excluído.</string>
     <string name="artifact_delete_failed">Não foi possível excluir este artefato.</string>
 
     <string name="feed_activity">Atividade</string>
     <string name="feed_following">Seguindo</string>
     <string name="feed_all">Tudo</string>
     <string name="feed_highlights">Destaques</string>
-    <string name="feed_highlights_empty_title">Nenhum destaque ainda</string>
-    <string name="feed_highlights_empty">Artefatos e novas tarefas aparecem aqui.</string>
+    <string name="feed_highlights_empty_title">Ainda não há destaques</string>
+    <string name="feed_highlights_empty">Destaques são artefatos com uma imagem ou um resumo, das tarefas de que você participa. Mude para Tudo para ver tudo da sua equipe.</string>
     <string name="feed_show_more">Mostrar mais</string>
     <string name="feed_mark_all_read">Marcar tudo como lido</string>
     <string name="feed_empty">Nada aconteceu ainda. Novas tarefas, bots, documentos, listas de tarefas e artefatos aparecem aqui, com cada mudança neles.</string>
@@ -154,11 +160,8 @@
     <string name="artifact_name">Nome</string>
     <string name="artifact_create_failed">Não foi possível criar.</string>
     <string name="artifact_rename_failed">Não foi possível mudar o nome.</string>
-    <string name="artifact_picture_choose">Escolher imagem…</string>
-    <string name="artifact_picture_change">Alterar imagem…</string>
-    <string name="artifact_picture_remove">Remover imagem</string>
     <string name="artifact_picture_failed">Não foi possível alterar a imagem.</string>
-    <string name="feed_team_view">Equipa</string>
-    <string name="feed_team_empty_title">Ainda nada da equipa</string>
+    <string name="feed_team_view">Equipe</string>
+    <string name="feed_team_empty_title">Ainda nada da equipe</string>
     <string name="feed_team_empty">Aqui aparecem as tarefas que outras pessoas iniciam neste servidor.</string>
 </resources>

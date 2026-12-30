@@ -25,10 +25,14 @@ public struct CloudInvite: Equatable, Sendable, CustomStringConvertible, CustomD
     public var debugDescription: String { description }
 }
 
-/// A link to an invite, in either of its two forms:
+/// A link to an invite, in any of its forms:
 ///
-/// - `https://<web>/join#<token>`, the link people are sent (a universal
-///   link; `<web>` is `HappyCloud.web`);
+/// - `https://<name>.<web>/join#<token>`, the link people are sent: on
+///   the server's own web app host (a universal link; `<web>` is
+///   `HappyCloud.web`, `<name>` a name the accounts service could accept);
+/// - `https://<join>/#<token>` (`<join>` is `HappyCloud.join`), its path
+///   `/` or none, and `https://<web>/join#<token>`, the links people were
+///   sent before it, still taken;
 /// - `happy://cloud/join#<token>`, what the web page's Open in Happy opens.
 ///
 /// One grammar, the same on every Happy client, read off the link as it
@@ -36,14 +40,15 @@ public struct CloudInvite: Equatable, Sendable, CustomStringConvertible, CustomD
 ///
 /// - the scheme and the host in any case; nothing else in the authority
 ///   (userinfo or a port, even an empty one, makes it another link);
-/// - the path exactly `/join`: not `/join/`, not `/Join`, not a
-///   percent-encoded spelling of it;
+/// - the path exactly `/join` (on the join host `/` or empty): not
+///   `/join/`, not `/Join`, not a percent-encoded spelling of it;
 /// - the token is the fragment and only ever the fragment. A query is
 ///   ignored (links pick up `?utm_source=…` on their way), and a token in
 ///   one is never read.
 ///
-/// The web host's other pages (its server picker at `/`) and other hosts
-/// (`<name>.<web>`, a server's web app) are not invite links.
+/// The web host's other pages (its server picker at `/`) and a server
+/// host's other paths (its web app's pages and share links,
+/// `CloudWebLink`) are not invite links.
 public enum CloudInviteLink: Equatable, Sendable {
     case invite(CloudInvite)
     /// A link to the invite page without a token that could be one: no
@@ -58,9 +63,15 @@ public enum CloudInviteLink: Equatable, Sendable {
 
     /// The invite link `text` is; nil for anything else.
     public init?(_ text: String) {
-        guard let parts = CloudLinkText(text), parts.path.utf8.elementsEqual("/join".utf8) else { return nil }
+        guard let parts = CloudLinkText(text) else { return nil }
         switch (parts.scheme, parts.authority) {
-        case ("https", HappyCloud.web.lowercased()), ("happy", "cloud"): break
+        case ("https", HappyCloud.join.lowercased()):
+            guard parts.path.isEmpty || parts.path == "/" else { return nil }
+        case ("https", HappyCloud.web.lowercased()), ("happy", "cloud"):
+            guard parts.path.utf8.elementsEqual("/join".utf8) else { return nil }
+        case ("https", let host) where host.hasSuffix("." + HappyCloud.web.lowercased())
+            && HappyCloud.isValidName(String(host.dropLast(HappyCloud.web.count + 1))):
+            guard parts.path.utf8.elementsEqual("/join".utf8) else { return nil }
         default: return nil
         }
         // Everything after the first `#`: a second one is in no token.
@@ -181,6 +192,9 @@ public struct CloudInviteRefusal: Error, Equatable, Sendable {
 public enum CloudLink: Equatable, Sendable {
     case invite(CloudInviteLink)
     case servers
+    /// One server, by its Happy Cloud handle (without the `@`):
+    /// `https://<web>/servers/<name>` or `happy://cloud/servers/<name>`.
+    case server(String)
 
     public init?(url: URL) {
         self.init(url.absoluteString)
@@ -191,9 +205,27 @@ public enum CloudLink: Equatable, Sendable {
             self = .invite(invite)
         } else if let parts = CloudLinkText(text), parts.scheme == "happy", parts.authority == "cloud", parts.path.utf8.elementsEqual("/servers".utf8) {
             self = .servers
+        } else if let name = Self.serverName(text) {
+            self = .server(name)
         } else {
             return nil
         }
+    }
+
+    /// `/servers/<name>` on the web host or `happy://cloud`, the name as
+    /// written and a name the accounts service could accept
+    /// (`HappyCloud.isValidName`: lowercase, so `/servers/Acme` is none).
+    /// A query or fragment is ignored; anything after the name, a
+    /// trailing `/` included, is no server link.
+    private static func serverName(_ text: String) -> String? {
+        guard let parts = CloudLinkText(text) else { return nil }
+        switch (parts.scheme, parts.authority) {
+        case ("https", HappyCloud.web.lowercased()), ("happy", "cloud"): break
+        default: return nil
+        }
+        guard parts.path.hasPrefix("/servers/") else { return nil }
+        let name = String(parts.path.dropFirst("/servers/".count))
+        return HappyCloud.isValidName(name) ? name : nil
     }
 
     /// The invite to open on; nil for the servers.

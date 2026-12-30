@@ -9,6 +9,7 @@ final class GenUIRenderDocumentTests: XCTestCase {
     static let examples = [
         "01-stats", "02-chart-line", "03-chart-bar", "04-chart-donut", "05-gallery-grid", "06-gallery-carousel",
         "07-list", "08-table", "09-steps", "10-choices", "11-release", "12-labels", "13-secret", "14-cluster-secret",
+        "15-diff", "16-raw", "17-chart-options", "18-form", "19-form-pick", "20-form-approve",
         "gen-7-02", "gen-7-05", "icons-and-colours",
     ]
 
@@ -20,7 +21,7 @@ final class GenUIRenderDocumentTests: XCTestCase {
     private func count(_ node: GenUINode?) -> Int {
         guard let node else { return 0 }
         switch node.kind {
-        case .box(_, let children), .grid(_, let children), .scroll(_, let children), .press(_, let children):
+        case .box(_, let children), .grid(_, let children), .scroll(_, _, let children), .press(_, let children):
             return 1 + children.map(count).reduce(0, +)
         case .switcher(let compact, let regular):
             return 1 + count(compact) + count(regular)
@@ -43,18 +44,6 @@ final class GenUIRenderDocumentTests: XCTestCase {
 
     private func text(_ value: String) -> JSONValue {
         element("text", ["spans": .array([.object(["text": .string(value)])])])
-    }
-
-    func testAConversationDrawsAGenUIUnlessItsDisplayKeepsItToItsTitle() {
-        func object(_ fields: [String: JSONValue]) -> JSONValue {
-            .object(["type": .string("gen_ui"), "latestVersion": .number(3)].merging(fields) { _, new in new })
-        }
-        XCTAssertEqual(References.genUIVersion(object([:])), 3)
-        XCTAssertEqual(References.genUIVersion(object(["display": .string("inline_expanded")])), 3)
-        XCTAssertNil(References.genUIVersion(object(["display": .string("inline_compact")])))
-        XCTAssertNil(References.genUIVersion(object(["display": .string("side")])))
-        XCTAssertNil(References.genUIVersion(object(["status": .string("deleted")])))
-        XCTAssertNil(References.genUIVersion(object(["type": .string("html")])))
     }
 
     func testAGenUIArtifactIsNamedAsDesktopNamesIt() {
@@ -181,7 +170,7 @@ final class GenUIRenderDocumentTests: XCTestCase {
             "i": element("image", ["file": .string("a.jpg"), "width": .number(1), "height": .number(1), "thumbhash": .string(""), "alt": .string("")]),
         ])
         guard case .box(_, let children) = doc.tree()?.kind, children.count == 5 else { return XCTFail("five children") }
-        guard case .button(let button) = children[0].kind, case .scroll(let shape, _) = children[1].kind, case .marker(let marker) = children[2].kind,
+        guard case .button(let button) = children[0].kind, case .scroll(let shape, _, _) = children[1].kind, case .marker(let marker) = children[2].kind,
               case .plot(let plot) = children[3].kind, case .image(let image) = children[4].kind else { return XCTFail("kinds") }
         XCTAssertEqual(button.variant, .secondary)
         XCTAssertEqual(shape, .landscape)

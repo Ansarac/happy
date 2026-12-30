@@ -392,7 +392,7 @@ final class HostedSettingsSwitchTests: XCTestCase {
     private func assertMounted(_ app: App, home: UIViewController, expected: String?, _ leg: String, line: UInt = #line) {
         XCTAssertTrue(home.isViewLoaded, "\(leg): the new home isn't loaded behind Settings", line: line)
         XCTAssertEqual(home.view.bounds.size, app.navigation.view.bounds.size, "\(leg): the new home isn't laid out", line: line)
-        let button = home.navigationItem.leftBarButtonItems?.last?.customView as? AccountSwitcherButton
+        let button = home.navigationItem.accountSwitcher
         XCTAssertEqual(button?.title, expected, "\(leg): the switcher isn't set", line: line)
         let pending = AvatarPlaceholderImages.pending(side: AccountSwitcher.menuPicture)
         let picture = button.flatMap { Mirror(reflecting: $0).children.first { $0.label == "pictureView" }?.value as? UIImageView }?.image
@@ -421,9 +421,9 @@ final class HostedSettingsSwitchTests: XCTestCase {
         var whole: Bool { switcher && picture && settings && search && content }
     }
 
-    /// Settings in home's bar, or, on an iPhone's agent home, its drawer's.
+    /// Settings in home's bar, or, on an iPhone, its drawer's.
     private static func hasSettings(_ home: UIViewController) -> Bool {
-        if home is AgentHomeViewController, UIDevice.current.userInterfaceIdiom == .phone { return true }
+        if UIDevice.current.userInterfaceIdiom == .phone { return home.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "drawer-menu" }
         return home.navigationItem.rightBarButtonItems?.contains { $0.accessibilityIdentifier == "settings" } ?? false
     }
 
@@ -433,14 +433,16 @@ final class HostedSettingsSwitchTests: XCTestCase {
 
     private func frame(_ app: App, home: UIViewController, leaving: UIView, at time: CFTimeInterval) -> Frame {
         let bar = app.navigation.navigationBar
-        let own = home.navigationItem.leftBarButtonItems?.last?.customView
+        let own = home.navigationItem.accountSwitcher
         let button = Self.descendants(of: bar).first { $0 === own && $0.window != nil && !$0.isHidden } as? AccountSwitcherButton
         let pending = AvatarPlaceholderImages.pending(side: AccountSwitcher.menuPicture)
         let picture = button.flatMap { Mirror(reflecting: $0).children.first { $0.label == "pictureView" }?.value as? UIImageView }?.image
         let settings = Self.hasSettings(home)
-        // A computer's home searches from the toolbar; a Happy account's
+        // A computer's home searches from the head of its list; a Happy account's
         // has none to show.
-        let search = home is AgentHomeViewController ? home.toolbarItems?.contains { $0 === home.navigationItem.searchBarPlacementBarButtonItem } == true && !app.navigation.isToolbarHidden : true
+        let search = (home as? AgentHomeViewController).map { home in
+            home.search.field.window != nil && !home.search.isHidden && home.search.alpha == 1 && !app.navigation.isToolbarHidden
+        } ?? true
         var content = home.isViewLoaded && home.view.window != nil && home.view.bounds.size == app.navigation.view.bounds.size
         if home is LegacyHomeViewController {
             content = content && (Mirror(reflecting: home).children.first { $0.label == "content" }?.value as? UIViewController)?.view.window != nil

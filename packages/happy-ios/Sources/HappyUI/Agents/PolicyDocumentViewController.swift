@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
@@ -8,7 +9,19 @@ import UIKit
 /// screen. Those granted `policy.edit` (owners) change it and Save it;
 /// everyone else reads it. Read again on `config.updated` while nothing
 /// typed here waits to be saved; Back with unsaved changes asks first.
-final class PolicyDocumentViewController: UIViewController, UITextViewDelegate {
+final class PolicyDocumentViewController: UIViewController, UITextViewDelegate, AnalyticsPlaced {
+    var analyticsScreen: AnalyticsEvent.Screen? { document == .instructions ? .settingsInstructions : .settingsSecurityPolicy }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        placeAppeared(analyticsScreen)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        placeDisappeared(analyticsScreen)
+    }
+
     let document: PolicyDocument
     private let session: Session
     let textView = UITextView(usingTextLayoutManager: true)
@@ -181,6 +194,7 @@ final class PolicyDocumentViewController: UIViewController, UITextViewDelegate {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        placeWillDisappear()
         navigationController?.interactivePopGestureRecognizer?.isEnabled = true
     }
 
@@ -194,6 +208,11 @@ final class PolicyDocumentViewController: UIViewController, UITextViewDelegate {
         view.setNeedsLayout()
     }
 
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaInsets
@@ -202,12 +221,15 @@ final class PolicyDocumentViewController: UIViewController, UITextViewDelegate {
         note.frame = CGRect(x: safe.left + 16, y: safe.top + 8, width: width, height: max(0, noteHeight - 16))
         let top = safe.top + noteHeight
         textView.frame = CGRect(x: 0, y: top, width: view.bounds.width, height: max(0, view.bounds.height - top))
+        let band = ChatColumn(rowWidth: view.bounds.width, sides: LayoutInsets(safe))
+        let margins = UIEdgeInsets(top: 12, left: band.x + 16, bottom: 24, right: view.bounds.width - band.x - band.width + 16)
+        if textView.textContainerInset != margins { textView.textContainerInset = margins }
         let bottom = keyboardTop.map { max(0, view.bounds.maxY - $0) } ?? safe.bottom
         if textView.contentInset.bottom != bottom {
             textView.contentInset.bottom = bottom
             textView.verticalScrollIndicatorInsets.bottom = bottom
         }
-        spinner.center = CGPoint(x: view.bounds.midX, y: top + 40)
+        spinner.center = CGPoint(x: band.x + band.width / 2, y: top + 40)
     }
 }
 #endif

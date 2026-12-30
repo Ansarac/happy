@@ -1,91 +1,5 @@
 import Foundation
-
-/// Someone a restricted zone admits (Zones v2): a person by their user ID,
-/// or everyone in a team.
-public struct ZonePrincipal: Decodable, Equatable, Sendable {
-    public enum Kind: String, Sendable { case user, team }
-    public let kind: Kind
-    public let id: String
-
-    public init(kind: Kind, id: String) {
-        self.kind = kind
-        self.id = id
-    }
-
-    enum CodingKeys: String, CodingKey { case kind, id }
-
-    /// `{ "kind": "user" | "team", "id" }`, or a bare string, a user ID. A
-    /// kind this build doesn't know throws, so a list leaves it out.
-    public init(from decoder: Decoder) throws {
-        if let id = try? decoder.singleValueContainer().decode(String.self) {
-            self.init(kind: .user, id: id)
-            return
-        }
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        guard let kind = Kind(rawValue: try container.decode(String.self, forKey: .kind)) else {
-            throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "unknown principal kind")
-        }
-        self.init(kind: kind, id: try container.decode(String.self, forKey: .id))
-    }
-}
-
-/// A zone as `GET /v0/zones` lists it (happy-cluster docs/zones.md), read
-/// only: open to every member, or `restricted` to the people and teams in
-/// `members`; its `internet` and `compute` replace the server defaults for
-/// the agents in it (nil where the server doesn't say). Read tolerantly: a
-/// server from before Zones v2 says `critical` for restricted, lists
-/// members as bare user IDs (a list restricting the zone to them), has a
-/// default zone (`isDefault`, not read), and no settings.
-public struct CloudZone: Decodable, Equatable, Sendable {
-    public enum Internet: String, Sendable { case on, off }
-    public enum Compute: String, Sendable { case any, listed, none }
-
-    public let id: String
-    public let name: String
-    public let description: String
-    public let color: String
-    public let restricted: Bool
-    public let members: [ZonePrincipal]
-    public let internet: Internet?
-    public let compute: Compute?
-
-    public init(id: String, name: String, description: String = "", color: String = "gray", restricted: Bool = false,
-                members: [ZonePrincipal] = [], internet: Internet? = nil, compute: Compute? = nil) {
-        self.id = id
-        self.name = name
-        self.description = description
-        self.color = color
-        self.restricted = restricted
-        self.members = members
-        self.internet = internet
-        self.compute = compute
-    }
-
-    enum CodingKeys: String, CodingKey { case id, name, description, color, restricted, critical, members, settings }
-    private struct Settings: Decodable {
-        var internet: String?
-        var compute: String?
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        func string(_ key: CodingKeys) -> String? { (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil }
-        func flag(_ key: CodingKeys) -> Bool? { (try? container.decodeIfPresent(Bool.self, forKey: key)) ?? nil }
-        let listed = (try? container.decodeIfPresent([Lossy<ZonePrincipal>].self, forKey: .members)) ?? nil
-        let settings = (try? container.decodeIfPresent(Settings.self, forKey: .settings)) ?? nil
-        self.init(
-            id: try container.decode(String.self, forKey: .id),
-            name: try container.decode(String.self, forKey: .name),
-            description: string(.description) ?? "",
-            color: string(.color) ?? "gray",
-            // Zones v2 made a critical zone restricted, and any other zone with a members list restricted to it.
-            restricted: flag(.restricted) ?? (flag(.critical) == true || listed != nil),
-            members: listed?.compactMap(\.value) ?? [],
-            internet: settings?.internet.flatMap(Internet.init(rawValue:)),
-            compute: settings?.compute.flatMap(Compute.init(rawValue:))
-        )
-    }
-}
+import HappyWire
 
 /// Only the metadata displayed in settings. This does not decode or fetch secret values.
 public struct CloudSecretMetadata: Decodable, Sendable {
@@ -93,14 +7,41 @@ public struct CloudSecretMetadata: Decodable, Sendable {
     public let name: String
     public let description: String?
     public let owner: String?
+    /// What a change names in `If-Match`.
+    public let version: String?
+
+    public init(id: String, name: String, description: String? = nil, owner: String? = nil, version: String? = nil) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.owner = owner
+        self.version = version
+    }
+
+    /// `team` for the server's (which a newer cluster may call `server`),
+    /// `me`, `agent`, or nil for an owner the phone doesn't know.
+    public var group: String? {
+        switch owner {
+        case "team", "server": "team"
+        case "me", "agent": owner
+        default: nil
+        }
+    }
+
+    /// The owner it would move to, `team` or `me`, where `permissions` let
+    /// the person: to the server's takes `secrets.manage`; back to their
+    /// own, that and `secrets.own`. An agent's secret stays the agent's.
+    public func move(_ permissions: Permissions?) -> GenUIClusterSecretPrefill.Owner? {
+        guard let permissions, version != nil else { return nil }
+        switch group {
+        case "me": return permissions.allows(.secretsManage) ? .team : nil
+        case "team": return permissions.allows(.secretsManage) && permissions.allows(.secretsOwn) ? .me : nil
+        default: return nil
+        }
+    }
 }
 
 extension AgentClient {
-    public func cloudZones() async throws -> [CloudZone] {
-        struct Answer: Decodable { let zones: [Lossy<CloudZone>] }
-        return try await decode(Answer.self, "GET", "/v0/zones").zones.compactMap(\.value)
-    }
-
     public func cloudSecretMetadata() async throws -> [CloudSecretMetadata] {
         struct Page: Decodable {
             let secrets: [Lossy<CloudSecretMetadata>]
@@ -118,5 +59,18 @@ extension AgentClient {
             if let cursor, !cursors.insert(cursor).inserted { throw AgentClientError.invalidResponse }
         } while cursor != nil
         return secrets
+    }
+
+    /// Gives `secret` to `owner`, keeping its values (`PATCH
+    /// /v0/cluster/secrets/:id` with only `owner`, `If-Match` its version).
+    /// A refusal is the server's `AgentClientError.status`, its words in
+    /// `message`.
+    public func moveCloudSecret(_ secret: CloudSecretMetadata, to owner: GenUIClusterSecretPrefill.Owner) async throws -> CloudSecretMetadata {
+        struct Answer: Decodable { let secret: Lossy<CloudSecretMetadata>? }
+        let body: JSONValue = .object(["owner": .string(owner.rawValue), "mutationId": .string(ClientID.make())])
+        let response = try await send("PATCH", "/v0/cluster/secrets/\(Self.escape(secret.id))", json: body,
+                                      headers: secret.version.map { ["If-Match": $0] } ?? [:])
+        let moved = (try? JSONDecoder().decode(Answer.self, from: response.body))?.secret?.value
+        return moved ?? CloudSecretMetadata(id: secret.id, name: secret.name, description: secret.description, owner: owner.rawValue, version: nil)
     }
 }

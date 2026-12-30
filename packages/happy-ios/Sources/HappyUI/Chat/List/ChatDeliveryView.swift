@@ -1,10 +1,12 @@
 #if canImport(UIKit)
+import HappyCore
 import HappyLayout
 import UIKit
 
 /// The mark at the foot of a person's own bubble, after its time: the
 /// clock while it is on its way, one check when it arrived, two when the
-/// agent took it, a red mark when it was refused. Its frames are in the
+/// agent took it, two in the read ink once a person read it, a red mark
+/// when it was refused. Its frames are in the
 /// item's own frame, which is the slot after the time.
 struct ChatDeliveryMark: Equatable, Sendable {
     var state: MessageDelivery
@@ -43,7 +45,19 @@ struct ChatDeliveryMark: Equatable, Sendable {
 /// locale's way, in tabular digits, so times of one format are one width.
 /// Safe off main.
 enum MessageTime {
-    private static let formatter = makeFormatter(.autoupdatingCurrent)
+    /// One per screens' locale (`AppLocalization.locale`), made again when
+    /// the Language page changes it.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cached: (locale: Locale, formatter: DateFormatter)?
+    private static var formatter: DateFormatter {
+        let locale = AppLocalization.locale
+        return lock.withLock {
+            if let cached, cached.locale == locale { return cached.formatter }
+            let formatter = makeFormatter(locale)
+            cached = (locale, formatter)
+            return formatter
+        }
+    }
 
     /// Hours and minutes in `locale`'s clock, 12 or 24 hours.
     static func makeFormatter(_ locale: Locale, timeZone: TimeZone = .autoupdatingCurrent) -> DateFormatter {
@@ -72,6 +86,22 @@ enum MessageTime {
     static func text(_ milliseconds: Double?, ink: ColorToken, in environment: TextEnvironment?) -> ChatTextLayout? {
         guard let milliseconds else { return nil }
         return ChatTextLayout(attributed(string(milliseconds), ink: ink, in: environment), width: 1000, maxLines: 1)
+    }
+
+    /// `item`'s time: "(edited)" before a changed one's, and "with AI"
+    /// before both on what a person's agent wrote as them, which stands
+    /// even without a time.
+    static func of(_ item: ChatItem, ink: ColorToken, in environment: TextEnvironment?) -> ChatTextLayout? {
+        guard item.withAI else { return item.edited ? edited(item.time, ink: ink, in: environment) : text(item.time, ink: ink, in: environment) }
+        let time = item.time.map { (item.edited ? Strings.Messaging.edited + " " : "") + string($0) }
+        return ChatTextLayout(attributed([Strings.WithAI.mark, time].compactMap { $0 }.joined(separator: " · "), ink: ink, in: environment), width: 1000, maxLines: 1)
+    }
+
+    /// The time of a message changed after it was sent, saying so before
+    /// it ("(edited) 9:41 AM"), as every client's bubble does.
+    static func edited(_ milliseconds: Double?, ink: ColorToken, in environment: TextEnvironment?) -> ChatTextLayout? {
+        guard let milliseconds else { return nil }
+        return ChatTextLayout(attributed(Strings.Messaging.edited + " " + string(milliseconds), ink: ink, in: environment), width: 1000, maxLines: 1)
     }
 
     /// The status box around `text`, its marks at the row's text size: a
@@ -115,7 +145,6 @@ final class ChatDeliveryView: UIView {
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         for layer in [clockFrame, clockMinute, sent, read, failed, failedBang] {
-            layer.contentsScale = UIScreen.main.scale
             self.layer.addSublayer(layer)
         }
         for check in [sent, read] {
@@ -126,8 +155,11 @@ final class ChatDeliveryView: UIView {
         }
         clockFrame.lineWidth = 1
         clockFrame.fillColor = nil
-        clockHour.contentsScale = UIScreen.main.scale
         clockFrame.addSublayer(clockHour)
+        applyScale()
+        // The display's own scale, read again when the view moves to
+        // another display (an iPhone Duo's two have their own).
+        registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in self.applyScale() }
         sent.path = Self.fullCheck
         read.path = Self.partialCheck
         clockFrame.path = Self.clockFrame
@@ -150,16 +182,19 @@ final class ChatDeliveryView: UIView {
         // The same message moving on animates, as Telegram's status does
         // when its message is updated; a view shown again doesn't.
         let moves = before?.message == mark.message && window != nil && !UIAccessibility.isReduceMotionEnabled
-        let showedSent = before?.message == mark.message && (before?.state == .received || before?.state == .accepted)
-        let showedRead = before?.message == mark.message && before?.state == .accepted
+        let showedSent = before?.message == mark.message && [.received, .accepted, .read].contains(before?.state)
+        let showedRead = before?.message == mark.message && [.accepted, .read].contains(before?.state)
+        let lit = mark.state == .read && !(before?.message == mark.message && before?.state == .read)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let ink = UIColor(mark.tint).resolvedColor(with: traitCollection).cgColor
         clockFrame.strokeColor = ink
         clockHour.fillColor = ink
         clockMinute.fillColor = ink
-        sent.strokeColor = ink
-        read.strokeColor = ink
+        let readInk = mark.tint == Palette.deliveryOnMedia ? Palette.deliveryReadOnMedia : Palette.deliveryRead
+        let checks = mark.state == .read ? UIColor(readInk).resolvedColor(with: traitCollection).cgColor : ink
+        sent.strokeColor = checks
+        read.strokeColor = checks
         failed.fillColor = UIColor(Palette.deliveryFailed).resolvedColor(with: traitCollection).cgColor
         failedBang.fillColor = UIColor.white.cgColor
         scale(to: mark.clock.width / MessageStatusLayout.Metrics.clock)
@@ -176,15 +211,22 @@ final class ChatDeliveryView: UIView {
         let sending = mark.state == .sending
         clockFrame.isHidden = !sending
         clockMinute.isHidden = !sending
-        sent.isHidden = !(mark.state == .received || mark.state == .accepted)
-        read.isHidden = mark.state != .accepted
+        sent.isHidden = ![.received, .accepted, .read].contains(mark.state)
+        read.isHidden = ![.accepted, .read].contains(mark.state)
         failed.isHidden = mark.state != .failed
         failedBang.isHidden = mark.state != .failed
         if sending { startTurning() } else { stopTurning() }
         CATransaction.commit()
         if moves {
             if !sent.isHidden && !showedSent { pop(sent) }
-            if !read.isHidden && !showedRead { pop(read) }
+            if !read.isHidden && (!showedRead || lit) { pop(read) }
+        }
+    }
+
+    private func applyScale() {
+        let scale = max(1, traitCollection.displayScale)
+        for layer in [clockFrame, clockHour, clockMinute, sent, read, failed, failedBang] where layer.contentsScale != scale {
+            layer.contentsScale = scale
         }
     }
 

@@ -48,8 +48,6 @@ private let rigFixture = json("""
   "currentOperatingModeCode": "auto",
   "operatingModes": [
     { "code": "auto", "value": "Auto", "description": "Uses the workspace sandbox and asks before actions that need full access.", "kind": "safe-yolo" },
-    { "code": "workspace_write", "value": "Workspace write", "description": "Allows workspace changes while blocking shell network and outside writes.", "kind": "default" },
-    { "code": "read_only", "value": "Read only", "description": "Allows inspection without workspace changes or shell network access.", "kind": "read-only" },
     { "code": "full_access", "value": "Full access", "description": "Removes Rig filesystem, shell, and network restrictions.", "kind": "yolo" }
   ],
   "reasoning": { "current": "high", "levels": ["low", "medium", "high"] },
@@ -186,9 +184,10 @@ final class ModelModeOptionsTests: XCTestCase {
     func testOnlyCurrentGenerationClaudeModels() {
         let models = Options.hardcodedModelModes(flavor: "claude")
         XCTAssertEqual(keys(models), [
-            "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+            "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5",
+            "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5",
         ])
-        XCTAssertEqual(models.map(\.name), ["Fable 5.2", "Fable 5.1", "Fable 5", "Opus 5.5", "Opus 5", "Sonnet 5.5", "Haiku 5.5"])
+        XCTAssertEqual(models.map(\.name), ["Fable 5.2", "Fable 5.1", "Fable 5", "Opus 5.6", "Opus 5.5", "Opus 5", "Sonnet 5.6", "Sonnet 5.5", "Haiku 5.5"])
         XCTAssertFalse(models.contains { $0.key == "default" })
         XCTAssertFalse(models.contains { ["opus", "sonnet", "fable", "haiku"].contains($0.key) })
         XCTAssertFalse(models.contains { $0.key.hasSuffix("[1m]") })
@@ -246,7 +245,7 @@ final class ModelModeOptionsTests: XCTestCase {
     }
 
     func testClaudeGetsTheSDKScaleForEveryModel() {
-        for model in ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+        for model in ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"] {
             let levels = Options.effortLevelsForModel(flavor: "claude", modelKey: model)
             XCTAssertEqual(keys(levels), ["low", "medium", "high", "xhigh", "max"])
             XCTAssertEqual(levels.map(\.name), ["Low", "Medium", "High", "xHigh", "Max"])
@@ -296,7 +295,7 @@ final class ModelModeOptionsTests: XCTestCase {
             ["yolo", "Yolo"],
             ["default", "Default"],
         ])
-        XCTAssertEqual(modes.first { $0.key == "safe-yolo" }?.description, "sandboxed, can escalate")
+        XCTAssertEqual(modes.first { $0.key == "safe-yolo" }?.description, "Runs in a sandbox and can request more access")
     }
 
     func testHacksApplyToMetadataOperatingModes() {
@@ -375,10 +374,30 @@ final class ModelModeOptionsTests: XCTestCase {
         let modes = Options.availablePermissionModes(flavor: "codex", metadata: rigFixture)
         XCTAssertEqual(modes.map { [$0.key, $0.name, $0.semanticKind] }, [
             ["auto", "Auto", "safe-yolo"],
-            ["workspace_write", "Workspace write", "default"],
-            ["read_only", "Read only", "read-only"],
             ["full_access", "Full access", "yolo"],
         ])
+    }
+
+    /// An older computer still lists Read only and Workspace write and may be
+    /// on one: neither is offered, and it reads as Auto.
+    func testARigSessionsRetiredPermissionModesAreNotOfferedAndReadAsAuto() {
+        let older = merging(rigFixture, [
+            "operatingModes": json(#"""
+            [
+              { "code": "auto", "value": "Auto", "kind": "safe-yolo" },
+              { "code": "workspace_write", "value": "Workspace write", "kind": "default" },
+              { "code": "read_only", "value": "Read only", "kind": "read-only" },
+              { "code": "full_access", "value": "Full access", "kind": "yolo" }
+            ]
+            """#),
+            "currentOperatingModeCode": .string("read_only"),
+            "permissionMode": .string("read_only"),
+        ])
+        XCTAssertEqual(Options.availablePermissionModes(flavor: "codex", metadata: older).map(\.key), ["auto", "full_access"])
+        XCTAssertEqual(ComposerModes(metadata: older, picks: ComposerPicks(), agentDefaultOverrides: [:]).permissionMode?.key, "auto")
+        let picked = ComposerModes(metadata: older, picks: ComposerPicks(permissionMode: "workspace_write"), agentDefaultOverrides: [:])
+        XCTAssertEqual(picked.permissionMode?.key, "auto")
+        XCTAssertEqual(picked.availableModes.map(\.key), ["auto", "full_access"])
     }
 
     func testAnUnlistedRigPermissionLeadsDisabled() {
@@ -389,7 +408,7 @@ final class ModelModeOptionsTests: XCTestCase {
             description: "Unavailable in the current Happy mode catalog",
             isDisabled: true
         ))
-        XCTAssertEqual(modes.count, 5)
+        XCTAssertEqual(modes.map(\.key), ["bespoke", "auto", "full_access"])
     }
 
     func testAstraLeadsTheHappyAgentPicker() {
@@ -470,23 +489,41 @@ final class ModelModeOptionsTests: XCTestCase {
     func testFable52IsGatedOnTheCLIThatRunsIt() {
         let models = Options.hardcodedModelModes(flavor: "claude")
         XCTAssertEqual(models[0].sinceCliVersion, "1.2.7-beta.0")
-        XCTAssertTrue(models.dropFirst().allSatisfy { $0.sinceCliVersion == nil })
         XCTAssertTrue(Options.hardcodedModelModes(flavor: "codex").allSatisfy { $0.sinceCliVersion == nil })
 
         func offered(_ version: String?, selected: String? = nil) -> [String] {
             keys(Options.availableModels(flavor: "claude", metadata: claudeOn(version), selectedKey: selected))
         }
+        let before56 = keys(models).filter { $0 != "claude-opus-5-6" && $0 != "claude-sonnet-5-6" }
         XCTAssertFalse(offered("1.2.6").contains("claude-fable-5-2"))
         XCTAssertFalse(offered("not-a-version").contains("claude-fable-5-2"))
-        XCTAssertEqual(offered("1.2.6").count, 6)
-        XCTAssertEqual(offered("1.2.7-beta.0"), keys(models))
+        XCTAssertEqual(offered("1.2.6"), before56.filter { $0 != "claude-fable-5-2" })
+        XCTAssertEqual(offered("1.2.7-beta.0"), before56)
         XCTAssertEqual(offered(nil), keys(models), "an unknown CLI is not gated")
         // A saved pick stays selectable, as its own row.
-        XCTAssertEqual(offered("1.2.6", selected: "claude-fable-5-2"), keys(models))
+        XCTAssertEqual(offered("1.2.6", selected: "claude-fable-5-2"), before56)
         XCTAssertEqual(
             Options.availableModels(flavor: "claude", metadata: claudeOn("1.2.6"), selectedKey: "claude-fable-5-2").first?.name,
             "Fable 5.2"
         )
+    }
+
+    func testClaude56IsGatedOnTheCLIThatRunsIt() {
+        let models = Options.hardcodedModelModes(flavor: "claude")
+        let gated = models.filter { $0.sinceCliVersion != nil }
+        XCTAssertEqual(keys(gated), ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])
+        XCTAssertEqual(gated.dropFirst().map(\.sinceCliVersion), ["1.2.10-beta.0", "1.2.10-beta.0"])
+
+        func offered(_ version: String?, selected: String? = nil) -> [String] {
+            keys(Options.availableModels(flavor: "claude", metadata: claudeOn(version), selectedKey: selected))
+        }
+        XCTAssertFalse(offered("1.2.9").contains("claude-opus-5-6"))
+        XCTAssertFalse(offered("1.2.9").contains("claude-sonnet-5-6"))
+        XCTAssertEqual(offered("1.2.10-beta.0"), keys(models))
+        XCTAssertEqual(offered("1.2.10"), keys(models))
+        XCTAssertTrue(offered("1.2.9", selected: "claude-opus-5-6").contains("claude-opus-5-6"))
+        // 5.5 stays the default until 5.6 is tested.
+        XCTAssertEqual(Options.defaultModelKey(flavor: "claude", cliVersion: "1.2.10-beta.0"), "claude-opus-5-5")
     }
 
     private func claudeOn(_ version: String?) -> JSONValue {
@@ -667,7 +704,7 @@ final class RigCatalogTests: XCTestCase {
     }
 
     func testTheComposerReadsDraftThenLastModeThenTheDisplayFields() {
-        let lastMode = json(#"{ "providerId": "claude", "modelId": "shared-model", "effort": "low", "serviceTier": null, "permissionMode": "read_only" }"#)
+        let lastMode = json(#"{ "providerId": "claude", "modelId": "shared-model", "effort": "low", "serviceTier": null, "permissionMode": "auto" }"#)
         let draft = json(#"{ "providerId": "codex", "modelId": "shared-model", "effort": "medium", "serviceTier": "fast", "permissionMode": "full_access", "text": "  keep  " }"#)
 
         let fromDraft = merging(rigFixture, ["draft": draft, "lastMode": lastMode])
@@ -784,10 +821,10 @@ final class ComposerModesTests: XCTestCase {
 
         let picked = ComposerModes(
             metadata: rigFixture,
-            picks: ComposerPicks(permissionMode: "read_only", modelMode: "claude:shared-model"),
+            picks: ComposerPicks(permissionMode: "full_access", modelMode: "claude:shared-model"),
             agentDefaultOverrides: [:]
         )
-        XCTAssertEqual(picked.permissionMode?.key, "read_only")
+        XCTAssertEqual(picked.permissionMode?.key, "full_access")
         XCTAssertEqual(picked.modelMode?.key, "claude:shared-model")
         XCTAssertEqual(picked.effortLevel?.key, "high")
         XCTAssertEqual(picked.availableEffortLevels.map(\.key), ["low", "high", "max"])

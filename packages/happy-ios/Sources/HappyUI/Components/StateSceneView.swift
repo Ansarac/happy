@@ -29,7 +29,8 @@ public enum StateScene: String, CaseIterable, Sendable {
     /// session, and every agent in one app.
     case alienMonster = "alien-monster"
     case llama
-    /// The screen after Start: Happy on the computer (a 📺 sticker).
+    /// The screen after Start: Happy on the computer (a 📺 sticker); and
+    /// Quests, in a new tab.
     case tv
     /// Supporting Happy every month, which comes with voice time: Settings'
     /// Support Happy row (a 🧋 sticker; `PROVENANCE.md`).
@@ -43,12 +44,24 @@ public enum StateScene: String, CaseIterable, Sendable {
     /// A task about to be made: over new work's Task (a 🪄 sticker;
     /// `PROVENANCE.md`). A bot stands under the `robot`.
     case magicWand = "magic-wand"
-    /// Happy Cloud's welcome (desktop's CLOUD_SLIDES): permissions, and its
-    /// source shared with those who review it.
+    /// Something kept safe: signing in, files, a server that is closed.
     case closedLock = "closed-lock"
+    /// People: teammates, and a direct message.
     case openHands = "open-hands"
-    /// Happy Cloud's own: over Your servers.
+    /// Artifacts, in a new tab.
     case cloudVariation = "cloud-variation"
+    /// A card on file, and the credit it brings: onboarding's Add a card
+    /// (a 🪩, desktop's; Steve, 2026-12-15).
+    case mirrorBall = "mirror-ball"
+    /// Nobody outside can listen to this: over new work made private, in
+    /// the magic wand's place (a 🙉, desktop's; Steve, 2026-12-18).
+    case monkeyHearNoEvil = "monkey-hear-no-evil"
+    /// A document: compose's Document, and a document's own face where it
+    /// has no picture (a 📝 sticker; Steve, 2026-12-28).
+    case memo
+    /// A todo list: compose's Todo list, and a list's own face where it has
+    /// no picture (a ✅ sticker; Steve, 2026-12-28).
+    case checkmark
 
     /// Whether it rests on its first frame rather than its last: the magic
     /// wand, a loop whose ends are the same still wand, so a tap plays its
@@ -96,9 +109,13 @@ public final class StateSceneView: UIView {
     /// to appears. `onDemand` skips that first play and shows the same held
     /// frame from the start — the right choice for a surface that should
     /// not move on its own.
+    /// `still` never moves at all: the same held frame from the start, and
+    /// neither a tap nor the accessibility action plays it. For a picture
+    /// beside instructions, which should not draw the eye from them.
     public enum Play: Sendable {
         case onAppear
         case onDemand
+        case still
     }
 
     /// The square the view draws in, whatever it is offered.
@@ -260,7 +277,7 @@ public final class StateSceneView: UIView {
     /// Plays it again, if it is not already playing and motion is allowed.
     /// This is what a tap and the accessibility action do.
     public func replay() {
-        guard !UIAccessibility.isReduceMotionEnabled, animationView.animation != nil, !isPlaying else { return }
+        guard play != .still, !UIAccessibility.isReduceMotionEnabled, animationView.animation != nil, !isPlaying else { return }
         animationView.currentProgress = 0
         guard scene.restsOnFirstFrame else {
             start()
@@ -323,6 +340,11 @@ public final class StateSceneView: UIView {
     /// Whether frames are moving now. Tests read this; screens do not need it.
     var isAnimating: Bool { animationView.isAnimationPlaying }
 
+    #if DEBUG
+    /// Lottie can stop moving frames before it delivers the playback completion.
+    var isPlaybackCompletionPending: Bool { isPlaying }
+    #endif
+
     /// Where the one play has got to, 0…1. The last frame is 1.
     var progress: CGFloat { animationView.currentProgress }
 
@@ -333,7 +355,7 @@ public final class StateSceneView: UIView {
     /// frames should be moving at all.
     private func apply() {
         guard animationView.animation != nil else { return }
-        guard !UIAccessibility.isReduceMotionEnabled else {
+        guard !UIAccessibility.isReduceMotionEnabled, play != .still else {
             // The pose it was drawn to return to, held, for good.
             isPlaying = false
             animationView.pause()
@@ -358,6 +380,8 @@ public final class StateSceneView: UIView {
         switch play {
         case .onDemand where !hasPlayed:
             // Never played on its own: the held frame from the start.
+            hold()
+        case .still:
             hold()
         case .onDemand, .onAppear:
             // Mid-play and interrupted, or appearing for the first time.
@@ -384,7 +408,7 @@ public final class StateSceneView: UIView {
     /// about is the one action: play it again. With motion reduced there is
     /// no action, so there is nothing to tell.
     private func applyAccessibility() {
-        let offered = !UIAccessibility.isReduceMotionEnabled
+        let offered = !UIAccessibility.isReduceMotionEnabled && play != .still
         isAccessibilityElement = offered
         accessibilityTraits = offered ? .button : .none
         isUserInteractionEnabled = offered || onTap != nil

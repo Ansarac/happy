@@ -9,6 +9,11 @@ import HappyWire
 /// clients include `ios`, its properties, each property's values, whether
 /// it may be null or left out, and the common properties.
 final class AnalyticsCatalogContractTests: XCTestCase {
+    private struct UnknownType: Error, CustomStringConvertible {
+        let spec: JSONValue
+        var description: String { "unknown property type \(spec)" }
+    }
+
     private func catalog() throws -> JSONValue {
         var root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
         for _ in 0..<5 { root.deleteLastPathComponent() }
@@ -35,7 +40,10 @@ final class AnalyticsCatalogContractTests: XCTestCase {
             case "class_name": kind = .className
             case "frame_list": kind = .frameList
             case "build_uuid": kind = .buildUUID
-            default: throw XCTSkip("unknown property type \(spec)")
+            case "hash": kind = .hash
+            case "happy_identity": kind = .happyIdentity
+            // A type the Swift schema can't say is a mismatch, never a skip.
+            default: throw UnknownType(spec: spec)
             }
         }
         return AnalyticsSchema.Property(kind: kind, nullable: spec["nullable"] == .bool(true), optional: spec["optional"] == .bool(true))
@@ -124,21 +132,23 @@ final class AnalyticsCatalogContractTests: XCTestCase {
     func testEveryTypedEventPassesTheAllowlistUnchanged() throws {
         let samples: [AnalyticsEvent] = [
             .chatFailureShown(kind: .usageLimit, providerKind: .claude, isPool: false, target: .session, sessionClient: .happyAgent),
+            .chatFailureShown(kind: .init(wire: "provider_error"), providerKind: .codex, isPool: false, target: .bot, sessionClient: .happyAgent,
+                              providerErrorCode: .init(wire: "model_not_found")),
             .chatFailureActionClicked(kind: .rateLimited, action: .switchModel),
             .agentConnectionLost(transport: .direct, code: .unreachable, outcome: .recovered, duration: .from10sTo30s),
             .errorShown(area: .messageSend, code: .offline),
             .appCrashed(process: .app, reason: .hang, crashedVersion: "2.0.0"),
             .mobilePairingFailed(method: .direct, start: .scan, errorCode: .emojiMismatch),
-            .signInFailed(method: .teamServer, errorCode: .wrongServer),
+            .signInFailed(method: .happyCloud, errorCode: .rejected, provider: .github),
             .voiceSessionError(errorCode: .connectFailed, duration: nil),
             .paywallError(product: .pro, errorCode: .nothingToRestore),
-            .appOpened(isColdStart: true, config: .init(notifications: .granted, agentsConnected: .one)),
+            .appOpened(isColdStart: true, config: .init(notifications: .granted)),
             .messageSent(.init(source: .chat, target: .bot, sessionClient: .happyAgent, modelFamily: .claudeOpus,
                                modelProviderKind: .claude, effort: .high, botSystemKey: .chiefOfStaff, taskDepth: 1, hasAttachment: true,
                                isSteering: true)),
             .conversationCreated(source: .home, modelFamily: .gpt, modelProviderKind: .codex, effort: .medium),
             .botCreated(source: .home, result: .failed, errorCode: .offline),
-            .taskCreated(result: .ok, errorCode: nil),
+            .taskCreated(source: .voice, result: .ok, errorCode: nil),
             .mobilePairingCompleted(method: .relay, start: nil),
             .mobilePairingCancelled(method: .direct, start: .openedLink),
             .teamServerSignedIn,
@@ -147,12 +157,50 @@ final class AnalyticsCatalogContractTests: XCTestCase {
             .paywallPurchased(product: .pro),
             .paywallRestored(product: .pro),
             .paywallCancelled(product: .pro),
+            .onboardingGateBlocked(gate: .teammates, reason: .waitingOnOwner),
+            .onboardingCompleted(part: .organization, landsOn: .chiefOfStaff, duration: .from5mTo15m),
+            .onboardingWayChosen(way: .scanCode, surface: .firstLaunch),
+            .onboardingStepViewed(step: .emailCode, surface: .signInAgain, previous: .step(.email)),
+            .signInCompleted(method: .happyCloud, isNewAccount: false, surface: .addAccount, provider: .apple),
+            .signInStarted(method: .happyCloud, surface: .firstLaunch, provider: .email),
+            .signInCancelled(method: .teamServer, surface: .signInAgain),
+            .permissionResult(permission: .camera, result: .denied, surface: .qrScan),
+            .cloudServerJoinFailed(via: .inviteLink, errorCode: .usedUp),
+            .cloudDeliveryChanged(outcome: .pending, duration: .under10s),
+            .cloudRecoveryCompleted(duration: .from10sTo30s),
+            .cloudSyncFailed(surface: .home),
+            .cloudServerCreated(result: .failed, errorCode: .refused, duration: .under10s),
+            .cloudServerJoined(via: .inviteLink),
+            .cloudWaitlistNoticeShown,
+            .cloudWaitlistNoticeOpened,
+            .cloudWaitlistNoticeDismissed,
+            .onboardingGateViewed(gate: .mobileApp, part: .person, requirement: .optional, previous: .gate(.inference)),
+            .onboardingGateCompleted(gate: .inference, part: .organization, outcome: .done, duration: .from30sTo2m, providerKind: .anthropic),
+            .inviteCreated(method: .email, role: .owner, surface: .settings),
+            .ratingLinkShown, .ratingLinkClicked,
+            .screenViewed(.conversation, conversationKind: .chiefOfStaff, previous: .none),
+            .accountSwitched(from: .happyRelay, to: .happyCloud),
+            .controlUsed(.init(screen: try XCTUnwrap(.init(.screen(.providerAdd))), control: .providerConnect, providerKind: .claude, gate: .inference)),
+            .configStarted(.init(action: .accountSwitch, surface: .other, screen: try XCTUnwrap(.init(.screen(.accountSwitcher))))),
+            .configEnded(.init(action: .providerConnect, surface: .onboarding, screen: try XCTUnwrap(.init(.gate(.inference))), providerKind: .codex,
+                               gate: .inference), result: .failed, errorCode: .invalidCredential, duration: .from10sTo30s),
+            .onboardingLeft(.init(.gate(.teammates, part: .organization, isWalkEnded: true), how: .close, duration: .from2mTo5m)),
+            .controlUsed(.init(screen: try XCTUnwrap(.init(.step(.interview))), control: .chatStepStart, providerKind: .claude, surface: .firstLaunch, step: .inference)),
+            .onboardingChatPromptShown(.init(.init(.options, topic: .teamSize, optionCount: 4, isMultiple: false, hasText: true), index: 2,
+                                             wait: .under10s, surface: .firstLaunch, avatar: .happy)),
+            .onboardingChatPromptAnswered(.init(.init(.options, topic: .teamSize, optionCount: 4, isMultiple: false, hasText: true),
+                                                reply: .option(.team2To99, index: 1), index: 2, duration: .from10sTo30s, surface: .firstLaunch, avatar: .founder)),
+            .onboardingChatPromptAnswered(.init(.init(.step, step: .plugins, focus: .github), reply: .stepDone, index: 3, duration: .from30sTo2m, surface: .addAccount)),
+            .onboardingChatFailed(.init(.answer, code: .timeout, prompt: .step, step: .paymentMethod, surface: .firstLaunch, avatar: .happy)),
+            .onboardingChatCompleted(duration: .from5mTo15m, prompts: 12, surface: .firstLaunch, avatar: .happy),
         ]
         XCTAssertEqual(Set(samples.map(\.name)), Set(AnalyticsSchema.events.keys), "one sample per event")
         let common: [String: JSONValue] = [
             "client": .string("ios"), "app_version": .string("2.0.0"), "flavor": .string("preview"), "os": .string("ios"),
             "os_version": .string("26.1"), "device_class": .string("phone"), "agent_location": .string("remote"),
             "agent_os": .string("mac"), "happy_agent_version": .string("1.4.2"),
+            "happy_identity": .string(AnalyticsIdentity.hash("x")), "account_kind": .string("happy_cloud"),
+            "connection_hash": .string(AnalyticsIdentity.hash("y")), "member_role": .string("owner"),
         ]
         for event in samples {
             let admitted = try XCTUnwrap(AnalyticsSchema.admit(event.name, event.properties, common: common), event.name)

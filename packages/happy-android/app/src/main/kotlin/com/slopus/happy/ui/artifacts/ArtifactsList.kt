@@ -3,6 +3,9 @@ package com.slopus.happy.ui.artifacts
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +82,9 @@ import com.slopus.happy.ui.connection.AgentTopBar
 import com.slopus.happy.ui.connection.BarIconButton
 import com.slopus.happy.ui.connection.RowTile
 import com.slopus.happy.ui.home.copyToClipboard
+import com.slopus.happy.ui.layout.LocalWindowLayout
+import com.slopus.happy.ui.layout.contentMaxWidth
+import com.slopus.happy.ui.plugins.StoreChip
 import com.slopus.happy.ui.theme.HappyTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -90,6 +97,8 @@ import java.util.Locale
 object ArtifactsTags {
     const val LIST = "artifacts.list"
     const val ROW = "artifacts.row"
+    const val RECENT = "artifacts.recent"
+    const val SPACES = "artifacts.spaces"
     const val SEARCH = "artifacts.search"
     const val SEARCH_BAR = "artifacts.searchBar"
     const val THUMBNAIL = "artifacts.thumbnail"
@@ -98,6 +107,7 @@ object ArtifactsTags {
     const val IMAGE = "artifacts.image"
     const val PREVIEW = "artifacts.preview"
     const val MENU_OPEN = "artifacts.menu.open"
+    const val MENU_EDIT = "artifacts.menu.edit"
     const val MENU_COPY = "artifacts.menu.copy"
     const val MENU_LINK = "artifacts.menu.link"
     const val NOTE = "artifacts.note"
@@ -214,6 +224,7 @@ fun rememberArtifactListWords(): ArtifactListWords {
         "video" to stringResource(R.string.artifact_kind_video),
         "document" to stringResource(R.string.artifact_kind_document),
         "gen_ui" to stringResource(R.string.artifact_kind_gen_ui),
+        "model" to stringResource(R.string.artifact_kind_model),
     )
     val live = stringResource(R.string.artifact_kind_live)
     val unknown = stringResource(R.string.artifact_kind_unknown)
@@ -291,6 +302,7 @@ internal fun artifactTile(type: String): Pair<Ionicon, RowTile> = when (type) {
     "image_series" -> Ionicon.AlbumsOutline to RowTile.Orange
     "video" -> Ionicon.FilmOutline to RowTile.Red
     "gen_ui" -> Ionicon.CodeWorkingOutline to RowTile.Teal
+    "model" -> Ionicon.CubeOutline to RowTile.Indigo
     CollaborativeType.DOCUMENT -> Ionicon.DocumentTextOutline to RowTile.Blue
     CollaborativeType.TODO -> Ionicon.CheckboxOutline to RowTile.Green
     CollaborativeType.CALENDAR -> Ionicon.CalendarOutline to RowTile.Red
@@ -333,10 +345,21 @@ fun ArtifactsScreen(
     link: LinkState = LinkState.Online,
     /** An artifact's share link, for its held row's Copy link to artifact; null where the server has no instance id, and then it isn't offered. */
     shareLink: (ArtifactSummary) -> String? = { null },
+    /** Only on a connection offering Spaces. Shares this panel's search, back stack and chrome. */
+    spaces: (@Composable (String) -> Unit)? = null,
     /** Makes a [CollaborativeType] artifact of that title and opens it; null where this Happy Agent makes none, and then there is no +. */
     onNew: (suspend (type: String, title: String) -> Unit)? = null,
+    /** Opens on Spaces rather than Recent. */
+    opensSpaces: Boolean = false,
+    /** Recent or Spaces was picked in place: a page of its own each in the new sidebar (`nav:artifacts`, `nav:spaces`). */
+    onPicked: (spaces: Boolean) -> Unit = {},
+    /** A held row's Edit, its name and avatar (`capabilities.entityAvatarsEverywhere`); null offers none. */
+    onEdit: ((ArtifactSummary) -> Unit)? = null,
+    /** Whether the person may change an artifact: Edit is greyed where not, never hidden. */
+    editable: (ArtifactSummary) -> Boolean = { true },
 ) {
-    val words = rememberArtifactListWords()
+    var spacesPicked by rememberSaveable { mutableStateOf(opensSpaces) }
+    val showingSpaces = spacesPicked && spaces != null
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
@@ -346,17 +369,7 @@ fun ArtifactsScreen(
         query = ""
     }
     BackHandler(enabled = searching, onBack = closeSearch)
-    // Today may be yesterday by the time the screen comes back.
-    var day by remember { mutableIntStateOf(0) }
-    LifecycleResumeEffect(Unit) {
-        day++
-        onPauseOrDispose { }
-    }
-    val seed = remember { artifactListItems(state, query, words, clock()) }
-    val items by produceState(seed, state, query, words, day) {
-        value = withContext(Dispatchers.Default) { artifactListItems(state, query, words, clock()) }
-    }
-    val searchLabel = stringResource(R.string.artifact_list_search)
+    val searchLabel = stringResource(if (showingSpaces) R.string.spaces_search else R.string.artifact_list_search)
     val locale = LocalConfiguration.current.locales[0]
     PlaceScaffold(
         title = linkStatusWords(link)?.replaceFirstChar { it.titlecase(locale) } ?: stringResource(R.string.artifacts_title),
@@ -364,7 +377,7 @@ fun ArtifactsScreen(
         tag = ArtifactsTags.LIST,
         actions = {
             BarIconButton(Ionicon.SearchOutline, searchLabel, { searching = true }, Modifier.testTag(ArtifactsTags.SEARCH))
-            if (onNew != null) ArtifactNewMenu(onNew)
+            if (!showingSpaces && onNew != null) ArtifactNewMenu(onNew)
         },
         bar = if (!searching) null else {
             {
@@ -372,7 +385,7 @@ fun ArtifactsScreen(
                     tag = ArtifactsTags.SEARCH_BAR,
                     container = HappyTheme.colors.surface,
                     navigationIcon = { BarIconButton(Ionicon.ArrowBack, stringResource(R.string.common_back), closeSearch) },
-                    title = { AgentSearchField(query, { query = it }, placeholder = searchLabel) },
+                    title = { AgentSearchField(query, { query = if (showingSpaces) it.take(256) else it }, placeholder = searchLabel) },
                     actions = {
                         if (query.isNotEmpty()) {
                             BarIconButton(Ionicon.Close, stringResource(R.string.agent_search_clear), { query = "" }, Modifier.testTag(AgentSearchTags.CLEAR))
@@ -382,18 +395,49 @@ fun ArtifactsScreen(
             }
         },
     ) {
-        val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        // The bar's own height; read, not claimed, so the list stays held below the bar.
-        val bar = LocalBarInset.current?.let { it.top - GlassSpec.feather } ?: 0.dp
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = CardListSpec.contentTop, bottom = CardListSpec.contentBottom + bottom),
-        ) {
-            items(items, key = { it.key }, contentType = { it::class }) { item ->
-                when (item) {
-                    is ArtifactListItem.Heading -> CardHeading(item.text, item.afterCard)
-                    is ArtifactListItem.Note -> ArtifactNote(item, bar, Modifier.fillParentMaxSize())
-                    is ArtifactListItem.Row -> ArtifactRow(item, thumbnails, covers, onOpen, shareLink)
+        Column(Modifier.fillMaxSize()) {
+            if (spaces != null) {
+                Row(
+                    Modifier.contentMaxWidth(LocalWindowLayout.current)
+                        .padding(start = CardListSpec.side, top = 8.dp, end = CardListSpec.side, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StoreChip(stringResource(R.string.pins_recent), null, !showingSpaces, Modifier.testTag(ArtifactsTags.RECENT)) {
+                        if (showingSpaces) { closeSearch(); spacesPicked = false; onPicked(false) }
+                    }
+                    StoreChip(stringResource(R.string.spaces_title), null, showingSpaces, Modifier.testTag(ArtifactsTags.SPACES)) {
+                        if (!showingSpaces) { closeSearch(); spacesPicked = true; onPicked(true) }
+                    }
+                }
+            }
+            if (showingSpaces && spaces != null) {
+                spaces(query)
+            } else {
+                val words = rememberArtifactListWords()
+                // Today may be yesterday by the time the screen comes back.
+                var day by remember { mutableIntStateOf(0) }
+                LifecycleResumeEffect(Unit) {
+                    day++
+                    onPauseOrDispose { }
+                }
+                val seed = remember { artifactListItems(state, query, words, clock()) }
+                val items by produceState(seed, state, query, words, day) {
+                    value = withContext(Dispatchers.Default) { artifactListItems(state, query, words, clock()) }
+                }
+                val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                // The bar's own height; read, not claimed, so the list stays held below the bar.
+                val bar = LocalBarInset.current?.let { it.top - GlassSpec.feather } ?: 0.dp
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = CardListSpec.contentTop, bottom = CardListSpec.contentBottom + bottom),
+                ) {
+                    items(items, key = { it.key }, contentType = { it::class }) { item ->
+                        when (item) {
+                            is ArtifactListItem.Heading -> CardHeading(item.text, item.afterCard)
+                            is ArtifactListItem.Note -> ArtifactNote(item, bar, Modifier.fillParentMaxSize())
+                            is ArtifactListItem.Row -> ArtifactRow(item, thumbnails, covers, onOpen, shareLink, onEdit, editable)
+                        }
+                    }
                 }
             }
         }
@@ -487,7 +531,15 @@ private fun ArtifactNote(item: ArtifactListItem.Note, bar: Dp, modifier: Modifie
 }
 
 @Composable
-private fun ArtifactRow(item: ArtifactListItem.Row, thumbnails: ArtifactThumbnails?, covers: FeedCovers?, onOpen: (ArtifactSummary) -> Unit, shareLink: (ArtifactSummary) -> String?) {
+private fun ArtifactRow(
+    item: ArtifactListItem.Row,
+    thumbnails: ArtifactThumbnails?,
+    covers: FeedCovers?,
+    onOpen: (ArtifactSummary) -> Unit,
+    shareLink: (ArtifactSummary) -> String?,
+    onEdit: ((ArtifactSummary) -> Unit)? = null,
+    editable: (ArtifactSummary) -> Boolean = { true },
+) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val colors = HappyTheme.colors
@@ -516,6 +568,19 @@ private fun ArtifactRow(item: ArtifactListItem.Row, thumbnails: ArtifactThumbnai
                     leading = { Icon(Ionicon.ChevronForward, MenuSpec.icon, colors.text) },
                     modifier = Modifier.testTag(ArtifactsTags.MENU_OPEN),
                 )
+                if (onEdit != null) {
+                    val enabled = editable(item.artifact)
+                    HappyMenuItem(
+                        stringResource(R.string.entity_icon_edit),
+                        onClick = {
+                            menu = false
+                            onEdit(item.artifact)
+                        },
+                        leading = { Icon(Ionicon.CreateOutline, MenuSpec.icon, if (enabled) colors.text else colors.textSecondary) },
+                        enabled = enabled,
+                        modifier = Modifier.testTag(ArtifactsTags.MENU_EDIT),
+                    )
+                }
                 HappyMenuItem(
                     stringResource(R.string.artifact_list_copy_title),
                     onClick = {
@@ -526,15 +591,26 @@ private fun ArtifactRow(item: ArtifactListItem.Row, thumbnails: ArtifactThumbnai
                     modifier = Modifier.testTag(ArtifactsTags.MENU_COPY),
                 )
                 shareLink(item.artifact)?.let { link ->
-                    HappyMenuItem(
-                        stringResource(R.string.share_link_copy_artifact),
-                        onClick = {
-                            menu = false
-                            if (copyToClipboard(context, link)) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        },
-                        leading = { Icon(Ionicon.LinkOutline, MenuSpec.icon, colors.text) },
-                        modifier = Modifier.testTag(ArtifactsTags.MENU_LINK),
-                    )
+                    // Share puts up the share sheet (Copy link is in it); outside an account's stack, Copy link alone.
+                    val sheet = com.slopus.happy.ui.shares.LocalShareSheet.current
+                    val shareable = com.slopus.happy.ui.shares.ShareSheet.shareableOf(link, item.title)?.takeIf { sheet != null }
+                    if (sheet != null && shareable != null) {
+                        HappyMenuItem(
+                            stringResource(R.string.media_export_share),
+                            onClick = { menu = false; sheet.open(shareable) },
+                            leading = { Icon(Ionicon.Share, MenuSpec.icon, colors.text) },
+                        )
+                    } else {
+                        HappyMenuItem(
+                            stringResource(R.string.share_link_copy_artifact),
+                            onClick = {
+                                menu = false
+                                if (copyToClipboard(context, link)) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                            },
+                            leading = { Icon(Ionicon.LinkOutline, MenuSpec.icon, colors.text) },
+                            modifier = Modifier.testTag(ArtifactsTags.MENU_LINK),
+                        )
+                    }
                 }
             }
         },
@@ -549,11 +625,19 @@ private fun ArtifactRow(item: ArtifactListItem.Row, thumbnails: ArtifactThumbnai
  * keeps one (a cover without one is read whole), over its ThumbHash, and
  * fades in. Without either, the kind's glyph centred on its tile colour,
  * and an older daemon's picture or recording read here over it as before.
+ * A chat's artifact card draws the same across its top, in its own
+ * [shape] with a larger [picture] and [glyph].
  */
 @Composable
-private fun ArtifactSlot(artifact: ArtifactSummary, thumbnails: ArtifactThumbnails?, covers: FeedCovers?) {
+internal fun ArtifactSlot(
+    artifact: ArtifactSummary,
+    thumbnails: ArtifactThumbnails?,
+    covers: FeedCovers?,
+    shape: Shape = RoundedCornerShape(CardListSpec.tileRadius),
+    picture: Dp = CardListSpec.tile,
+    glyph: Dp = CardListSpec.tileGlyph,
+) {
     val colors = HappyTheme.colors
-    val shape = RoundedCornerShape(CardListSpec.tileRadius)
     val cover = artifact.drawnCover
     if (cover != null) {
         val previewed = artifact.cover?.preview == true
@@ -568,11 +652,19 @@ private fun ArtifactSlot(artifact: ArtifactSummary, thumbnails: ArtifactThumbnai
         }
         return
     }
-    // Its own picture names it where it has no cover (desktop 52d4dab55), on the slot's ground.
-    val picture = artifact.imagePath
-    if (picture != null) {
+    // Its own icon, art or emoji on its tile (`capabilities.entityAvatarsEverywhere`), on the slot's ground.
+    val face = artifact.avatar?.takeIf { it.look != null }
+    if (face != null) {
         Box(Modifier.fillMaxSize().clip(shape).background(colors.surfaceHighest).testTag(ArtifactsTags.IMAGE), contentAlignment = Alignment.Center) {
-            AgentPicture(picture, artifact.image?.ifEmpty { null }, CardListSpec.tile, CardListSpec.tileRadius)
+            com.slopus.happy.ui.connection.EntityIconMark(face, picture, CardListSpec.tileRadius)
+        }
+        return
+    }
+    // Its own picture names it where it has no cover (desktop 52d4dab55), on the slot's ground.
+    val own = artifact.imagePath
+    if (own != null) {
+        Box(Modifier.fillMaxSize().clip(shape).background(colors.surfaceHighest).testTag(ArtifactsTags.IMAGE), contentAlignment = Alignment.Center) {
+            AgentPicture(own, artifact.image?.ifEmpty { null }, picture, CardListSpec.tileRadius)
         }
         return
     }
@@ -585,9 +677,9 @@ private fun ArtifactSlot(artifact: ArtifactSummary, thumbnails: ArtifactThumbnai
         }
         return
     }
-    val (glyph, tint) = artifactTile(artifact)
+    val (kind, tint) = artifactTile(artifact)
     Box(Modifier.fillMaxSize().clip(shape).background(tint.fill(colors.dark)).testTag(ArtifactsTags.GLYPH), contentAlignment = Alignment.Center) {
-        Icon(glyph, CardListSpec.tileGlyph, tint.ink(colors.dark))
+        Icon(kind, glyph, tint.ink(colors.dark))
     }
     // The picture lands over its kind's tile, which stays while it loads.
     if (thumbnails != null && artifact.showsPicture) ArtifactThumbnail(artifact, thumbnails)

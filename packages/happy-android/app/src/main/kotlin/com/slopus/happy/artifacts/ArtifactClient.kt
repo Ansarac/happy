@@ -19,6 +19,9 @@ import kotlinx.serialization.json.put
 /** The artifact was deleted: its tombstone stays, but its versions and files no longer read (API.md). */
 class ArtifactGoneException : Exception("artifact deleted")
 
+/** The artifact was answered and can't be shown: a version this app can't read, or a file past what it takes. Asking again won't change it. */
+class ArtifactUnreadableException : Exception("artifact unreadable")
+
 /**
  * The artifact routes a device token may use (API.md "Artifacts"), as iOS's
  * `AgentClient` reads them: a version's manifest, one file whole or a range
@@ -35,7 +38,7 @@ open class ArtifactClient(private val client: AgentClient) {
             if (e.status in 400..499 && runCatching { isDeleted(artifact(artifactId)) }.getOrDefault(false)) throw ArtifactGoneException()
             throw e
         }
-        return ArtifactVersion.parse(answer["version"].obj) ?: throw AgentConnectionException(AgentConnectionException.Reason.InvalidResponse)
+        return ArtifactVersion.parse(answer["version"].obj) ?: throw ArtifactUnreadableException()
     }
 
     /** One page of the catalog, at most [limit] artifacts, from [pageCursor]. */
@@ -108,6 +111,18 @@ open class ArtifactClient(private val client: AgentClient) {
         }
     }
 
+    /**
+     * Puts [change] as the artifact's avatar, an icon, art or emoji as JSON, or takes it away with
+     * null (`capabilities.entityAvatarsEverywhere`), over its version; answers the artifact.
+     */
+    open suspend fun setAvatar(artifactId: String, change: com.slopus.happy.agent.EntityAvatarChange?): JsonObject {
+        if (change is com.slopus.happy.agent.EntityAvatarChange.Image) return setImage(artifactId, change.jpeg)
+        return matching(artifactId) { version ->
+            val answer = com.slopus.happy.agent.EntityAvatarChange.send(client, artifactImagePath(artifactId), change, mapOf("If-Match" to version))
+            AgentClient.json.parseToJsonElement(answer.text) as? JsonObject ?: throw AgentConnectionException(AgentConnectionException.Reason.InvalidResponse)
+        }
+    }
+
     /** Takes the artifact's picture away (`DELETE .../image`); answers the artifact. */
     open suspend fun removeImage(artifactId: String): JsonObject {
         val mutationId = AgentClient.newId()
@@ -152,7 +167,7 @@ open class ArtifactClient(private val client: AgentClient) {
     /** A file's still preview (`GET .../previews/<path>`), a picture's first frame or a recording's poster within 640: whole, being small. */
     open suspend fun preview(artifactId: String, version: Int, path: String): ByteArray {
         val escaped = path.split('/').joinToString("/") { AgentClient.escape(it) }
-        val response = client.send("GET", "/v0/artifacts/${AgentClient.escape(artifactId)}/versions/$version/previews/$escaped", category = RequestCategory.File)
+        val response = client.send("GET", "/v0/artifacts/${AgentClient.escape(artifactId)}/versions/$version/previews/$escaped", category = RequestCategory.Picture)
         if (response.status !in 200..299) throw AgentApiException(response.status, "not_found", "No preview")
         return response.body
     }
@@ -168,7 +183,7 @@ open class ArtifactClient(private val client: AgentClient) {
     ): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         read({ range -> file(artifactId, version, path, range?.let { "bytes=${it.first}-${it.last}" }) }, chunk) { piece, total ->
-            if (total > limit) throw AgentConnectionException(AgentConnectionException.Reason.InvalidResponse)
+            if (total > limit) throw ArtifactUnreadableException()
             out.write(piece)
             progress?.invoke(out.size().toLong(), total)
         }

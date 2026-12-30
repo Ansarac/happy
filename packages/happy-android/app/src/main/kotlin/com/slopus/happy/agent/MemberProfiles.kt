@@ -28,6 +28,8 @@ data class MemberProfileUser(
     val photo: String? = null,
     val role: String? = null,
     val teamRole: String? = null,
+    /** Online or last seen, and their status, as the profile was read; the page follows both after ([com.slopus.happy.presence.PeopleNow]). */
+    val now: com.slopus.happy.presence.PersonNow = com.slopus.happy.presence.PersonNow(),
 )
 
 /** One of the member's own tasks, newest activity first, as `GET /v0/tasks` lists it; it opens its [agentId]'s conversation. */
@@ -61,6 +63,8 @@ data class MemberProfile(
     /** By window, the four in [WINDOWS]; a window the server left out counted none. */
     val usage: Map<String, MemberUsage> = emptyMap(),
     val recentTasks: List<MemberProfileTask> = emptyList(),
+    /** Their last active device, its time zone and language, and where they are; null where none reported or the server doesn't keep it. */
+    val environment: com.slopus.happy.location.PersonEnvironment? = null,
 ) {
     companion object {
         /** The usage windows, shortest first. */
@@ -91,6 +95,7 @@ object MemberProfiles {
             activeDays = stats.long("activeDays")?.toInt() ?: 0,
             usage = MemberProfile.WINDOWS.associateWith { window -> sum(usage?.get(window) as? JsonObject) },
             recentTasks = (body["recentTasks"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::task) },
+            environment = (body["environment"] as? JsonObject)?.let(com.slopus.happy.location.PersonEnvironment::parse),
         )
     }
 
@@ -103,6 +108,7 @@ object MemberProfiles {
             photo = (user["photo"] as? JsonObject)?.string("thumbhash"),
             role = user.string("role")?.takeIf { it.isNotBlank() },
             teamRole = user.string("teamRole")?.takeIf { it.isNotBlank() },
+            now = com.slopus.happy.presence.PersonNow.parse(user),
         )
     }
 
@@ -116,7 +122,7 @@ object MemberProfiles {
             agentId = agentId,
             name = task.string("name")?.takeIf { it.isNotBlank() } ?: agent.string("title").orEmpty(),
             activityAt = agent.long("lastActivityAt") ?: wire?.updatedAt ?: 0,
-            archived = task.string("status") == "archived" || !task["archivedAt"].isNullish(),
+            archived = task.isArchived(),
             working = wire?.working == true,
         )
     }

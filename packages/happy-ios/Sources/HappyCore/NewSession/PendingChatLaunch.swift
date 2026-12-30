@@ -52,7 +52,7 @@ public struct PendingChatComposerStorage: ComposerStorage {
 public struct PendingChatSender: ChatSending {
     public struct Refused: Error, Equatable, LocalizedError {
         public init() {}
-        public var errorDescription: String? { "This chat is no longer waiting to start" }
+        public var errorDescription: String? { L.native_pendingChatLaunch_thisChatIsNo }
     }
 
     private let chats: PendingChats
@@ -105,7 +105,8 @@ extension NewSessionDraft {
             selectedPath: path.isEmpty ? nil : NewSessionChoices.relativeToHome(path, homeDir: metadata?["homeDir"]?.stringValue),
             agentType: agent,
             pickedAgentType: agent,
-            permissionMode: permissionMode,
+            // A Happy Agent session's retired permission mode starts as Auto.
+            permissionMode: rig ? HappyAgentPermission.normalized(permissionMode) : permissionMode,
             modelMode: modelMode,
             effortLevel: effortLevel,
             sessionType: .simple

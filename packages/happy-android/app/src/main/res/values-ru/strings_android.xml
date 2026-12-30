@@ -22,6 +22,8 @@
     <string name="chat_scroll_to_bottom">Прокрутить вниз</string>
     <string name="scan_unavailable">QR-сканер недоступен на этом устройстве. Вставьте ссылку вместо этого.</string>
     <string name="scan_not_happy_code">Это не QR-код Happy.</string>
+    <string name="scan_download_code_title">Happy у вас уже есть</string>
+    <string name="scan_download_code">Этот код нужен, чтобы скачать приложение. На компьютере нажмите «Показать QR-код» и отсканируйте показанный код. Если такой кнопки нет, следуйте шагам рядом с этим кодом.</string>
     <string name="scan_terminal_code_elsewhere">Этот код подключает терминал. Отсканируйте его в «Настройки › Отсканируйте QR-код для авторизации».</string>
     <string name="scan_account_code_elsewhere">Этот код привязывает новое устройство. Отсканируйте его в «Настройки › Резервная копия и восстановление › Привязать новое устройство».</string>
     <string name="scan_pairing_unavailable">Этот код подключает Happy Agent. Используйте «Добавить» в меню аккаунтов на главном экране.</string>
@@ -36,4 +38,6 @@
     <string name="scan_no_camera">На этом устройстве нет камеры. Вставьте ссылку.</string>
     <string name="scan_camera_failed">Не удалось запустить камеру. Попробуйте снова или вставьте ссылку.</string>
     <string name="scan_explanation">Подключите этот телефон, когда будете настраивать Local Happy на компьютере, или позже в Settings › Mobile access.</string>
+    <string name="review_enjoying_happy">Вам нравится Happy?</string>
+    <string name="review_yeah">Да!</string>
 </resources>

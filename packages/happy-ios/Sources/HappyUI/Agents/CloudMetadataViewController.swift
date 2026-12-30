@@ -1,29 +1,28 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
 
-/// Settings › Zones or Secrets, both read-only. Reuses settings' standard rows,
-/// wrapping descriptions and access lists in the existing measured subtitle slot.
-/// A zone (Zones v2) says whether it is restricted, its description, who may
-/// join (people by name, teams by their `GET /v0/teams` name, an ID where
-/// neither is known), and its internet and compute.
+/// Settings › Secrets, read-only but for moving a secret between the server
+/// and the person, where their role lets them. Reuses settings' standard
+/// rows, wrapping descriptions in the existing measured subtitle slot.
 final class CloudMetadataViewController: SettingsPageViewController {
+    override var analyticsScreen: AnalyticsEvent.Screen? { .settingsSecrets }
+
     enum Page: Sendable {
-        case zones, secrets
+        case secrets
 
         @MainActor var entry: SettingsIndex.Entry {
             switch self {
-            case .zones: SettingsIndex.zones
             case .secrets: SettingsIndex.secrets
             }
         }
     }
 
     private enum Snapshot: Sendable {
-        /// `names` are people's by user ID, `teams` teams' by ID.
-        case zones([CloudZone], names: [String: String], teams: [String: String])
-        case secrets([CloudSecretMetadata])
+        /// `permissions`: what may be moved where; nil offers no move.
+        case secrets([CloudSecretMetadata], permissions: Permissions?)
     }
 
     private let page: Page
@@ -76,23 +75,10 @@ final class CloudMetadataViewController: SettingsPageViewController {
 
     private nonisolated static func fetch(_ page: Page, client: AgentClient) async throws -> Snapshot {
         switch page {
-        case .zones:
-            let zones = try await client.cloudZones()
-            let listed = zones.flatMap(\.members)
-            let ids = Set(listed.filter { $0.kind == .user }.map(\.id)).sorted()
-            var names: [String: String] = [:]
-            for start in stride(from: 0, to: ids.count, by: 100) {
-                try Task.checkCancellation()
-                let users = try? await client.teamUsers(Array(ids[start..<min(start + 100, ids.count)]))
-                for user in users ?? [] where !user.name.isEmpty { names[user.id] = user.name }
-            }
-            var teams: [String: String] = [:]
-            if listed.contains(where: { $0.kind == .team }), let read = try? await client.teams() {
-                teams = Dictionary(read.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-            }
-            return .zones(zones, names: names, teams: teams)
         case .secrets:
-            return .secrets(try await client.cloudSecretMetadata())
+            async let permissions = try? client.permissions()
+            // Without permissions read, the list still shows; it only offers no moves.
+            return .secrets(try await client.cloudSecretMetadata(), permissions: await permissions)
         }
     }
 
@@ -104,28 +90,20 @@ final class CloudMetadataViewController: SettingsPageViewController {
         switch snapshot {
         case nil:
             return [[SettingsRow(id: "loading", title: Text.loading, accessory: .none)]]
-        case .zones(let zones, let names, let teams):
-            var rows = zones.map { zone in
-                let access = !zone.restricted ? Text.allMembers : zone.members.isEmpty ? Text.noMembers
-                    : ListFormatter.localizedString(byJoining: zone.members.map { ($0.kind == .user ? names[$0.id] : teams[$0.id]) ?? $0.id })
-                let settings = [zone.internet.map(Text.internet), zone.compute.map(Text.compute)].compactMap { $0 }.joined(separator: " · ")
-                let subtitle = [zone.restricted ? Text.restricted : nil, zone.description.isEmpty ? nil : zone.description,
-                                Text.mayJoin(access), settings.isEmpty ? nil : settings]
-                    .compactMap { $0 }.joined(separator: "\n")
-                return SettingsRow(id: "zone-\(zone.id)", title: zone.name, icon: ("shield-checkmark-outline", Self.tile(zone.color)),
-                                   accessory: .none, subtitle: subtitle, subtitleLines: 0)
-            }
-            if rows.isEmpty { rows = [SettingsRow(id: "no-zones", title: Text.noZones, accessory: .none)] }
-            rows[rows.count - 1].footer = Text.manageOnDesktop
-            return [rows]
-        case .secrets(let secrets):
+        case .secrets(let secrets, let permissions):
             if secrets.isEmpty { return [[SettingsRow(id: "no-secrets", title: Text.noSecrets, accessory: .none)]] }
-            let groups = Dictionary(grouping: secrets) { ["team", "me", "agent"].contains($0.owner ?? "") ? $0.owner : nil }
+            // The server's own: the cluster still says `team`, and will say `server` (docs/teams.md §10).
+            let groups = Dictionary(grouping: secrets, by: \.group)
             return ["team", "me", "agent", nil].compactMap { owner in
                 guard let group = groups[owner] else { return nil }
                 var rows = group.map { secret in
-                    SettingsRow(id: "secret-\(secret.id)", title: secret.name, icon: ("key-outline", .indigo), accessory: .none,
-                                subtitle: secret.description.flatMap { $0.isEmpty ? nil : $0 }, subtitleLines: 0)
+                    var row = SettingsRow(id: "secret-\(secret.id)", title: secret.name, icon: ("key-outline", .indigo), accessory: .none,
+                                          subtitle: secret.description.flatMap { $0.isEmpty ? nil : $0 }, subtitleLines: 0)
+                    if let target = secret.move(permissions) {
+                        row.value = Strings.GenUIClusterSecret.move(target)
+                        row.action = { [weak self] in self?.confirmMove(secret, to: target) }
+                    }
+                    return row
                 }
                 rows[0].header = Text.owner(owner)
                 return rows
@@ -133,6 +111,32 @@ final class CloudMetadataViewController: SettingsPageViewController {
         }
     }
 
+    /// Asks first, then moves it, keeping its values; a refusal is said in
+    /// the server's words.
+    private func confirmMove(_ secret: CloudSecretMetadata, to owner: GenUIClusterSecretPrefill.Owner) {
+        typealias Text = Strings.GenUIClusterSecret
+        Task { [weak self, client] in
+            guard let self else { return }
+            Analytics.shared.controlUsed(.secretMove, on: .settingsSecrets)
+            let title = Text.move(owner)
+            guard await Alerts.confirm("\(title): \(secret.name)", Text.moveAbout(owner), confirmTitle: title, on: self) else { return }
+            do {
+                let moved = try await SettingsAnalytics.change(.secretMove, on: .settingsSecrets) {
+                    try await client.moveCloudSecret(secret, to: owner)
+                }
+                if case .secrets(let secrets, let permissions) = self.snapshot {
+                    self.snapshot = .secrets(secrets.map { $0.id == moved.id ? moved : $0 }, permissions: permissions)
+                    self.reload()
+                }
+            } catch {
+                Alerts.show(Text.moveFailed, GenUIClusterSecretFormViewController.words(error), on: self)
+                // A stale version: the list again, as it now stands.
+                if case .status(409, _, _) = error as? AgentClientError { self.refresh() }
+            }
+        }
+    }
+
+    /// A team's colour by its name (`DirectoryPageViewController`).
     static func tile(_ color: String) -> SettingsRow.Tile {
         let hex: String
         switch color {

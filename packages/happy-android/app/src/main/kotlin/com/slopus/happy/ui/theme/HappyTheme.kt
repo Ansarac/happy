@@ -14,8 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,6 +56,24 @@ enum class ThemePreference { Adaptive, Light, Dark }
 
 private val LocalHappyColors = staticCompositionLocalOf { LightColors }
 
+/**
+ * What is drawn on a filled accent ground (a reader's own bubble between
+ * people), in either theme: the dark theme's colours, the secondary text
+ * and links in white (90%, and whole) so both read on the fill.
+ */
+val OnFillColors: HappyColors = DarkColors.copy(textSecondary = Color(0xE6FFFFFF), textLink = Color.White)
+
+/** [OnFillColors] where a library theme gives the filled bubble's words another [ink]. */
+fun onFillColors(ink: Color): HappyColors =
+    if (ink == Color.White) OnFillColors
+    else (if (ink.luminance() > 0.5f) DarkColors else LightColors).copy(text = ink, textSecondary = ink.copy(alpha = ink.alpha * 0.9f), textLink = ink)
+
+/** [content] drawn in [colors] instead of the theme's. */
+@Composable
+fun WithHappyColors(colors: HappyColors, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalHappyColors provides colors, androidx.compose.material3.LocalContentColor provides colors.text, content = content)
+}
+
 object HappyTheme {
     val colors: HappyColors
         @Composable @ReadOnlyComposable get() = LocalHappyColors.current
@@ -67,14 +87,16 @@ object HappyTheme {
 @Composable
 fun HappyTheme(
     preference: ThemePreference = ThemePreference.Adaptive,
+    /** A library theme ([ThemeRoleMap.themed]): its base decides light or dark, over [preference]. */
+    custom: CustomTheme? = null,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (preference) {
+    val dark = custom?.dark ?: when (preference) {
         ThemePreference.Adaptive -> isSystemInDarkTheme()
         ThemePreference.Light -> false
         ThemePreference.Dark -> true
     }
-    val colors = if (dark) DarkColors else LightColors
+    val colors = remember(custom, dark) { ThemeRoleMap.themed(custom, dark) }
     val scheme = happyColorScheme(colors)
     CompositionLocalProvider(LocalHappyColors provides colors) {
         // One clock for every shimmer under the theme: a screen of working rows is one frame loop.

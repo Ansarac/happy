@@ -1,39 +1,15 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
 
-/// The first screen, shown while the phone has no Happy account and no
-/// agent connection; Android's (ui/start). It is also Connect's, from the
-/// account menu and Settings (`AccountAdding.connect`), presented with
-/// Close at the top left: one screen asks where agents run, however the
-/// person arrives. No bar: Grain Gradient fills the window behind the
-/// status bar. ? at the top right is Get help, with the logotype, small, on
-/// its row. Over Start is a toggle, Happy Cloud or My computer
-/// (`ConnectToggle`): it only chooses, changing the slides in the middle
-/// to that way's (Happy Cloud's, as desktop's Cloud deck says them, or
-/// what running on your computer gives) and Start's words to its next step:
-/// Sign in to Happy Cloud opens the sign-in (`CloudScreens.first`), whose
-/// welcome no longer repeats the slides; Pair my computer opens Open Happy
-/// on your computer and its scanner (`InstallDesktopViewController`), whose
-/// ⋯ has the other self-hosted ways in. Where Happy Cloud isn't offered
-/// there is no toggle: the computer's slides and Pair my computer. There
-/// is no Create account: a computer's code or Happy Cloud makes one.
-/// `StartLayout` places it all, keeping the toggle's place and both ways'
-/// words' room even while it is hidden, so Happy Cloud arriving moves
-/// nothing.
-///
-/// Happy Cloud arrives here while the screen shows: PostHog's
-/// `happy-cloud-onboarding` answering yes (`FeatureFlag.cloudOnboarding`),
-/// or ten taps on the screen, each within two seconds of the last, as
-/// Settings › Version's (`HappyCloud.turnOnFromStart`), which a haptic and
-/// VoiceOver confirm. The toggle fades in on My computer; once it shows the
-/// taps do nothing more.
-///
-/// The palette is Android's: deep blue and violet over near-black in dark
-/// mode, their pale tints over lavender white in light; every colour behind
-/// the text keeps it at WCAG AA or better.
-final class StartViewController: UIViewController, UIGestureRecognizerDelegate {
+/// The slides, the first screen (`computer-first`; the other is
+/// `CloudWelcomeViewController`'s): what Happy is, over
+/// Continue, which goes to Connect (`ConnectViewController`). Continue is
+/// where Connect's first button is, and the room of its second is kept
+/// under it, so nothing jumps between the two.
+final class StartViewController: UIViewController {
     enum Colors {
         static let grain = GrainPalette(
             back: dynamic(0x06050F, 0xF4F2FF),
@@ -50,54 +26,30 @@ final class StartViewController: UIViewController, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Where the agents run: the toggle's two halves, in its order.
-    enum Way: Int {
-        case cloud, computer
-    }
-
-    private let context: AppContext
+    let context: AppContext
+    /// A link opens over it before anybody sees it: that arrival is not one of the experiment's.
+    var isUnderLink = false
     private let gradient = GrainGradientView(palette: Colors.grain)
     private let scroll = UIScrollView()
-    private let logo = UIImageView()
-    /// Each way's slides, in one place, the chosen one's showing.
-    private let cloudGallery = StartGalleryView(slides: StartGalleryView.cloudSlides, interval: StartGalleryView.cloudInterval)
-    private let computerGallery = StartGalleryView(slides: StartGalleryView.computerSlides)
-    private let toggle = ConnectToggle(titles: [Strings.Start.toggleCloud, Strings.Start.toggleComputer],
-                                       identifiers: ["start-toggle-cloud", "start-toggle-computer"])
-    private let start = RoundButton(title: Strings.Start.cloudAction)
-    /// ?, Get help: the other ways in are on the next screens.
-    private let help = UIButton(type: .system)
-    /// Close, where this is Connect's (`onClose`).
-    private let close = UIButton(type: .system)
-    private(set) var way: Way
-    /// Connect's Close: shown at the top left when set.
-    var onClose: (() -> Void)? {
-        didSet { close.isHidden = onClose == nil }
+    private let gallery = StartGalleryView(slides: StartGalleryView.startSlides)
+    /// Measured and never shown: where every onboarding screen's art, title and buttons are.
+    private let reference = Reference()
+    let onward = RoundButton(title: Strings.Common.continueAction)
+    private lazy var more = StartMenu.button(context: context, from: self, identifier: "intro-more", isBusy: { [weak self] in self?.busy == true }) { [weak self] in self?.busy = $0 }
+    private var busy = false {
+        didSet {
+            onward.isLoading = busy
+            more.isEnabled = !busy
+        }
     }
-    private var offersCloud: Bool { HappyCloud.isOffered(in: context.variant) }
-    /// The stack whose bar this screen hid. Replaced rather than pushed
-    /// over (an account made from a link opened here), it has left the
-    /// stack by the time it disappears, with no navigationController to
-    /// give the bar back to, and the new home came without it.
-    private weak var hidingBar: UINavigationController?
-    private var isShowing = false
-    /// Ten taps anywhere but a control turn Happy Cloud on.
-    private let taps = UITapGestureRecognizer()
-    private var tapCount = MultiClickCounter()
-    private var flagObservation: AccountsObservation?
-    /// Whether the toggle shows, as last laid out.
-    private var showsCloud = false
 
-    init(context: AppContext, way: Way = .cloud) {
+    init(context: AppContext) {
         self.context = context
-        self.way = HappyCloud.isOffered(in: context.variant) ? way : .computer
         super.init(nibName: nil, bundle: nil)
         followsTextSize()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    private var gallery: StartGalleryView { way == .cloud ? cloudGallery : computerGallery }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -109,47 +61,19 @@ final class StartViewController: UIViewController, UIGestureRecognizerDelegate {
         scroll.showsVerticalScrollIndicator = false
         scroll.alwaysBounceVertical = false
         view.addSubview(scroll)
-        logo.contentMode = .scaleAspectFit
-        logo.isAccessibilityElement = true
-        logo.accessibilityLabel = Strings.Start.logo
-        logo.accessibilityTraits = .header
-        scroll.addSubview(logo)
-        start.accessibilityIdentifier = "start-button"
-        start.onTap = { [weak self] in self?.next() }
-        cloudGallery.accessibilityIdentifier = "start-cloud-slides"
-        computerGallery.accessibilityIdentifier = "start-computer-slides"
-        scroll.addSubview(cloudGallery)
-        scroll.addSubview(computerGallery)
-        showsCloud = offersCloud
-        toggle.isHidden = !showsCloud
-        toggle.onChange = { [weak self] number in self?.choose(Way(rawValue: number) ?? .cloud) }
-        scroll.addSubview(toggle)
-        scroll.addSubview(start)
-        help.setImage(UIImage(systemName: "questionmark.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
-        help.tintColor = Colors.text
-        help.accessibilityLabel = Strings.Onboarding.getHelp
-        help.accessibilityIdentifier = "start-help"
-        help.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            Alerts.help(on: self)
-        }, for: .touchUpInside)
-        view.addSubview(help)
-        close.setImage(UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
-        close.tintColor = Colors.text
-        close.accessibilityLabel = Strings.Start.close
-        close.accessibilityIdentifier = "start-close"
-        close.isHidden = onClose == nil
-        close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
-        view.addSubview(close)
-        toggle.choose(way.rawValue, animated: false)
-        show(way, animated: false)
-        taps.addTarget(self, action: #selector(tapped))
-        taps.cancelsTouchesInView = false
-        taps.delegate = self
-        view.addGestureRecognizer(taps)
-        flagObservation = FeatureFlag.cloudOnboarding.observe { [weak self] in self?.updateOffer() }
-        updateLogo()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in self.updateLogo() }
+        gallery.accessibilityIdentifier = "start-slides"
+        scroll.addSubview(gallery)
+        onward.accessibilityIdentifier = "intro-continue"
+        onward.onTap = { [weak self] in self?.goOn() }
+        scroll.addSubview(onward)
+        reference.install(in: view)
+        let bar = UINavigationBarAppearance()
+        bar.configureWithTransparentBackground()
+        navigationItem.standardAppearance = bar
+        navigationItem.scrollEdgeAppearance = bar
+        navigationItem.compactAppearance = bar
+        minimalBackButton()
+        navigationItem.rightBarButtonItem = more
     }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portraitOnPhone }
@@ -157,165 +81,206 @@ final class StartViewController: UIViewController, UIGestureRecognizerDelegate {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         turnsUprightOnPhone()
-        hidingBar = navigationController
-        hidingBar?.setNavigationBarHidden(true, animated: animated)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        isShowing = true
+        Analytics.shared.onboardingStepViewed(.welcome, on: self, welcomeVariant: isUnderLink ? nil : context.welcome.kept)
+        isUnderLink = false
+        stepAppeared()
         gallery.isRunning = true
-        // Happy Cloud's slides and its sign-in open on the liquid metal cloud.
-        if offersCloud { LiquidMetalView.prepare() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        isShowing = false
+        placeWillDisappear()
         gallery.isRunning = false
-        // The screens it opens have their bar, and so does one that
-        // takes its place.
-        if let stack = hidingBar, stack.topViewController !== self {
-            stack.setNavigationBarHidden(false, animated: animated)
-        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        stepDisappeared(.welcome)
+        Analytics.shared.onboardingStepLeft(self)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let bounds = view.bounds
-        let safeArea = LayoutInsets(view.safeAreaInsets)
-        let button = start.layout(width: StartLayout.Metrics.buttonMinWidth).size
-        // The toggle's place is kept while it is hidden, and both ways'
-        // slides keep the room of the tallest words, so neither the toggle
-        // nor Happy Cloud arriving moves anything.
-        let toggleHeight = toggle.sizeThatFits(.zero).height
-        func layout(_ shown: StartGalleryView, _ other: StartGalleryView) -> StartLayout {
-            StartLayout(size: bounds.size, safeArea: safeArea, button: button, slides: shown.slides, room: other.slides,
-                        dots: shown.dotsSize, toggle: toggleHeight)
-        }
-        let cloud = layout(cloudGallery, computerGallery)
-        let computer = layout(computerGallery, cloudGallery)
-        let shown = way == .cloud ? cloud : computer
+        let layout = reference.layout(in: view, bar: navigationController?.navigationBar)
+        onward.setLayoutFrame(layout.button)
         scroll.frame = bounds
-        scroll.contentSize = CGSize(width: bounds.width, height: view.safeAreaInsets.top + shown.contentHeight + view.safeAreaInsets.bottom)
-        logo.frame = shown.logo
-        cloudGallery.setLayoutFrame(cloud.gallery)
-        cloudGallery.apply(cloud)
-        computerGallery.setLayoutFrame(computer.gallery)
-        computerGallery.apply(computer)
-        toggle.setLayoutFrame(shown.toggle)
-        start.frame = shown.button
-        help.frame = shown.help
-        close.frame = shown.close
+        scroll.contentSize = CGSize(width: bounds.width, height: layout.contentHeight + reference.safeArea(in: view, bar: navigationController?.navigationBar).vertical)
+        gallery.setLayoutFrame(layout.gallery)
+        gallery.apply(layout)
     }
 
-    /// The light logotype on the dark gradient, the dark one on the light.
-    private func updateLogo() {
-        logo.image = UIImage.happy(traitCollection.userInterfaceStyle == .dark ? "logotype-light" : "logotype-dark")
+    func goOn() {
+        guard !busy else { return }
+        Analytics.shared.controlUsed(.continue, on: .welcome)
+        navigationController?.pushViewController(ConnectViewController(context: context), animated: true)
     }
 
-    /// The toggle chose `way`: its slides, from the first, and Start's words.
-    private func choose(_ way: Way) {
-        guard way != self.way else { return }
-        gallery.isRunning = false
-        self.way = way
-        show(way, animated: true)
-        gallery.show(0, animated: false)
-        gallery.isRunning = isShowing
-    }
+    /// The first screens' pieces, measured and never shown, for every
+    /// onboarding screen to line up with. Installed hidden, so they
+    /// measure at the person's text size.
+    @MainActor
+    final class Reference {
+        private let slides = StartGalleryView.Measure()
+        /// Every title the slides', Connect's and Your servers' buttons take: as wide
+        /// as the widest, the buttons are one size on all of them.
+        private let buttons = [Strings.Common.continueAction, Strings.Onboarding.scanButton, Strings.CloudConnect.signInTitle, Strings.CloudConnect.continueOnMobile,
+                               Strings.CloudConnect.createOnDesktop, ServersViewController.createHere]
+            .map { RoundButton(title: $0) }
+        /// The ways to sign in, Apple's, Google's, GitHub's and email's.
+        private let providers = [CloudProviderButton(.apple, title: Strings.CloudConnect.apple, identifier: ""),
+                                 CloudProviderButton(.google, title: Strings.CloudConnect.google, identifier: ""),
+                                 CloudProviderButton(.github, title: Strings.CloudConnect.github, identifier: ""),
+                                 CloudProviderButton(.email, title: Strings.CloudEmail.action, identifier: "")]
 
-    private func show(_ way: Way, animated: Bool) {
-        start.title = way == .cloud ? Strings.Start.cloudAction : Strings.Start.computerAction
-        let animated = animated && !UIAccessibility.isReduceMotionEnabled
-        UIView.animate(withDuration: animated ? StartGalleryView.crossfade : 0) {
-            self.cloudGallery.alpha = way == .cloud ? 1 : 0
-            self.computerGallery.alpha = way == .computer ? 1 : 0
+        func install(in view: UIView) {
+            for piece in slides.labels.flatMap({ [$0.title, $0.body] }) + buttons + providers as [UIView] {
+                piece.isHidden = true
+                piece.isAccessibilityElement = false
+                piece.accessibilityElementsHidden = true
+                view.addSubview(piece)
+            }
         }
-        for gallery in [cloudGallery, computerGallery] {
-            let shown = gallery === self.gallery
-            gallery.isUserInteractionEnabled = shown
-            gallery.accessibilityElementsHidden = !shown
+
+        /// `view`'s safe area without its bar, which sits over the slides' top row.
+        func safeArea(in view: UIView, bar: UINavigationBar?) -> LayoutInsets {
+            var insets = view.safeAreaInsets
+            if let bar, !bar.isHidden { insets.top = max(0, insets.top - bar.frame.height) }
+            return LayoutInsets(insets)
         }
-        view.setNeedsLayout()
-        UIAccessibility.post(notification: .layoutChanged, argument: nil)
-    }
 
-    /// Happy Cloud offered or not, as it is now: the toggle fades in, or
-    /// goes with the cloud's way if that was chosen. Nothing else moves.
-    private func updateOffer() {
-        guard isViewLoaded, offersCloud != showsCloud else { return }
-        showsCloud = offersCloud
-        if !showsCloud, way == .cloud {
-            toggle.choose(Way.computer.rawValue, animated: false)
-            choose(.computer)
+        /// The slides' layout in `view`: their art where it is centred over
+        /// the two buttons, or as near as the sign-in has room for, whose
+        /// buttons are the tallest. One place for all, so nothing jumps
+        /// from one screen to the next.
+        func layout(in view: UIView, bar: UINavigationBar?) -> StartLayout {
+            layout(size: view.bounds.size, safeArea: safeArea(in: view, bar: bar))
         }
-        if showsCloud {
-            toggle.alpha = 0
-            toggle.isHidden = false
-            LiquidMetalView.prepare()
+
+        func layout(size: CGSize, safeArea: LayoutInsets) -> StartLayout {
+            let sizes = buttons.map { $0.layout(width: StartLayout.Metrics.buttonMinWidth).size }
+            let button = CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0)
+            func slides(_ top: CGFloat?) -> StartLayout {
+                StartLayout(size: size, safeArea: safeArea, button: button, cloud: button, slides: self.slides.slides, dots: self.slides.dotsSize, galleryTop: top)
+            }
+            let signIn = CloudWelcomeViewController.layout(size: size, safeArea: safeArea, buttons: providers, slides: self.slides.slides,
+                                                           dots: self.slides.dotsSize, galleryTop: slides(nil).gallery.minY)
+            return slides(signIn.start.gallery.minY)
         }
-        let animated = !UIAccessibility.isReduceMotionEnabled
-        UIView.animate(withDuration: animated ? StartGalleryView.crossfade : 0, animations: {
-            self.toggle.alpha = self.showsCloud ? 1 : 0
-        }, completion: { _ in
-            self.toggle.isHidden = !self.showsCloud
-            self.toggle.alpha = 1
-        })
-        UIAccessibility.post(notification: .layoutChanged, argument: nil)
-    }
 
-    /// A tap on the screen, not on a control: the tenth in a row turns
-    /// Happy Cloud on while it isn't offered.
-    @objc func tapped() {
-        guard !offersCloud, tapCount.click(at: Date()) else { return }
-        HappyCloud.turnOnFromStart()
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        updateOffer()
-        UIAccessibility.post(notification: .announcement, argument: Strings.Start.cloudTurnedOn)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        var view = touch.view
-        while let current = view, current !== self.view {
-            if current is UIControl || current === toggle { return false }
-            view = current.superview
-        }
-        return true
-    }
-
-    /// The slides' own taps (a scene's replay) still count.
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        true
-    }
-
-    /// The chosen way's next step: Happy Cloud's sign-in, or getting Happy
-    /// for the computer, then its code.
-    private func next() {
-        let next: UIViewController = way == .cloud ? CloudScreens.first(context: context) : InstallDesktopViewController(context: context)
-        navigationController?.pushViewController(next, animated: true)
+        /// The slides' art square and title top in `view`, under the same
+        /// bar: where every step after them puts its own, so the mark never
+        /// moves through onboarding.
+        func hero(in view: UIView, bar: UINavigationBar?) -> (art: CGRect, title: CGFloat) { layout(in: view, bar: bar).hero }
     }
 }
 
-/// ⋯'s menu on the screen after Start: the self-hosted ways in besides
-/// scanning (`AccountAdding`), and help. The first screen has no ⋯.
+/// The slides' and Connect's ⋯: the ways in besides scanning
+/// (`AccountAdding.otherWays`) and help. Your servers' is one too, with its accounts.
 @MainActor
 enum StartMenu {
-    static func items(context: AppContext, from controller: UIViewController, busy: Bool, setBusy: @escaping (Bool) -> Void) -> [UIMenuElement] {
-        let enabled: UIMenuElement.Attributes = busy ? .disabled : []
-        let ways = AccountAdding.otherWays(context: context, from: controller, busy: setBusy).map { way in
-            let action = UIAction(title: way.title, image: UIImage(systemName: way.symbol), attributes: enabled) { _ in way.run() }
-            if way.symbol == "server.rack" { action.subtitle = context.customServerHost ?? Strings.Onboarding.settingsServerDefault }
-            return action
-        }
-        return [
-            UIMenu(options: .displayInline, children: ways),
-            UIMenu(options: .displayInline, children: [
-                UIAction(title: Strings.Onboarding.getHelp, image: UIImage(systemName: "questionmark.circle")) { [weak controller] _ in
-                    guard let controller else { return }
-                    Alerts.help(on: controller)
-                },
-            ]),
+    /// `accounts`: what the screen adds between the ways in and Get help.
+    static func button(context: AppContext, from controller: UIViewController, identifier: String, isBusy: @escaping () -> Bool,
+                       accounts: @escaping () -> [UIMenuElement] = { [] }, setBusy: @escaping (Bool) -> Void) -> UIBarButtonItem {
+        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak controller] done in
+                MainActor.assumeIsolated {
+                    guard let controller else { return done([]) }
+                    done(items(context: context, from: controller, busy: isBusy(), accounts: accounts(), setBusy: setBusy))
+                }
+            },
+        ]))
+        more.accessibilityLabel = Strings.Start.more
+        more.accessibilityIdentifier = identifier
+        return more
+    }
+
+    static func items(context: AppContext, from controller: UIViewController, busy: Bool, accounts: [UIMenuElement] = [],
+                      setBusy: @escaping (Bool) -> Void) -> [UIMenuElement] {
+        let step = step(controller)
+        if let step { Analytics.shared.controlUsed(.more, on: step) }
+        // The first screen, either one, has no Scan button of its own.
+        let isFirst = controller is StartViewController || (controller as? CloudWelcomeViewController)?.isFirst == true
+        let scan = !isFirst ? [] : [
+            UIAction(title: Strings.Onboarding.scanButton, image: UIImage(systemName: "qrcode.viewfinder"), attributes: busy ? .disabled : []) { [weak controller] _ in
+                guard let controller else { return }
+                Analytics.shared.controlUsed(.welcomeScanCode, on: .welcome)
+                Analytics.shared.onboardingWayChosen(.scanCode)
+                AccountAdding.begin(context: context, from: controller, busy: setBusy)
+            },
         ]
+        let ways = scan + AccountAdding.otherWays(context: context, from: controller, busy: setBusy).map { way in
+            UIAction(title: way.title, image: UIImage(systemName: way.symbol), attributes: busy ? .disabled : []) { _ in
+                if let step, let control = control(way, on: step) { Analytics.shared.controlUsed(control, on: step) }
+                // Enter link is Scan QR code's other half. Restore is
+                // neither a team server nor self-hosted, so it chooses no way.
+                if way.symbol == "link" { Analytics.shared.onboardingWayChosen(.scanCode) }
+                way.run()
+            }
+        }
+        return [UIMenu(options: .displayInline, children: ways)]
+            + (accounts.isEmpty ? [] : [UIMenu(options: .displayInline, children: accounts)])
+            + [help(from: controller)]
+            + (context.variant == .production ? [] : [UIMenu(options: .displayInline, children: [welcomes(context: context, from: controller)])])
+    }
+
+    /// Development and preview builds only: either of the experiment's
+    /// first screens, from any onboarding screen, kept as this phone's.
+    static func welcomes(context: AppContext, from controller: UIViewController) -> UIMenu {
+        let titles: [(WelcomeVariant, String)] = [(.computerFirst, "A: computer first"), (.loginFirst, "B: login first")]  // localization: ignore (developer-only)
+        return UIMenu(title: "First screen (test)", image: UIImage(systemName: "ladybug"), children: titles.map { variant, title in  // localization: ignore (developer-only)
+            UIAction(title: title, state: context.welcome.kept == variant ? .on : .off) { [weak controller] _ in
+                guard let controller, let navigation = controller.navigationController else { return }
+                context.welcome.choose(variant)
+                CloudScreens.whenStill(navigation) {
+                    CloudScreens.driver(for: context).offScreen()
+                    CloudScreens.put([Landing.screen(.first, context: context)], on: navigation, animated: false)
+                }
+            }
+        })
+    }
+
+    /// The getting-in step `controller` is, for its menu's controls.
+    private static func step(_ controller: UIViewController) -> AnalyticsEvent.OnboardingStep? {
+        controller is StartViewController ? .welcome : (controller as? CloudFullscreenViewController)?.onboardingStep
+    }
+
+    /// The ⋯ way's control on `step`: Enter link, or Restore Happy CLI
+    /// account, which only the slides name.
+    private static func control(_ way: ScannerWay, on step: AnalyticsEvent.OnboardingStep) -> AnalyticsEvent.Control? {
+        switch (way.symbol, step) {
+        case ("link", .welcome): .welcomeEnterLink
+        case ("link", .installDesktop): .installDesktopEnterLink
+        case ("link", .servers): .serversPasteLink
+        case ("key", .welcome): .welcomeRestoreAccount
+        default: nil
+        }
+    }
+
+    /// Get help, on its own: the menu's last part, and all of Happy Cloud's
+    /// sign-in's ⋯ (`helpButton`).
+    static func help(from controller: UIViewController) -> UIMenu {
+        UIMenu(options: .displayInline, children: [
+            UIAction(title: Strings.Onboarding.getHelp, image: UIImage(systemName: "questionmark.circle")) { [weak controller] _ in
+                guard let controller else { return }
+                if let place = step(controller).map({ .step($0) }) ?? (controller as? CloudFullscreenViewController)?.analyticsPlace {
+                    Analytics.shared.controlUsed(.help, on: place)
+                }
+                Alerts.help(on: controller)
+            },
+        ])
+    }
+
+    /// A bar's ⋯ with Get help after any actions specific to this screen.
+    static func helpButton(from controller: UIViewController, identifier: String, actions: [UIMenuElement] = []) -> UIBarButtonItem {
+        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: actions + [help(from: controller)]))
+        more.accessibilityLabel = Strings.Start.more
+        more.accessibilityIdentifier = identifier
+        return more
     }
 }
 #endif

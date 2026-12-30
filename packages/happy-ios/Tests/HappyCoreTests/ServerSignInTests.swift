@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Network)
+import Network
+#endif
 import XCTest
 import HappyCrypto
 import HappyWire
@@ -52,7 +55,7 @@ private let server = OAuthAudience("https://happy.acme.example/")!
 /// An access token as an authorization server issues one: a JWT whose
 /// `aud` names `audience` (a string or an array), unsigned.
 func jwt(_ name: String, aud: Any = "https://happy.acme.example/") -> String {
-    func encode(_ object: Any) -> String { CanonicalBase64URL.encode(try! JSONSerialization.data(withJSONObject: object)) }
+    func encode(_ object: Any) -> String { CanonicalBase64URL.encode(try! JSONSerialization.data(withJSONObject: object, options: .sortedKeys)) }
     return encode(["alg": "RS256", "typ": "JWT"]) + "." + encode(["aud": aud, "sub": "steve", "jti": name]) + ".c2lnbmF0dXJl"
 }
 private let a1 = jwt("a1"), a2 = jwt("a2")
@@ -440,6 +443,21 @@ final class SignInRequiredTests: XCTestCase {
         let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: bare.body ?? Data()) as? [String: String])
         XCTAssertNil(sent["email"])
         XCTAssertEqual(sent["name"], "Steve")
+        // The onboarding chat's sign-in: an email alone still makes a name, so its steps aren't left dead.
+        await daemon.answer("/v0/profile", HTTP1Response(status: 200, body: Data(#"{"profile":{"name":null,"email":"sam.rivera+x@example.com","updatedAt":0,"version":"v0"}}"#.utf8)))
+        let fromEmail = await flow.someName(for: signedIn)
+        XCTAssertEqual(fromEmail, "Sam Rivera")
+        await daemon.answer("/v0/profile", HTTP1Response(status: 200, body: Data(#"{"profile":{"name":"Steve K","email":"s@example.com","updatedAt":0,"version":"v0"}}"#.utf8)))
+        let named = await flow.someName(for: signedIn)
+        XCTAssertEqual(named, "Steve K")
+    }
+
+    func testAProfileNameIsMadeFromAnEmail() {
+        XCTAssertEqual(ProfileName.from(email: "sam.rivera@example.com"), "Sam Rivera")
+        XCTAssertEqual(ProfileName.from(email: "kirill2003de+test@gmail.com"), "Kirill2003de")
+        XCTAssertEqual(ProfileName.from(email: "j_doe-smith@x.io"), "J Doe Smith")
+        XCTAssertNil(ProfileName.from(email: "12345@x.io"))
+        XCTAssertNil(ProfileName.from(email: ""))
     }
 
     func testHappyCloudServersAreNamedUnderTheBase() throws {
@@ -462,50 +480,6 @@ final class SignInRequiredTests: XCTestCase {
         cloud.server = acme
         XCTAssertEqual(HappyCloud.connection(to: acme, in: [cloud])?.id, "server-1")
         XCTAssertNil(HappyCloud.connection(to: HappyCloud.server(named: "other"), in: [cloud]))
-    }
-
-    /// Settings' Happy Cloud switch: until turned, the build's default (on
-    /// in development and preview, off in the App Store app), with nothing
-    /// kept; then what the person chose, in every build.
-    @MainActor
-    func testHappyCloudIsOfferedByItsSwitch() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "HappyCloudSwitchTests"))
-        defaults.removePersistentDomain(forName: "HappyCloudSwitchTests")
-        defer { defaults.removePersistentDomain(forName: "HappyCloudSwitchTests") }
-        XCTAssertEqual(AppVariant.allCases.filter { HappyCloud.isOffered(in: $0, defaults: defaults) }, [.development, .preview])
-        XCTAssertNil(defaults.object(forKey: HappyCloud.offeredKey), "nothing kept until the switch is turned")
-        HappyCloud.setOffered(true, defaults: defaults)
-        XCTAssertEqual(AppVariant.allCases.filter { HappyCloud.isOffered(in: $0, defaults: defaults) }, AppVariant.allCases)
-        HappyCloud.setOffered(false, defaults: defaults)
-        XCTAssertEqual(AppVariant.allCases.filter { HappyCloud.isOffered(in: $0, defaults: defaults) }, [])
-    }
-
-    /// PostHog's `happy-cloud-onboarding` and the first screen's ten taps
-    /// offer it in the App Store app too; the switch's off wins over both,
-    /// and clears what the taps turned on.
-    @MainActor
-    func testHappyCloudIsOfferedByTheFlagOrTheTaps() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "HappyCloudFlagTests"))
-        defaults.removePersistentDomain(forName: "HappyCloudFlagTests")
-        defer { defaults.removePersistentDomain(forName: "HappyCloudFlagTests") }
-        let flag = FeatureFlag(key: FeatureFlag.cloudOnboardingKey)
-        XCTAssertFalse(HappyCloud.isOffered(in: .production, defaults: defaults, flag: flag))
-        flag.store(true)
-        XCTAssertFalse(HappyCloud.isOffered(in: .production, defaults: defaults, flag: flag), "a yes no one may ask for is off")
-        flag.isAnswering = true
-        XCTAssertTrue(HappyCloud.isOffered(in: .production, defaults: defaults, flag: flag))
-        XCTAssertNil(defaults.object(forKey: HappyCloud.offeredKey), "the flag keeps nothing")
-        flag.store(false)
-        XCTAssertFalse(HappyCloud.isOffered(in: .production, defaults: defaults, flag: flag))
-
-        HappyCloud.turnOnFromStart(defaults: defaults)
-        XCTAssertTrue(HappyCloud.isOffered(in: .production, defaults: defaults, flag: flag))
-        XCTAssertTrue(HappyCloud.isOffered(in: .production, defaults: defaults, flag: FeatureFlag(key: FeatureFlag.cloudOnboardingKey)), "kept past the launch")
-        HappyCloud.setOffered(false, defaults: defaults)
-        flag.store(true)
-        XCTAssertFalse(HappyCloud.isOffered(in: .production, defaults: defaults, flag: flag), "the switch's off wins")
-        HappyCloud.turnOnFromStart(defaults: defaults)
-        XCTAssertTrue(HappyCloud.isOffered(in: .production, defaults: defaults, flag: flag), "the taps turn it on again")
     }
 
     /// The account signs in at the accounts origin for an identity token
@@ -543,12 +517,12 @@ final class SignInRequiredTests: XCTestCase {
 
         let api = HappyCloud.api
         http.json(api + "/v1/servers", #"{"servers":[{"id":"s1","name":"acme","url":"https://acme.example/","role":"owner","createdAt":1}]}"#)
-        let servers = try await account.servers()
+        let servers = try await account.home().servers
         XCTAssertEqual(servers, [CloudServer(id: "s1", name: "acme", url: "https://acme.example/", role: .owner)])
 
         // A viewer, an admin and a team's own role read as theirs; none loses the server.
         http.json(api + "/v1/servers", #"{"servers":[{"id":"s1","name":"acme","url":"","role":"viewer"},{"id":"s2","name":"beta","url":"","role":"admin"},{"id":"s3","name":"gamma","url":"","role":"reviewers"}]}"#)
-        let roles = try await account.servers().map(\.role)
+        let roles = try await account.home().servers.map(\.role)
         XCTAssertEqual(roles, [.viewer, .admin, .other("reviewers")])
         XCTAssertEqual(http.requests.last?.headers["Authorization"], "Bearer \(pass)")
 
@@ -557,7 +531,7 @@ final class SignInRequiredTests: XCTestCase {
         XCTAssertEqual(taken, .taken)
         // v1.1: the server's own name and picture; its bytes come from the API only.
         http.json(api + "/v1/servers", #"{"servers":[{"id":"s2","name":"acme","url":"https://acme.example/","role":"member","displayName":"Acme Corp","image":{"thumbhash":"1QcSHQRnh493V4dIh4eXh1h4kJUI","width":64,"height":64,"url":"\#(api)/v1/servers/s2/image?v=abc"}}]}"#)
-        let pictured = try await account.servers()
+        let pictured = try await account.home().servers
         XCTAssertEqual(pictured.first?.title, "Acme Corp")
         http.json(api + "/v1/servers/s2/image?v=abc", "x")
         let bytes = try await account.image(pictured[0].image!)
@@ -598,7 +572,7 @@ final class SignInRequiredTests: XCTestCase {
             let fresh = request.headers["Authorization"] == "Bearer \(renewed)"
             return HTTPResponse(status: fresh ? 200 : 401, body: Data((fresh ? #"{"servers":[]}"# : #"{"code":"unauthorized","error":"Sign in."}"#).utf8))
         }
-        let again = try await account.servers()
+        let again = try await account.home().servers
         XCTAssertEqual(again, [])
         XCTAssertEqual(listed, 2)
         XCTAssertEqual(http.formOf(try XCTUnwrap(http.requests.last { $0.url.absoluteString == api + "/token" })),
@@ -608,18 +582,18 @@ final class SignInRequiredTests: XCTestCase {
         let third = jwt("acc3", aud: api + "/")
         http.json(api + "/token", #"{"access_token":"\#(third)","token_type":"Bearer","refresh_token":"ar3","expires_in":3600}"#)
         http.json(api + "/v1/servers", #"{"servers":[]}"#)
-        _ = try await account.servers()
+        _ = try await account.home()
         XCTAssertEqual(http.formOf(try XCTUnwrap(http.requests.last { $0.url.absoluteString == api + "/token" }))["refresh_token"], "ar2")
         XCTAssertEqual(http.requests.last?.headers["Authorization"], "Bearer \(third)")
         // A refresh that fails on the network, or on the API's own fault, keeps the session.
         http.json(api + "/v1/servers", status: 401, #"{"code":"unauthorized","error":"Sign in."}"#)
         http.json(api + "/token", status: 503, #"{"error":"temporarily_unavailable"}"#)
-        await XCTAssertThrowsAsync(try await account.servers()) { XCTAssertEqual($0 as? OAuthError, .network) }
+        await XCTAssertThrowsAsync(try await account.home()) { XCTAssertEqual($0 as? OAuthError, .network) }
         // The API refusing the refresh ends it: nothing more is sent.
         http.json(api + "/token", status: 400, #"{"error":"invalid_grant"}"#)
-        await XCTAssertThrowsAsync(try await account.servers()) { XCTAssertEqual($0 as? CloudAccountError, .signInRequired) }
+        await XCTAssertThrowsAsync(try await account.home()) { XCTAssertEqual($0 as? CloudAccountError, .signInRequired) }
         let ended = http.requests.count
-        await XCTAssertThrowsAsync(try await account.servers()) { XCTAssertEqual($0 as? CloudAccountError, .signInRequired) }
+        await XCTAssertThrowsAsync(try await account.home()) { XCTAssertEqual($0 as? CloudAccountError, .signInRequired) }
         XCTAssertEqual(http.requests.count, ended)
         XCTAssertFalse(http.requests.contains { $0.url.host == URL(string: accounts)!.host && $0.url.path != "/token" }, "after sign-in, nothing goes to the accounts service")
 
@@ -798,7 +772,7 @@ final class SignInRequiredTests: XCTestCase {
         XCTAssertTrue(account.isLive())
         // The session's token is what the account's calls carry.
         http.json(HappyCloud.api + "/v1/servers", #"{"servers":[]}"#)
-        _ = try await account.servers()
+        _ = try await account.home()
         XCTAssertEqual(http.requests.last?.headers["Authorization"], "Bearer \(pass)")
 
         let refusals: [(Int, String, String)] = [
@@ -856,7 +830,7 @@ final class SignInRequiredTests: XCTestCase {
         XCTAssertEqual(revokes.count, 1)
         XCTAssertEqual(http.formOf(revokes[0]), ["token": "ar1", "client_id": "happy"])
         let sent = http.requests.count
-        await XCTAssertThrowsAsync(try await account.servers()) { XCTAssertEqual($0 as? CloudAccountError, .signInRequired) }
+        await XCTAssertThrowsAsync(try await account.home()) { XCTAssertEqual($0 as? CloudAccountError, .signInRequired) }
         XCTAssertEqual(http.requests.count, sent)
     }
 
@@ -939,6 +913,34 @@ final class SignedInTransportTests: XCTestCase {
     private func authorization(_ http: ScriptedHTTP, access: OAuthAccess? = OAuthAccess(token: "a1", expiresAt: nil), saved: SavedGrants = SavedGrants()) -> ServerAuthorization {
         ServerAuthorization(grant: OAuthGrant(refreshToken: "r1", refreshUrl: acme.refreshUrl, clientId: "happy", resource: acme.resource, audience: server.server),
                             access: access, tokens: OAuthTokenClient(http: http)) { await saved.add($0) }
+    }
+
+    /// A page's request takes its token from here (`BrowserProxy`): what a
+    /// refresh couldn't reach may pass, what it was refused is final, for
+    /// the request that asked too.
+    func testABearerSaysWhetherItsRefreshWasUnansweredOrRefused() async throws {
+        let http = ScriptedHTTP()
+        http.on(acme.refreshUrl!) { _ in throw URLError(.networkConnectionLost) }
+        let transport = signed(Daemon(), authorization(http, access: nil), cloud: true)
+        for _ in 0..<3 {
+            await XCTAssertThrowsAsync(try await transport.bearer("")) {
+                XCTAssertEqual(BrowserFailure($0).code, "browser_proxy_upstream_transport")
+                XCTAssertTrue(PageAnswer.passes($0))
+            }
+        }
+        http.json(acme.refreshUrl!, #"{"access_token":"\#(a2)","token_type":"Bearer"}"#)
+        let token = try await transport.bearer("")
+        XCTAssertEqual(token, a2, "Nothing of the failures is left")
+
+        let refused = ScriptedHTTP()
+        refused.json(acme.refreshUrl!, status: 400, #"{"error":"invalid_grant"}"#)
+        let ended = signed(Daemon(), authorization(refused, access: nil), cloud: true)
+        for _ in 0..<2 {
+            await XCTAssertThrowsAsync(try await ended.bearer("")) {
+                XCTAssertEqual(BrowserFailure($0).code, "browser_proxy_sign_in_required")
+                XCTAssertFalse(PageAnswer.passes($0))
+            }
+        }
     }
 
     func testCredentialIsTheAccessTokenAndA401RefreshesOnceAndRepeats() async throws {
@@ -1135,6 +1137,35 @@ final class SignedInTransportTests: XCTestCase {
         let headers = await stream.headers
         XCTAssertEqual(headers, ["Last-Event-ID": "c1"])
     }
+
+    /// Happy Cloud's 403 for a server not open to the account (waitlisted,
+    /// banned) is told and reaches the caller as it is, from a request and
+    /// from the event stream: nothing is refreshed or asked, nobody is
+    /// signed out.
+    func testHappyCloudsWaitlistIsToldNotSignedOut() async throws {
+        let http = ScriptedHTTP()
+        let daemon = Daemon()
+        let waitlisted = HTTP1Response(status: 403, headers: json, body: Data(#"{"code":"server_waitlisted"}"#.utf8))
+        await daemon.answer("/v0/bots", waitlisted)
+        let auth = authorization(http)
+        let told = Told()
+        let transport = SignedInTransport(base: daemon, authorization: auth, cloud: true, refused: { told.add($0) }) { [who] in await who.discover($0) }
+        let response = try await transport.request(method: "GET", path: "/v0/bots", credential: "", body: nil, headers: [:])
+        XCTAssertEqual(response.status, 403)
+        XCTAssertEqual(response.body, waitlisted.body)
+        let credentials = await daemon.credentials
+        XCTAssertEqual(credentials, ["a1"], "it was repeated")
+        let banned = StreamDaemon(status: 403, headers: json, body: Data(#"{"error":"Suspended","code":"server_banned"}"#.utf8))
+        let streamed = try await SignedInTransport(base: banned, authorization: auth, cloud: true, refused: { told.add($0) }) { [who] in await who.discover($0) }
+            .stream(path: "/v0/events/stream", credential: "", headers: [:])
+        XCTAssertEqual(streamed.status, 403)
+        XCTAssertEqual(told.all, [.waitlisted, .banned])
+        XCTAssertTrue(http.requests.isEmpty, "a token was refreshed")
+        let asked = await who.asked
+        XCTAssertTrue(asked.isEmpty, "discovery was asked")
+        let state = await auth.state
+        XCTAssertEqual(state, .signedIn)
+    }
 }
 
 private actor SavedGrants {
@@ -1281,6 +1312,21 @@ final class WebSocketTunnelTests: XCTestCase {
         XCTAssertNil(TunnelSupport.shared.mode(origin))
         let signIn = AgentHTTPTransport.classify(TunnelRefusal(status: 401, contentType: nil, body: Data()), origin: origin)
         XCTAssertNotNil(signIn as? TunnelRefusal)
+        // A gateway that is only busy says nothing about tunnels.
+        for status in [429, 502, 503, 504] {
+            let busy = AgentHTTPTransport.classify(TunnelRefusal(status: status, contentType: "text/html", body: Data()), origin: origin)
+            XCTAssertEqual(busy as? BrowserError, .upstream(status))
+        }
+        // Nor does the phone's own network failing, or no answer in time.
+        XCTAssertFalse(AgentHTTPTransport.isDropped(URLError(.networkConnectionLost)))
+        XCTAssertFalse(AgentHTTPTransport.isDropped(BrowserError.timeout))
+        XCTAssertTrue(AgentHTTPTransport.isDropped(BrowserError.unavailable))
+        #if canImport(Network)
+        XCTAssertFalse(AgentHTTPTransport.isDropped(NWError.posix(.ENETDOWN)))
+        XCTAssertFalse(AgentHTTPTransport.isDropped(NWError.posix(.ECONNABORTED)))
+        XCTAssertTrue(AgentHTTPTransport.isDropped(NWError.posix(.ECONNRESET)))
+        #endif
+        XCTAssertNil(TunnelSupport.shared.mode(origin))
         let edge = AgentHTTPTransport.classify(TunnelRefusal(status: 405, contentType: "text/html", body: Data()), origin: origin)
         XCTAssertEqual(edge as? BrowserError, .tunnelsBlocked)
         XCTAssertEqual(TunnelSupport.shared.mode(origin), .blocked)
@@ -1390,7 +1436,11 @@ final class CloudInviteTests: XCTestCase {
             "https://user:pass@happybases.com/join#\(token)",
             "https://@happybases.com/join#\(token)",
             "https://happybases.com./join#\(token)",
-            "https://acme.happybases.com/join#\(token)",
+            // A server's own host takes `/join` alone (`CloudWebLinksTests`).
+            "https://acme.happybases.com/join/#\(token)",
+            "https://acme.happybases.com/#\(token)",
+            "https://acme.happybases.com:443/join#\(token)",
+            "https://api.happybases.com/join#\(token)",
             "https://happybases.com.evil.example/join#\(token)",
             "https://evil.example/join#\(token)",
             "https://evil.example/?next=https://happybases.com/join#\(token)",
@@ -1432,7 +1482,8 @@ final class CloudInviteTests: XCTestCase {
             XCTAssertNil(CloudLink(link)?.invite, link)
             XCTAssertNil(CloudInviteLink(link), link)
         }
-        for link in ["happy://cloud/servers/", "happy://cloud/Servers", "happy://cloud/server", "happy://cloud/servers/acme", "happy://cloud/%73ervers",
+        XCTAssertEqual(CloudLink("happy://cloud/servers/acme"), .server("acme"))
+        for link in ["happy://cloud/servers/", "happy://cloud/Servers", "happy://cloud/server", "happy://cloud/servers/acme/extra", "happy://cloud/%73ervers",
                      "happy://cloud//servers", "happy://cloud", "happy://cloud/", "happy://servers", "happy://cloud:1/servers", "happy://user@cloud/servers",
                      "happy://terminal/servers", "happy:///cloud/servers", "happy:cloud/servers", "other://cloud/servers",
                      "https://happybases.com/servers", "https://happybases.com/", "https://cloud/servers", "", "servers"] {
@@ -1561,5 +1612,134 @@ final class CloudInviteTests: XCTestCase {
         XCTAssertEqual(String(reflecting: invite), "CloudInvite(…)")
         XCTAssertFalse("\(CloudInviteLink.invite(invite))".contains(Self.token))
         XCTAssertFalse(String(reflecting: CloudInviteLink.invite(invite)).contains(Self.token))
+    }
+}
+
+/// Happy Cloud's waitlist, as a server says it (`CloudServer.Access`):
+/// `GET /v0/server/access` with the server's token, and a `403` from any
+/// other route of it.
+final class CloudServerAccessTests: XCTestCase {
+    private let origin = HappyCloud.server(named: "acme")
+    private var url: String { origin + "/v0/server/access" }
+
+    /// Each word, and one this phone doesn't know, which waits; a server
+    /// from before the waitlist (`404`) is active; a refused token (`401`)
+    /// is renewed by the caller; not a member (`403 forbidden`) is an error.
+    func testTheServerSaysWhetherItIsOpen() async throws {
+        let http = ScriptedHTTP()
+        for (word, access) in [("active", .active), ("waitlisted", .waitlisted), ("banned", .banned), ("frozen", .waitlisted)] as [(String, CloudServer.Access)] {
+            http.json(url, #"{"access":"\#(word)"}"#)
+            let answer = try await CloudServer.Access.ask(origin, token: "t1", http: http)
+            XCTAssertEqual(answer, access, word)
+        }
+        XCTAssertEqual(http.requests.last?.method, "GET")
+        XCTAssertEqual(http.requests.last?.headers["Authorization"], "Bearer t1")
+        http.json(url, status: 404, #"{"code":"not_found","error":"Not found"}"#)
+        let older = try await CloudServer.Access.ask(origin + "/", token: "t1", http: http)
+        XCTAssertEqual(older, .active)
+        XCTAssertEqual(http.requests.last?.url.absoluteString, url)
+        http.json(url, status: 401, #"{"code":"unauthorized","error":"Unauthorized"}"#)
+        let refused = try await CloudServer.Access.ask(origin, token: "t1", http: http)
+        XCTAssertNil(refused)
+        http.json(url, status: 403, #"{"code":"forbidden","error":"Not a member"}"#)
+        await XCTAssertThrowsAsync(try await CloudServer.Access.ask(origin, token: "t1", http: http)) {
+            XCTAssertEqual($0 as? CloudAccountError, .refused(status: 403, code: "forbidden", message: "Not a member"))
+        }
+        http.json(url, #"{"state":"active"}"#)
+        await XCTAssertThrowsAsync(try await CloudServer.Access.ask(origin, token: "t1", http: http)) {
+            XCTAssertEqual($0 as? CloudAccountError, .invalidResponse)
+        }
+    }
+
+    /// Any route's `403` codes for a server not open to the account; any
+    /// other refusal is none.
+    func testRefusalsAreRoutedToTheirState() {
+        func access(_ status: Int, _ body: String) -> CloudServer.Access? { CloudServer.Access(status: status, body: Data(body.utf8)) }
+        XCTAssertEqual(access(403, #"{"code":"server_waitlisted"}"#), .waitlisted)
+        XCTAssertEqual(access(403, #"{"error":"Suspended","code":"server_banned"}"#), .banned)
+        XCTAssertNil(access(403, #"{"code":"forbidden","error":"Forbidden"}"#))
+        XCTAssertNil(access(401, #"{"code":"server_waitlisted"}"#))
+        XCTAssertNil(access(403, "<html>Forbidden</html>"))
+    }
+
+    /// Joining asks with a token for the server, and keeps the token that
+    /// was answered; a token the server refuses is replaced once, and
+    /// refused twice is an error, not the waitlist.
+    func testAdmissionAsksWithTheServersToken() async throws {
+        let api = HappyCloud.api
+        let http = ScriptedHTTP()
+        let account = CloudAccount.preview(token: "pass", http: http)
+        let server = CloudServer(id: "s1", name: "acme", url: origin + "/", role: .owner)
+        let first = jwt("srv1", aud: origin + "/"), second = jwt("srv2", aud: origin + "/")
+        let issued = Issued()
+        http.on(api + "/v1/servers/s1/token") { _ in
+            let token = issued.next() == 1 ? first : second
+            return HTTPResponse(status: 200, body: Data(#"{"access_token":"\#(token)","refresh_token":"sr","expires_in":900}"#.utf8))
+        }
+        http.on(url) { request in
+            request.headers["Authorization"] == "Bearer \(first)"
+                ? HTTPResponse(status: 401, body: Data(#"{"code":"unauthorized","error":"Unauthorized"}"#.utf8))
+                : HTTPResponse(status: 200, body: Data(#"{"access":"waitlisted"}"#.utf8))
+        }
+        let admission = try await account.admission(to: server)
+        XCTAssertEqual(admission.access, .waitlisted)
+        XCTAssertEqual(admission.token.0.token, second)
+        XCTAssertEqual(http.requests.map { "\($0.method) \($0.url.path)" },
+                       ["POST /v1/servers/s1/token", "GET /v0/server/access", "POST /v1/servers/s1/token", "GET /v0/server/access"])
+        http.json(url, status: 401, #"{"code":"unauthorized","error":"Unauthorized"}"#)
+        await XCTAssertThrowsAsync(try await account.admission(to: server)) {
+            XCTAssertEqual($0 as? CloudAccountError, .refused(status: 401, code: "unauthorized", message: nil))
+        }
+    }
+}
+
+/// Tokens handed out so far.
+private final class Issued: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
+/// What a transport was told of a server's access, in order.
+private final class Told: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [CloudServer.Access] = []
+    func add(_ value: CloudServer.Access) { lock.withLock { values.append(value) } }
+    var all: [CloudServer.Access] { lock.withLock { values } }
+}
+
+/// Answers everything but `/lost`, which times out.
+private final class SessionProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        if url.path == "/lost" { client.urlProtocol(self, didFailWithError: URLError(.timedOut)); return }
+        client.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!, cacheStoragePolicy: .notAllowed)
+        client.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// What a token is refreshed over.
+final class NoRedirectTransportTests: XCTestCase {
+    private func ask(_ http: NoRedirectURLSessionTransport, _ path: String) async throws {
+        _ = try await http.send(HTTPRequest(method: "GET", url: URL(string: "https://accounts.test\(path)")!, headers: [:], body: nil))
+    }
+
+    func testAConnectionThatDidNotAnswerOrWentQuietIsNotUsedAgain() async throws {
+        let http = NoRedirectURLSessionTransport(quiet: .milliseconds(300), protocols: [SessionProtocol.self])
+        try await ask(http, "/a")
+        let first = http.kept
+        try await ask(http, "/a")
+        XCTAssertEqual(http.kept, first, "One that answers is kept")
+        await XCTAssertThrowsAsync(try await self.ask(http, "/lost"))
+        XCTAssertNil(http.kept)
+        try await ask(http, "/a")
+        let second = http.kept
+        XCTAssertNotNil(second)
+        try await Task.sleep(for: .milliseconds(500))
+        try await ask(http, "/a")
+        XCTAssertNotEqual(http.kept, second, "Quiet as long as a sleep")
     }
 }

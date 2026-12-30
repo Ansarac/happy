@@ -1,5 +1,6 @@
 package com.slopus.happy.model
 
+import com.slopus.happy.R
 import com.slopus.happy.model.HomeModelFixtures.metadata
 import com.slopus.happy.model.HomeModelFixtures.rigMetadata
 import com.slopus.happy.model.HomeModelFixtures.session
@@ -17,6 +18,8 @@ import org.junit.Test
 
 /** What pi published, from its most recently active session on any computer. */
 class PiCatalogTest {
+    private val translate: (Int) -> String = { id -> "string:$id" }
+
     private fun pi(id: String, activeAt: Long, machine: String = "m1", extra: JsonObjectBuilder.() -> Unit = {}) = session(
         id,
         metadata("/code") {
@@ -51,12 +54,12 @@ class PiCatalogTest {
         val catalog = PiCatalog.of(
             listOf(pi("p", 1) { models("fast" to emptyList(), "deep" to listOf("low", "high", "max"), "mid" to listOf("minimal", "low", "xhigh", "weird")) }),
         )!!
-        assertEquals(emptyList<String>(), catalog.thinkingLevels("fast").map { it.key })
-        assertEquals(listOf("low", "high", "max"), catalog.thinkingLevels("deep").map { it.key })
-        assertEquals(listOf("Low", "High", "Max"), catalog.thinkingLevels("deep").map { it.name })
+        assertEquals(emptyList<String>(), catalog.thinkingLevels("fast", translate).map { it.key })
+        assertEquals(listOf("low", "high", "max"), catalog.thinkingLevels("deep", translate).map { it.key })
+        assertEquals(listOf(R.string.effort_low, R.string.effort_high, R.string.effort_picker_max).map(translate), catalog.thinkingLevels("deep", translate).map { it.name })
         // Every level any model takes, pi's order first (xhigh keeps its spelling).
-        assertEquals(listOf("minimal", "low", "high", "xhigh", "max", "weird"), catalog.thinkingLevels(null).map { it.key })
-        assertEquals("xHigh", catalog.thinkingLevels(null).first { it.key == "xhigh" }.name)
+        assertEquals(listOf("minimal", "low", "high", "xhigh", "max", "weird"), catalog.thinkingLevels(null, translate).map { it.key })
+        assertEquals(translate(R.string.effort_picker_xhigh), catalog.thinkingLevels(null, translate).first { it.key == "xhigh" }.name)
         assertEquals(PiCatalog.THINKING_LEVELS, listOf("off", "minimal", "low", "medium", "high", "xhigh", "max"))
     }
 

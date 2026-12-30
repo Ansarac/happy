@@ -1,11 +1,14 @@
 import Foundation
+import HappyWire
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
 
-/// Web pages always use the remote network, never the phone's network.
+/// Pages in the in-app browser always use the remote network, never the
+/// phone's network. A link opens there only when it names the agent's
+/// computer (`opensLocally`); any other opens in the phone's own browser.
 public enum BrowserPolicy {
     public enum Route: Equatable, Sendable { case web, system }
 
@@ -25,6 +28,14 @@ public enum BrowserPolicy {
         guard route(url) == .web, !connected else { return route(url) }
         guard let authority = Authority(url: url) else { return .system }
         return isPhoneOwn(authority) ? .web : .system
+    }
+
+    /// Whether a link opens in the phone's own browser, as desktop opens it
+    /// in the person's own profile: any web page but one at a loopback
+    /// address, which names the agent's computer and opens through it.
+    public static func opensLocally(_ url: URL) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let authority = Authority(url: url) else { return false }
+        return !isPhoneOwn(authority)
     }
 
     /// The phone's own machine as a link names it: its loopback or `0.0.0.0`.
@@ -137,9 +148,17 @@ public enum BrowserPolicy {
             if path.hasPrefix("/api/") { return prefix + target }
             guard path != "/api", path != "/" else { throw BrowserError.forbidden }
             return "\(prefix)/versions/\(version)/files\(target)"
-        case .vault(let surfaceId, let entryId, let version):
+        case .space(let id, let version, let preview):
+            let base = "/v0/spaces/\(id)"
+            if path.hasPrefix("/api/v1/") { return base + (preview ? "/preview" : "") + target }
+            guard path != "/", path != "/api", !path.hasPrefix("/api/") else { throw BrowserError.forbidden }
+            return "\(base)/versions/\(version)/files\(target)"
+        case .widget(let id):
+            guard path.hasPrefix("/api/v1/") else { throw BrowserError.forbidden }
+            return "/v0/widgets/\(id)\(target)"
+        case .vault(let base, let surfaceId, let entryId, let version):
             guard path != "/" else { throw BrowserError.forbidden }
-            return "/v0/surfaces/vault/\(surfaceId)/files/\(entryId)/versions/\(version)/artifact\(target)"
+            return "\(base.rawValue)\(surfaceId)/files/\(entryId)/versions/\(version)/artifact\(target)"
         }
     }
 
@@ -168,18 +187,33 @@ public enum BrowserPolicy {
 public enum BrowserFiles: Equatable, Sendable {
     /// An artifact version: its files, and its `/api/*` data bridge.
     case artifact(id: String, version: Int)
+    /// One Space edition. The files are immutable, while live and preview
+    /// have different stores, subscriptions and Memory grants.
+    case space(id: String, version: Int, preview: Bool)
     /// One version of a vault's artifact entry: its files only.
-    case vault(surfaceId: String, entryId: String, version: Int)
+    case vault(VaultBase, surfaceId: String, entryId: String, version: Int)
+
+    /// A widget's web pages: only the page API, whose data is the widget's.
+    /// The page itself is this phone's to answer (`BrowserProxy.Scope.widget`).
+    case widget(id: String)
+
+    /// Where a server keeps its vaults' files: a cluster, or a Happy Agent.
+    public enum VaultBase: String, Equatable, Sendable {
+        case cluster = "/v0/vaults/"
+        case daemon = "/v0/surfaces/vault/"
+    }
 
     var valid: Bool {
         switch self {
         case .artifact(let id, let version): BrowserPolicy.validID(id) && version > 0
-        case .vault(let surfaceId, let entryId, let version): BrowserPolicy.validID(surfaceId) && BrowserPolicy.validID(entryId) && version > 0
+        case .space(let id, let version, _): HappyLink.isInstanceID(id) && version > 0
+        case .widget(let id): BrowserPolicy.validID(id)
+        case .vault(_, let surfaceId, let entryId, let version): BrowserPolicy.validID(surfaceId) && BrowserPolicy.validID(entryId) && version > 0
         }
     }
 
     /// Whether a page's `/api/*` reaches the artifact data bridge.
-    var bridges: Bool { if case .artifact = self { return true } else { return false } }
+    var bridges: Bool { if case .vault = self { return false } else { return true } }
 }
 
 public enum BrowserError: Error, Equatable, Sendable {
@@ -187,7 +221,7 @@ public enum BrowserError: Error, Equatable, Sendable {
     /// The server's network carries neither CONNECT nor WebSocket tunnels.
     case tunnelsBlocked
     /// A live artifact's own proxy refused to open: the artifact is gone or
-    /// no longer live, or the network it was made on isn't served now.
+    /// no longer live, or the network it was made on isn't served.
     case liveUnavailable
     /// The agent's compute is gone (detached, offline or draining): a
     /// tunnel refused with one of `BrowserCompute.gone`'s codes.
@@ -236,7 +270,7 @@ public struct BrowserHTTPHead: Sendable {
               parts[0].utf8.allSatisfy({ (65...90).contains($0) }),
               !credential.contains("\r"), !credential.contains("\n") else { throw BrowserError.malformed }
         let target = try BrowserPolicy.path(target: String(parts[1]), files: files)
-        let stripped: Set<String> = ["host", "authorization", "proxy-authorization", "proxy-connection", "connection", "x-happy-proxy-route", "expect"]
+        let stripped: Set<String> = ["host", "authorization", "proxy-authorization", "proxy-connection", "connection", "x-happy-proxy-route", "x-happy-dev-user", "expect"]
         var fields = self.fields.filter { !stripped.contains($0.0.lowercased()) }
         fields += [("Host", authority), ("Authorization", "Bearer \(credential)"), ("Connection", value("upgrade") == nil ? (keepAlive ? "keep-alive" : "close") : "Upgrade")]
         return BrowserHTTPHead(line: "\(parts[0]) \(target) HTTP/1.1", fields: fields)
@@ -267,7 +301,7 @@ public struct BrowserHTTPHead: Sendable {
         var result = self
         // The daemon uses an opaque sandbox on its privileged origin. This
         // isolated origin needs same-origin for fetch, SSE and browser storage.
-        result.fields.removeAll { $0.0.lowercased() == "connection" }
+        result.fields.removeAll { ["connection", "authorization", "proxy-authorization"].contains($0.0.lowercased()) }
         var sandboxed = false
         result.fields = result.fields.map { name, value in
             guard name.lowercased() == "content-security-policy" else { return (name, value) }

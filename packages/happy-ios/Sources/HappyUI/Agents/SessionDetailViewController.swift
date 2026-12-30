@@ -7,8 +7,7 @@ import UIKit
 
 /// A conversation's detail, pushed from its header's capsule: the legacy
 /// app's session screen made over in Settings' glass style. Its mark and
-/// name (the pencil after it renames it where it stands, as Settings' name
-/// is); where it sits in the sidebar's tree, drawn by the sidebar's own
+/// name (the pencil after it opens Edit, where it is renamed); where it sits in the sidebar's tree, drawn by the sidebar's own
 /// rows; its model, effort and when it started as tiles; what it shared,
 /// Telegram's shared media in our style (its pictures, recordings and files
 /// in a grid, then the links written in it); and desktop's Activity: the
@@ -18,14 +17,10 @@ import UIKit
 /// `SessionDetailLayout`'s; what it shows is read off the main
 /// thread (`LegacySessionDetailFeed`, `SharedFeed`) and again
 /// as the conversation's events come.
-final class SessionDetailViewController: UIViewController, UIGestureRecognizerDelegate, UIScrollViewDelegate {
+final class SessionDetailViewController: UIViewController, UIScrollViewDelegate {
     private let session: Session
     private let agentId: String
     private let spaceId: String?
-    /// Renamed here: the conversation under it keeps new work it would
-    /// otherwise put away.
-    var onRenamed: (() -> Void)?
-
     private let feed: SessionDetailFeed
     /// The conversation as its screen holds it: what it shared, at once.
     private let warm: (chat: WarmChats.Chat, token: UUID)
@@ -51,7 +46,6 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
     private var row: Row?
     private var family: [Row] = []
     private var completedOpen = false
-    private var heldName: String?
     /// The computer answered when last heard: back after a gap, the
     /// pictures that failed are asked again.
     private var live = true
@@ -61,12 +55,16 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
     let header = ProfileHeaderView()
     private var name: UILabel { header.name }
     private var pencil: UIButton { header.pencil }
-    private var nameField: RenameField?
     private let tiles = (0..<3).map { _ in DetailTileView() }
     /// The chat's permission mode, which its header's More menu used to
     /// pick, asked of the chat under this screen each layout; nil opened
     /// from anywhere else. Its modes open as a pull-down from the row.
     var permissionChoice: (() -> PermissionModeChoice?)?
+    /// The conversation's read receipts, as its chat follows them: their
+    /// switch, where the reader may change it.
+    var receipts: ReceiptsFollower? {
+        didSet { receipts?.policyChanged = { [weak self] in self?.view.setNeedsLayout() } }
+    }
     /// The cards under the tiles: the chat's controls.
     private lazy var sections = ProfileSections(in: scroll)
     private let mediaHeading = DetailTileView.heading()
@@ -85,6 +83,7 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
     /// home's, else the sidebar's.
     private var spaceRows: [Row] = []
     private var homeRows: [Row] = []
+    private var unjoinedRows: [Row] = []
     private var following: Task<Void, Never>?
 
     private static let treePadding: CGFloat = 8
@@ -116,7 +115,7 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         header.avatar = .mark(SidebarRows.profileMark(nil, agentId: agentId))
         name.isUserInteractionEnabled = true
         name.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(nameTapped)))
-        pencil.addAction(UIAction { [weak self] _ in self?.beginRename() }, for: .touchUpInside)
+        pencil.addAction(UIAction { [weak self] _ in self?.edit() }, for: .touchUpInside)
         scroll.addSubview(header)
         for (tile, id) in zip(tiles, ["model", "effort", "started"]) {
             tile.accessibilityIdentifier = "detail-tile:\(id)"
@@ -150,12 +149,6 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         completed.onSelect = { [weak self] index in self?.openChild(self?.detail?.completed, index) }
         completed.accessibilityIdentifier = "detail-completed"
         scroll.addSubview(completed)
-        scroll.addGestureRecognizer({
-            let tap = UITapGestureRecognizer(target: self, action: #selector(tappedAway))
-            tap.cancelsTouchesInView = false
-            tap.delegate = self
-            return tap
-        }())
 
         navigationItem.largeTitleDisplayMode = .never
         applyLink()
@@ -168,9 +161,14 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
             follow()
         }
         homeWatch = session.watchHome { [weak self] home in
+            // A task the person isn't in, or left, has a row home doesn't
+            // draw: its name is edited here all the same.
             self?.homeRows = home.allRows
+            self?.unjoinedRows = home.unjoinedTasks
             self?.follow()
         }
+        // Who started it is named once the team's people say.
+        session.viewerPeople.watch(self) { [weak self] in self?.applyName() }
         session.warm.watch(warm.chat, token: warm.token) { [weak self] snapshot in
             guard let self else { return }
             let items = chat.items
@@ -232,11 +230,6 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         if parent == nil { finish() }
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        endEditingName(keep: true)
-    }
-
     // MARK: What it shows
 
     /// Its row as home lists it now (else as the spaces sidebar has it):
@@ -245,8 +238,8 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         let home = SidebarRows.row(agentId: agentId, spaceId: spaceId, in: homeRows)
         let rows = home == nil ? spaceRows : homeRows
         let found = home ?? SidebarRows.row(agentId: agentId, spaceId: spaceId, in: spaceRows)
+            ?? SidebarRows.row(agentId: agentId, spaceId: nil, in: unjoinedRows)
         row = found
-        if let heldName, found?.label == heldName { self.heldName = nil }
         applyName()
         let next = found.map { Family.of($0.id, in: rows) } ?? []
         // Alone, it has no family worth a card.
@@ -261,9 +254,9 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
     /// Its row's name, mark and kind; else, for a subagent the sidebar
     /// doesn't hold, what its screen and the daemon call it.
     private func applyName() {
-        name.text = heldName ?? row?.label ?? detail?.title ?? fallbackTitle ?? Strings.untitledSession
+        name.text = row?.label ?? detail?.title ?? fallbackTitle ?? Strings.untitledSession
         header.avatar = .mark(SidebarRows.profileMark(row, agentId: agentId))
-        header.subtitle.text = row.map { Self.subtitle($0) } ?? Self.subtitle(subtask: detail?.subtask == true, working: detail?.working == true)
+        header.subtitle.text = row.map { Self.subtitle($0, creator: creator) } ?? Self.subtitle(subtask: detail?.subtask == true, creator: creator, working: detail?.working == true)
         // The name is as wide as its text, its pencil just after it.
         view.setNeedsLayout()
         applyLink()
@@ -277,24 +270,32 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         let role = row.flatMap { HappyShareLink.Role($0) } ?? detail.map { $0.subtask ? .subtask : .subagent }
         guard role != linkRole || navigationItem.rightBarButtonItem == nil else { return }
         linkRole = role
-        navigationItem.rightBarButtonItem = CopyLinkItem.make(.reference(.init(kind: .agent, id: agentId)), as: role, instanceId: session.instanceId, identifier: "detail-copy-link")
+        let target = HappyLink.Target.reference(.init(kind: .agent, id: agentId))
+        let share = ShareActions.barItem(ShareSubject(target, as: role, title: title ?? ""), session: session, from: self, identifier: "detail-share")
+        navigationItem.rightBarButtonItems = [CopyLinkItem.make(target, as: role, in: session, identifier: "detail-copy-link"), share].compactMap { $0 }
     }
 
-    /// A task or a bot is renamed; Happy only on a Happy Cloud server, whose
-    /// Chief of Staff keeps its identity and conversation through it.
+    /// Whether its name opens Edit: where the person may rename it or
+    /// change its picture.
     private var canRename: Bool {
-        guard let row, spaceId != nil else { return false }
-        // A cloud role that can't write content renames nothing, nor the
-        // Chief of Staff without `bots.manage` (`RoleGate`).
-        guard session.gate.allowsSending(toChiefOfStaff: row.isHappy) else { return false }
-        return (!row.isHappy || session.isCloud) && (row.targetKind == "task" || row.targetKind == "bot")
+        guard let row, let subject = EntityIconActions.subject(row, session: session) else { return false }
+        return subject.renamable || subject.editable
     }
 
-    private static func subtitle(subtask: Bool, working: Bool) -> String {
-        [subtask ? Strings.subtask : Strings.subagent, working ? Strings.phaseWorking : nil].compactMap { $0 }.joined(separator: " · ")
+    /// The name of the member who started it, once the team's people say it.
+    private var creator: String? {
+        guard let id = detail?.creatorUserId else { return nil }
+        let people = session.viewerPeople
+        people.want([id])
+        guard let name = people.user(id)?.name, !name.isEmpty else { return nil }
+        return name
     }
 
-    private static func subtitle(_ row: Row) -> String {
+    private static func subtitle(subtask: Bool, creator: String?, working: Bool) -> String {
+        [subtask ? Strings.subtask : Strings.subagent, creator.map(Strings.createdBy), working ? Strings.phaseWorking : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private static func subtitle(_ row: Row, creator: String?) -> String {
         let kind = row.kind == .session ? Strings.subtask
             : row.targetKind == "bot" ? Strings.bot
             : row.targetKind == "task" ? Strings.task
@@ -304,7 +305,7 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         case .awaitingInput: Strings.phaseAwaitingAnswer
         case .none: nil
         }
-        return [kind, status].compactMap { $0 }.joined(separator: " · ")
+        return [kind, creator.map(Strings.createdBy), status].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The tiles: model, effort, and when it started.
@@ -433,9 +434,29 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         let settled = detail?.completed.count ?? 0
         var shownSections = permissionChoice?().map { [ProfileSection(id: "controls", rows: [Self.permissionRow($0) { [weak self] in self?.permissionChoice?() } relaid: { [weak self] in self?.view.setNeedsLayout() }])] } ?? []
         if let workspaceId = row?.workspaceId { shownSections.append(ProfileSection(id: "workspace", rows: [changesRow(workspaceId)])) }
+        if let folder = session.client.contextFolder(agentId: agentId, role: linkRole) {
+            let files = SettingsRow(id: "task-files", title: Strings.Files.title, icon: ("folder-outline", .blue), accessory: .chevron, action: { [weak self] in
+                guard let self else { return }
+                navigationController?.pushViewController(ContextFolderViewController(client: session.client, folder: folder), animated: true)
+            })
+            shownSections.append(ProfileSection(id: "task-files", rows: [files]))
+        }
         if row?.isHappy == true, session.isCloud { shownSections.append(ProfileSection(id: "providers", rows: [providersRow()])) }
-        if let row, row.targetKind == "bot", row.editable, let botId = row.targetId {
-            shownSections.append(ProfileSection(id: "bot", rows: [editBotRow(botId, mark: row.mark)]))
+        if let row, row.targetKind == "bot" {
+            var rows = row.editable || row.canRename ? row.targetId.map { [editBotRow($0, mark: row.mark)] } ?? [] : []
+            if !rows.isEmpty { shownSections.append(ProfileSection(id: "bot", rows: rows)) }
+        }
+        if let row = receipts?.switchRow(host: self, relaid: { [weak self] in self?.view.setNeedsLayout() }) {
+            shownSections.append(ProfileSection(id: "receipts", rows: [row]))
+        }
+        // A private task's: when it deletes itself, and Delete.
+        if let row, row.isPrivate, row.targetKind == "task", let taskId = row.targetId {
+            shownSections.append(ProfileSection(id: "private", rows: [
+                PrivateTaskControls.timerRow(taskId: taskId, at: row.selfDestructAt, session: session, host: self),
+                PrivateTaskControls.deleteRow(taskId: taskId, session: session, host: self) { [weak self] in
+                    self?.navigationController?.popToRootViewController(animated: true)
+                },
+            ]))
         }
         sections.show(shownSections)
         let layout = SessionDetailLayout(
@@ -447,8 +468,7 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
             family: familyHeight, running: workCount, completed: settled,
             countWidth: SettingsCardView.valueWidth("\(settled)") ?? 0, open: completedOpen
         )
-        header.place(layout.header, width: width, editing: nameField != nil)
-        nameField?.frame = layout.field
+        header.place(layout.header, width: width)
         for (tile, frame) in zip(tiles, layout.tiles) { tile.place(frame) }
         sections.place(layout.sections)
         mediaHeading.isHidden = layout.media == nil
@@ -501,8 +521,8 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
     }
 
     /// A bot whose `editable` says the person may change it: its name,
-    /// picture and instructions (`BotSettingsViewController`). A shared
-    /// bot, and one they may not change, has none.
+    /// picture and instructions (`BotSettingsViewController`). One they
+    /// may not change, an admin bot such as the Chief of Staff, has none.
     private func editBotRow(_ botId: String, mark: Row.Mark) -> SettingsRow {
         SettingsRow(id: "bot-edit", title: Strings.Bots.editRow, icon: ("create-outline", .blue), accessory: .chevron, action: { [weak self] in
             guard let self else { return }
@@ -595,7 +615,7 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
             let end = max(first, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
             let atTop = y < (first + end) / 2
             if atTop ? y > last + 0.5 : y < last - 0.5 { backwards += 1 }
-            scroll.accessibilityValue = "stretched=\(stretchedFrames) backwards=\(backwards)"
+            scroll.accessibilityValue = "stretched=\(stretchedFrames) backwards=\(backwards)"  // localization: ignore (test probe)
         }
     }
 
@@ -603,7 +623,7 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
 
     private func startProbe(relayout: Bool) {
         scroll.accessibilityIdentifier = "detail-scroll"
-        scroll.accessibilityValue = "stretched=0 backwards=0"
+        scroll.accessibilityValue = "stretched=0 backwards=0"  // localization: ignore (test probe)
         probe = Probe(self, relayout: relayout)
     }
     #endif
@@ -613,7 +633,7 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
     /// Another conversation of the family, over this one; this one's own
     /// row goes back to it.
     private func open(_ row: Row) {
-        guard let agentId = row.agentId, row.kind == .space || row.kind == .session, row.targetKind != "surface" else { return }
+        guard let agentId = row.agentId, row.kind == .space || row.kind == .session, !row.isSurface else { return }
         if agentId == self.agentId { navigationController?.popViewController(animated: true); return }
         let intro: ChatViewController.Intro? = switch row.mark {
         case .clay(let slug): .clay(slug)
@@ -690,68 +710,18 @@ final class SessionDetailViewController: UIViewController, UIGestureRecognizerDe
         }
     }
 
-    // MARK: Rename
+    // MARK: Edit
 
-    @objc private func nameTapped() { beginRename() }
+    private lazy var entityIcons = EntityIconActions(session: session, controller: self)
 
-    /// The name, in place, as a field, as Settings' is; Return or a tap away keeps it.
-    private func beginRename() {
-        guard nameField == nil, canRename, let row else { return }
-        let field = RenameField()
-        field.font = name.font
-        field.textColor = name.textColor
-        field.tintColor = UIColor(Palette.settingsPrimary)
-        field.textAlignment = .center
-        field.text = row.label == Strings.untitled ? "" : (heldName ?? row.label)
-        field.returnKeyType = .done
-        field.autocapitalizationType = .sentences
-        field.accessibilityIdentifier = "detail-rename"
-        field.accessibilityLabel = Strings.rename
-        let initial = field.text ?? ""
-        field.onFinish = { [weak self] kept in self?.finishRename(kept, initial: initial) }
-        scroll.addSubview(field)
-        nameField = field
-        name.isHidden = true
-        // The field takes the name's row, the pencil gone.
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
-        field.becomeFirstResponder()
-        field.selectAll(nil)
+    @objc private func nameTapped() { edit() }
+
+    /// Its name's or pencil's tap: Edit, the picker where it is renamed
+    /// and its picture changed.
+    private func edit() {
+        guard let row, let subject = EntityIconActions.subject(row, session: session), subject.renamable || subject.editable else { return }
+        entityIcons.choose(subject)
     }
-
-    private func endEditingName(keep: Bool) {
-        guard let field = nameField else { return }
-        if field.isFirstResponder { field.resignFirstResponder() } else { field.onFinish?(keep ? field.text : nil) }
-    }
-
-    private func finishRename(_ kept: String?, initial: String) {
-        guard let field = nameField else { return }
-        nameField = nil
-        field.onFinish = nil
-        field.removeFromSuperview()
-        name.isHidden = false
-        view.setNeedsLayout()
-        guard let spaceId, let title = kept?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != initial else { return }
-        // Shown at once and kept until the computer says the same.
-        heldName = title
-        applyName()
-        Haptics.play(.renamed)
-        onRenamed?()
-        let store = session.store
-        Task { await store.rename(spaceId, title: title) }
-    }
-
-    @objc private func tappedAway() { endEditingName(keep: true) }
-
-    /// Beside the rows' own taps, never instead of them; not on the name
-    /// or its pencil, whose tap starts the rename.
-    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let view = touch.view else { return true }
-        if view === name || view.isDescendant(of: pencil) { return false }
-        return nameField.map { !view.isDescendant(of: $0) } ?? true
-    }
-
-    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
 /// The shared media's squares are the chat's tiles, reading from this
@@ -995,12 +965,22 @@ final class DetailMarkView: UIView {
     var mark: Row.Mark = .none {
         didSet { if mark != oldValue { apply() } }
     }
+    /// A glyph's tile as its row tints it (`MarkTint.of`); the detail's own without one.
+    var glyphTint: (ink: ColorToken, fill: ColorToken)? {
+        didSet { apply() }
+    }
+    /// A glyph's size on its tile: the detail's, or a smaller mark's own.
+    var glyphSize: CGFloat = 40 {
+        didSet { if glyphSize != oldValue { apply() } }
+    }
     /// A person's picture or placeholder, drawn as a circle.
     var round = false {
         didSet { if round != oldValue { setNeedsLayout() } }
     }
     private let seedling = MarkView()
     private let picture = UIImageView()
+    /// A built-in icon's tinted tile, under it.
+    private let tile = UIView()
     private let markPicture = MarkPicture()
     private let placeholder = AvatarPlaceholderSlot()
     /// What it draws, for tests.
@@ -1011,7 +991,10 @@ final class DetailMarkView: UIView {
         picture.contentMode = .scaleAspectFit
         picture.clipsToBounds = true
         placeholder.liveHost = picture
+        tile.layer.cornerCurve = .continuous
+        tile.isHidden = true
         addSubview(seedling)
+        addSubview(tile)
         addSubview(picture)
         isAccessibilityElement = false
     }
@@ -1021,7 +1004,9 @@ final class DetailMarkView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         seedling.frame = bounds
-        picture.frame = bounds
+        tile.frame = bounds
+        tile.layer.cornerRadius = bounds.width * 0.28
+        picture.frame = mark.isIcon ? EntityIconMark.icon(in: bounds) : bounds
         if case .glyph = mark { picture.layer.cornerRadius = bounds.width * 0.28 }
         if case .image = mark { picture.layer.cornerRadius = bounds.width * (round ? 0.5 : 0.22) }
         if case .placeholder = mark { picture.layer.cornerRadius = bounds.width * (round ? 0.5 : 0.22) }
@@ -1038,6 +1023,7 @@ final class DetailMarkView: UIView {
         picture.backgroundColor = nil
         picture.contentMode = .scaleAspectFit
         picture.layer.cornerRadius = 0
+        tile.isHidden = true
         switch mark {
         case .seedling(let seed):
             seedling.isHidden = false
@@ -1051,14 +1037,19 @@ final class DetailMarkView: UIView {
         case .image(let path, let thumbhash):
             picture.contentMode = .scaleAspectFill
             markPicture.load(path, thumbhash: thumbhash, pixels: Int(SessionDetailLayout.Metrics.mark * 3), images: images, into: picture)
+        case .icon(let path, let face):
+            // On its tinted tile, as a glyph's is drawn.
+            tile.isHidden = false
+            tile.backgroundColor = UIColor(MarkTint.tile(face))
+            markPicture.loadIcon(path, face: face, points: SessionDetailLayout.Metrics.mark, scale: traitCollection.displayScale, images: images, into: picture)
         case .placeholder(let seed):
             picture.contentMode = .scaleAspectFill
             placeholder.show(seed: seed, side: SessionDetailLayout.Metrics.mark) { [weak self] in self?.picture.image = $0 }
         case .glyph(let name):
             picture.contentMode = .center
-            picture.backgroundColor = UIColor(Palette.settingsTilePurple)
-            picture.tintColor = UIColor(Palette.settingsGlyph)
-            picture.image = Glyphs.image(name, size: 40)
+            picture.backgroundColor = UIColor(glyphTint?.fill ?? Palette.settingsTilePurple)
+            picture.tintColor = UIColor(glyphTint?.ink ?? Palette.settingsGlyph)
+            picture.image = Glyphs.image(name, size: glyphSize)
         case .none:
             picture.contentMode = .center
             picture.backgroundColor = UIColor(Palette.settingsTilePurple)

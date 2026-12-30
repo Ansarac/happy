@@ -80,6 +80,14 @@ class MarkdownParserTest {
         assertEquals(MarkdownBlock.Header(2, listOf(plain("Title"))), parseMarkdown("## **Title**").single())
     }
 
+    @Test fun `struck words lose their tildes, and loose tildes stay`() {
+        val struck = parseMarkdownSpans("a ~~gone~~ b", header = false)
+        assertEquals(listOf("a ", "gone", " b"), struck.map { it.text })
+        assertEquals(setOf(SpanStyle.Strikethrough), struck[1].styles)
+        assertEquals("~~ not struck ~~", parseMarkdownSpans("~~ not struck ~~", header = false).joinToString("") { it.text })
+        assertEquals("~~open", parseMarkdownSpans("~~open", header = false).joinToString("") { it.text })
+    }
+
     @Test fun `links and code inside bold and italic keep the style`() {
         val share = "https://link.happy.page/#1/k3x9q2m7p0a4b8c1d5e6f7g2/artifacts/r1"
         val bold = setOf(SpanStyle.Bold)
@@ -293,5 +301,23 @@ class MarkdownParserTest {
             listOf(MarkdownBlock.CodeBlock("yaml", "# comment\nlist:\n  - a\n```\n| x | y |"), text("Body")),
             parseMarkdownDocument("---\n# comment\nlist:\n  - a\n```\n| x | y |\n---\nBody"),
         )
+    }
+
+    @Test fun `a message's quote is its own blocks, copied without its markers`() {
+        val quote = parseMessageMarkdown("Draft:\n\n> Hi Logan,\n>\n> Thanks for **the call**.\n\nSend it?")[1] as MarkdownBlock.Quote
+        assertEquals(listOf(text("Hi Logan,"), MarkdownBlock.Text(listOf(plain("Thanks for "), MarkdownSpan(setOf(SpanStyle.Bold), "the call"), plain(".")))), quote.blocks)
+        assertEquals("Hi Logan,\n\nThanks for **the call**.", quote.text)
+    }
+
+    @Test fun `a nested quote is a block of the outer one, and keeps its markers in the outer one's copy`() {
+        val outer = parseMessageMarkdown("> Above\n> > Inner\n>> Deeper").single() as MarkdownBlock.Quote
+        assertEquals(text("Above"), outer.blocks[0])
+        assertEquals(MarkdownBlock.Quote(listOf(text("Inner"), text("Deeper")), "Inner\nDeeper"), outer.blocks[1])
+        assertEquals("Above\n> Inner\n> Deeper", outer.text)
+    }
+
+    @Test fun `quotes are a message's, a document and a code block keep their markers`() {
+        assertEquals(listOf(text("> as written")), parseMarkdown("> as written"))
+        assertEquals(listOf(MarkdownBlock.CodeBlock(null, "> kept")), parseMessageMarkdown("```\n> kept\n```"))
     }
 }

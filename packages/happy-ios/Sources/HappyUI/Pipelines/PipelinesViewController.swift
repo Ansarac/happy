@@ -67,6 +67,7 @@ final class PipelinesViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        sidebarVisited(.item("nav:pipelines"), session: session)
         followsTextSize()
         view.backgroundColor = UIColor(Palette.groupedGround)
         view.accessibilityIdentifier = "pipelines"
@@ -108,7 +109,7 @@ final class PipelinesViewController: UIViewController {
                 return true
             }
         })
-        registerForTraitChanges(UIView.textSizeTraits + [UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (self: Self, _) in
+        registerForTraitChanges(UIView.textSizeTraits + [UITraitUserInterfaceStyle.self, ThemeTrait.self, UITraitDisplayScale.self]) { (self: Self, _) in
             self.updateInput()
         }
         headerWatch = session.watchHeader { [weak self] state in
@@ -151,6 +152,7 @@ final class PipelinesViewController: UIViewController {
         input.scale = traitCollection.textEnvironment?.scale.multiplier ?? 1
         input.displayScale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
         input.dark = traitCollection.userInterfaceStyle == .dark
+        input.theme = traitCollection.theme
         input.now = Date()
         return input
     }
@@ -165,6 +167,7 @@ final class PipelinesViewController: UIViewController {
             input.scale = next.scale
             input.displayScale = next.displayScale
             input.dark = next.dark
+            input.theme = next.theme
             input.now = next.now
         }
     }

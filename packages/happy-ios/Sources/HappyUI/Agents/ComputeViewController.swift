@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
@@ -9,6 +10,8 @@ import UIKit
 /// its agents are and how many it runs at once. Each page owns only its
 /// visible query, not an account-wide polling loop.
 final class ComputeViewController: SettingsPageViewController {
+    override var analyticsScreen: AnalyticsEvent.Screen? { .computers }
+
     private let session: Session
     let monitor: ComputeMonitor
     private var visible = false
@@ -23,6 +26,8 @@ final class ComputeViewController: SettingsPageViewController {
     private(set) var removing: Set<String> = []
     /// Computers whose concurrency is being saved.
     private(set) var saving: Set<String> = []
+    /// Computers whose new name is being saved.
+    private(set) var renaming: Set<String> = []
     /// Adding a computer, while its sheet is up.
     private(set) var adding: ComputeAddFlow?
 
@@ -36,8 +41,7 @@ final class ComputeViewController: SettingsPageViewController {
     deinit { events?.cancel() }
 
     static func offered(_ session: Session) -> Bool {
-        guard let context = session.context else { return false }
-        return session.isCloud && HappyCloud.isOffered(in: context.variant) && ComputeRole(session.gate) != .none
+        session.isCloud && ComputeRole(session.gate) != .none
     }
 
     private var role: ComputeRole { ComputeRole(session.gate) }
@@ -47,6 +51,7 @@ final class ComputeViewController: SettingsPageViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "compute"
+        navigationItem.rightBarButtonItem = SettingsLinks.shareItem(.computes, title: title ?? "", session: session, from: self)
         accessWatch = session.watchAccess { [weak self] in
             guard let self, !invalidated else { return }
             if visible { monitor.appear(allowed: Self.offered(session)) }
@@ -205,7 +210,7 @@ final class ComputeViewController: SettingsPageViewController {
         typealias Text = Strings.Compute
         let who: String? = node.access == .private ? (node.ownedBy(viewer) ? Text.yours : Text.owner(node.owner.flatMap { owners[$0] })) : nil
         let platform = [Text.platform(node.os), node.arch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
-        let line = [Text.access(node.access), who, Text.agents(node.agents.count, of: node.concurrency),
+        let line = [Text.access(node.access), who, Text.agents(node.agents.count, of: node),
                     node.boundary.available ? nil : Text.fullAccessOnly, platform.isEmpty ? nil : platform].compactMap { $0 }.joined(separator: " · ")
         var row = SettingsRow(id: "compute-node-\(node.id)", title: node.displayName, icon: Self.icon(node.access),
                               value: Text.status(node.status, full: node.full), accessory: whole ? .none : .chevron)
@@ -217,8 +222,15 @@ final class ComputeViewController: SettingsPageViewController {
 
     private func computerPage(_ node: Computer) -> [[SettingsRow]] {
         typealias Text = Strings.Compute
-        var cards = [[computerRow(node, owners: [:], whole: true)]]
         let manageable = node.manageable(by: role, userId: viewer)
+        var head = [computerRow(node, owners: [:], whole: true)]
+        if manageable {
+            var rename = SettingsRow(id: "compute-rename", title: Strings.Teams.rename, icon: ("create-outline", .action), accessory: .none)
+            if renaming.contains(node.id) { rename.valueView = Self.spinner() }
+            else { rename.action = { [weak self] in self?.askRename(node) } }
+            head.append(rename)
+        }
+        var cards = [head]
         if !node.boundary.available {
             var warning = fact("compute-boundary", Text.boundaryMissing)
             warning.icon = ("warning-outline", .orange)
@@ -253,19 +265,22 @@ final class ComputeViewController: SettingsPageViewController {
             none.dimmed = true
             agents = [none]
         }
-        agents[0].header = Text.agents(node.agents.count, of: node.concurrency)
+        agents[0].header = Text.agents(node.agents.count, of: node)
         cards.append(agents)
-        var concurrency = fact("compute-concurrency", Text.concurrency, "\(node.concurrency)")
-        if saving.contains(node.id) {
-            concurrency.valueView = Self.spinner()
-            concurrency.dimmed = true
-        } else if manageable {
-            concurrency.accessory = .chevron
-            concurrency.action = { [weak self] in self?.editConcurrency(node) }
+        // Without a limit there is nothing to set: Happy Cloud ignores one.
+        if node.limited {
+            var concurrency = fact("compute-concurrency", Text.concurrency, "\(node.concurrency)")
+            if saving.contains(node.id) {
+                concurrency.valueView = Self.spinner()
+                concurrency.dimmed = true
+            } else if manageable {
+                concurrency.accessory = .chevron
+                concurrency.action = { [weak self] in self?.editConcurrency(node) }
+            }
+            concurrency.footer = Text.concurrencyNote(most: node.concurrencyRange.upperBound)
+            cards.append([concurrency])
         }
-        concurrency.footer = Text.concurrencyNote(most: node.concurrencyRange.upperBound)
-        cards.append([concurrency])
-        let lastSeen = node.lastSeenAt.map { Date(timeIntervalSince1970: $0 / 1000).formatted(date: .abbreviated, time: .shortened) } ?? Text.unknown
+        let lastSeen = node.lastSeenAt.map { Date(timeIntervalSince1970: $0 / 1000).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(AppLocalization.locale)) } ?? Text.unknown
         let system = [Text.platform(node.os), node.osVersion, node.arch].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         cards.append([
             fact("compute-os", Text.operatingSystem, system.isEmpty ? Text.unknown : system),
@@ -279,7 +294,7 @@ final class ComputeViewController: SettingsPageViewController {
             disk.footer = Text.hostNote
             cards.append([
                 fact("compute-backend", Text.backend, node.backend ?? Text.unknown),
-                fact("compute-host-cpu", Text.cpu, node.host?.cpuCores.map { $0.formatted() } ?? Text.unknown),
+                fact("compute-host-cpu", Text.cpu, node.host?.cpuCores.map { $0.formatted(.number.locale(AppLocalization.locale)) } ?? Text.unknown),
                 fact("compute-host-memory", Text.memory, Self.bytes(node.host?.totalMemoryBytes)), disk,
             ])
         }
@@ -294,6 +309,7 @@ final class ComputeViewController: SettingsPageViewController {
     func confirmRemove(_ agent: Computer.Agent, from node: Computer) {
         typealias Text = Strings.Compute
         Task { @MainActor [weak self] in
+            Analytics.shared.controlUsed(.computerRemove, on: .computers)
             guard let self, await Alerts.confirm(Text.removeTitle(agent.title ?? Text.anAgent), Text.removeMessage,
                                                  confirmTitle: Text.remove, destructive: true, on: self) else { return }
             remove(agent, from: node)
@@ -307,12 +323,46 @@ final class ComputeViewController: SettingsPageViewController {
         let client = session.client
         Task { @MainActor [weak self] in
             do {
-                try await client.removeComputerAgent(node.id, agent: agent.id)
+                try await SettingsAnalytics.change(.computerRemove, on: .computerRemoveConfirm) {
+                    try await client.removeComputerAgent(node.id, agent: agent.id)
+                }
                 self?.removing.remove(key)
                 self?.monitor.refresh()
             } catch {
                 guard let self else { return }
                 removing.remove(key)
+                reload()
+                Alerts.show(Strings.Compute.actionFailed, Self.words(error), on: self)
+            }
+        }
+    }
+
+    private func askRename(_ node: Computer) {
+        Task { @MainActor [weak self] in
+            guard let self, let typed = await Alerts.prompt(Strings.Vaults.renameTitle, nil, placeholder: node.hostname ?? "", text: node.displayName,
+                                                            keyboard: .default, confirmTitle: Strings.Compute.save, on: self) else { return }
+            rename(node, to: typed)
+        }
+    }
+
+    /// Its name for everyone on the server.
+    func rename(_ node: Computer, to typed: String) {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != node.displayName, node.manageable(by: role, userId: viewer), renaming.insert(node.id).inserted else { return }
+        reload()
+        let client = session.client
+        Task { @MainActor [weak self] in
+            do {
+                let saved = try await SettingsAnalytics.change(.settingSave, on: .computers) {
+                    try await client.renameComputer(node.id, name: name)
+                }
+                guard let self else { return }
+                renaming.remove(node.id)
+                monitor.settle(saved)
+                monitor.refresh()
+            } catch {
+                guard let self else { return }
+                renaming.remove(node.id)
                 reload()
                 Alerts.show(Strings.Compute.actionFailed, Self.words(error), on: self)
             }
@@ -332,12 +382,14 @@ final class ComputeViewController: SettingsPageViewController {
     }
 
     func setConcurrency(_ value: Int, of node: Computer) {
-        guard value != node.concurrency, node.manageable(by: role, userId: viewer), saving.insert(node.id).inserted else { return }
+        guard node.limited, value != node.concurrency, node.manageable(by: role, userId: viewer), saving.insert(node.id).inserted else { return }
         reload()
         let client = session.client
         Task { @MainActor [weak self] in
             do {
-                let saved = try await client.setComputerConcurrency(node.id, value)
+                let saved = try await SettingsAnalytics.change(.settingSave, on: .computers) {
+                    try await client.setComputerConcurrency(node.id, value)
+                }
                 guard let self else { return }
                 saving.remove(node.id)
                 monitor.settle(saved)

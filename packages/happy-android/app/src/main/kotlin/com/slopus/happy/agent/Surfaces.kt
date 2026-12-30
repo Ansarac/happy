@@ -8,6 +8,13 @@ import kotlinx.serialization.json.longOrNull
 
 internal const val SURFACE_JOIN = "surface.join"
 
+/*
+ * Surfaces: what a local happy-agent daemon keeps shared, its vaults among
+ * them. Happy Cloud has none: its vaults are their own things ([Vault]), so
+ * nothing here runs on a Happy Cloud connection, whose catalog holds no
+ * Surface ([AgentCatalog.surfaces]).
+ */
+
 /** Pending membership and name changes apply to every Surface reader, including home. */
 internal fun AgentCatalog.withSurfaceIntents(intents: List<Intent>): AgentCatalog = intents.fold(this) { catalog, intent ->
     when {
@@ -29,36 +36,23 @@ object SurfaceType {
     const val TASK = "task"
 
     /**
-     * Whether chat and vault Surfaces are offered on the phone at all
-     * (desktop's `HAPPY_AGENT_SURFACE_CHATS_AND_VAULTS_ENABLED`): found,
-     * listed in Activity, or opened. Off for now; their screens and tests
-     * stay so they can come back by turning this on.
+     * Whether vault Surfaces are offered on the phone at all (desktop's
+     * `HAPPY_AGENT_SURFACE_VAULTS_ENABLED`): found, listed in Activity, or
+     * opened, as agents' `happy://surfaces/<id>` links do.
      */
-    const val CHATS_AND_VAULTS_ENABLED = false
+    const val VAULTS_ENABLED = true
 
     /**
      * Whether the phone shows a Surface of [type] anywhere (desktop's
      * `happyAgentSurfaceShown`). A system monitor is no Surface here: the
-     * machine's monitor is in Settings. Chats and vaults wait on
-     * [CHATS_AND_VAULTS_ENABLED].
+     * machine's monitor is in Settings. A chat Surface is not either: people
+     * talk in Happy Messaging's channels instead. Vaults wait on
+     * [VAULTS_ENABLED].
      */
     fun shown(type: String): Boolean = when (type) {
-        SYSTEM_MONITOR -> false
-        CHAT, VAULT -> CHATS_AND_VAULTS_ENABLED
+        SYSTEM_MONITOR, CHAT -> false
+        VAULT -> VAULTS_ENABLED
         else -> true
-    }
-}
-
-/** What the person may do in a vault (a vault Surface's `access`); a server that doesn't say allows writing. */
-enum class VaultAccess {
-    None, Read, Write;
-
-    companion object {
-        fun of(value: String?): VaultAccess = when (value) {
-            "none" -> None
-            "read" -> Read
-            else -> Write
-        }
     }
 }
 
@@ -156,7 +150,7 @@ data class SurfaceCatalog(
 
         fun of(catalog: AgentCatalog): SurfaceCatalog = SurfaceCatalog(
             surfaces = catalog.surfaces.values
-                .filter { it.string("status") != "archived" && it["archivedAt"].isNullish() }
+                .filter { !it.isArchived() }
                 .mapNotNull(Surface::parse),
             userId = catalog.userId,
             loaded = catalog.loaded,

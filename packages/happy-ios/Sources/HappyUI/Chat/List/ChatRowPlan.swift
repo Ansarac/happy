@@ -2,6 +2,7 @@
 import HappyCore
 import HappyIcons
 import HappyLayout
+import HappyWire
 import UIKit
 
 /// One row, fully measured and placed, ready to draw: a short list of
@@ -31,6 +32,10 @@ final class ChatRowPlan: @unchecked Sendable {
     /// not it flies in: the newest of them, last, stays on the composer
     /// while what is above it grows.
     let mine: Bool
+    /// Another person's message, in a channel, a DM or a shared
+    /// conversation (`mine` too: it is a person's bubble): what grows in
+    /// as it arrives (`ArrivalMotion`).
+    let fromAnotherPerson: Bool
     /// An agent's words, which may still be arriving: shown a character at
     /// a time as they grow (`ChatRevealDriver`).
     let revealable: Bool
@@ -38,8 +43,16 @@ final class ChatRowPlan: @unchecked Sendable {
     /// The words a person can select once the message is lifted, and the
     /// whole message as Copy copies it; nil where there are none.
     let selection: ChatSelectable?
+    /// Its bubble holds the message's reactions: none go under it.
+    let holdsReactions: Bool
+    /// A strip in it runs to the screen's edges, past the row's sides
+    /// (`ScreenStrip`).
+    let crossesScreen: Bool
 
-    init(id: String, size: CGSize, items: [ChatDrawItem], hits: [ChatHit] = [], alpha: CGFloat = 1, accessibilityLabel: String? = nil, proposals: [(artifactId: String, layout: SidebarProposalLayout, frame: CGRect)] = [], toggles: String? = nil, flight: ChatRowFlight? = nil, mine: Bool = false, revealable: Bool = false, selection: ChatSelectable? = nil) {
+    /// A table's strip, inside its row's `.scroller`.
+    static let tableId = "table"
+
+    init(id: String, size: CGSize, items: [ChatDrawItem], hits: [ChatHit] = [], alpha: CGFloat = 1, accessibilityLabel: String? = nil, proposals: [(artifactId: String, layout: SidebarProposalLayout, frame: CGRect)] = [], toggles: String? = nil, flight: ChatRowFlight? = nil, mine: Bool = false, fromAnotherPerson: Bool = false, revealable: Bool = false, selection: ChatSelectable? = nil, holdsReactions: Bool = false) {
         self.id = id
         self.size = size
         self.items = items
@@ -50,8 +63,13 @@ final class ChatRowPlan: @unchecked Sendable {
         self.toggles = toggles
         self.flight = flight
         self.mine = mine
+        self.fromAnotherPerson = fromAnotherPerson
         self.revealable = revealable
         self.selection = selection
+        self.holdsReactions = holdsReactions
+        crossesScreen = items.contains { item in
+            if case .scroller(_, let frame, _, false) = item { ScreenStrip.crosses(frame, rowWidth: size.width) } else { false }
+        }
     }
 
     /// Where its words are, in reading order, for a revealable plan. Worked
@@ -65,6 +83,11 @@ final class ChatRowPlan: @unchecked Sendable {
     var preparedRevealMap: RevealMap? { revealable ? reveal.prepared : nil }
 
     func warmReveal() { _ = revealMap }
+
+    /// The pack a sticker of this row says anybody may open.
+    var stickerPack: String? {
+        items.lazy.compactMap { if case .sticker(let sticker, _) = $0 { sticker.pack } else { nil } }.first
+    }
 }
 
 /// A value worked out once, on any thread.
@@ -85,6 +108,36 @@ private final class ChatRevealMapBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return map
+    }
+}
+
+extension ChatRowPlan {
+    /// What a hold on the message takes, or its bubble or blocks as they are sent.
+    private var heldFrame: CGRect? {
+        hits.first { if case .copyMenu = $0.action { $0.hold } else { false } }?.frame ?? flight?.bubble.frame
+    }
+
+    /// Where the message is in its row: its words, or the pictures or files
+    /// it is alone, not its author's face.
+    var messageFrame: CGRect {
+        if let frame = selection?.frame ?? heldFrame, !frame.isNull { return frame }
+        let marks = items.reduce(CGRect.null) { frame, item in
+            if case .face = item { frame } else { frame.union(item.markFrame) }
+        }
+        return marks.isNull ? CGRect(origin: .zero, size: size) : marks
+    }
+
+    /// What lifts when a picture, recording or file at `held` is held: the
+    /// whole message, as its words lift it, with every tile of it.
+    func lifting(held: CGRect) -> ChatSelectable {
+        let tiles = items.reduce(held) { frame, item in
+            if case .media(_, let tile) = item { frame.union(tile) } else { frame }
+        }
+        if var selection {
+            selection.frame = selection.frame.union(tiles)
+            return selection
+        }
+        return .wordless((heldFrame ?? .null).union(tiles))
     }
 }
 
@@ -115,8 +168,18 @@ struct ChatSelectable {
     /// No bubble of its own (an agent's words): it lifts on a card.
     var card: Bool
 
+    /// A message with no words to select or copy (a sticker): it lifts
+    /// for its actions alone.
+    static func wordless(_ frame: CGRect) -> ChatSelectable {
+        ChatSelectable(texts: [], whole: "", frame: frame, card: false)
+    }
+
+    var hasWords: Bool { !texts.isEmpty }
+
     var run: SelectionText {
-        SelectionText(texts.map { SelectionText.Piece($0.layout.string.string, lead: $0.lead, joiner: $0.joiner) })
+        SelectionText(texts.map {
+            SelectionText.Piece($0.layout.string.string, lead: $0.lead, joiner: $0.joiner, replacements: $0.layout.string.chatSelectionReplacements)
+        })
     }
 
     /// What an agent's words lift as: the marks of `items` together.
@@ -136,6 +199,33 @@ struct ChatBox {
     var alpha: CGFloat = 1
     /// Which corners `radius` rounds.
     var corners: CACornerMask = .all
+    /// Each corner's own radius, in place of `radius` and `corners`: a
+    /// channel's bubble in its run.
+    var radii: MessageLayout.Corners? = nil
+    /// A shadow a point under it, this colour: a channel's bubble on its
+    /// wallpaper (soft in light, a hard edge in dark).
+    var depth: ColorToken? = nil
+}
+
+extension MessageLayout.Corners {
+    /// `rect` with each corner rounded by its own radius (a circular arc,
+    /// as CSS's border-radius draws it), each kept within half the side.
+    func path(in rect: CGRect) -> CGPath {
+        let limit = min(rect.width, rect.height) / 2
+        let (tl, tr, bl, br) = (min(topLeft, limit), min(topRight, limit), min(bottomLeft, limit), min(bottomRight, limit))
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: rect.minX + tl, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY))
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + tr), radius: tr)
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - br))
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX - br, y: rect.maxY), radius: br)
+        path.addLine(to: CGPoint(x: rect.minX + bl, y: rect.maxY))
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY - bl), radius: bl)
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tl))
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX + tl, y: rect.minY), radius: tl)
+        path.closeSubpath()
+        return path
+    }
 }
 
 extension CACornerMask {
@@ -159,6 +249,8 @@ enum ChatDrawItem {
     /// A running tool's timer: whole seconds since `since` (ms), as "12.0s",
     /// at the row's text size (nil: the designed size).
     case elapsed(since: Int64, frame: CGRect, text: TextEnvironment?)
+    /// A running call's clock at its line's far right (`ChatToolClockLabel`).
+    case clock(ChatToolClock, frame: CGRect)
     /// A ring whose opacity breathes while a reply is on its way
     /// (PermissionFooter's loading ring).
     case pulse(ChatBox)
@@ -194,23 +286,36 @@ enum ChatDrawItem {
     /// A tool section's one line (`ChatToolLineView`): it keeps what it
     /// showed and replaces it letter by letter.
     case toolLine(ChatToolLine, frame: CGRect)
+    /// Another person's face beside their message (`ChatFaceView`).
+    case face(ChatPersonFace, frame: CGRect)
+    /// An artifact's picture across its card's top (`ChatCoverView`).
+    case cover(ChatCover, frame: CGRect)
+    /// A sticker, its line and shadow within the frame (`StickerView`).
+    case sticker(ChatSticker, frame: CGRect)
+}
+
+/// An artifact's picture as its card shows it: filling the frame, its top
+/// corners rounded by `radius`.
+struct ChatCover: Equatable, Sendable {
+    var preview: References.Preview
+    var radius: CGFloat
+    /// Every corner rounded, not only the top: a web link's picture.
+    var rounded = false
+}
+
+/// A person's face as a channel shows it beside their message: their
+/// picture over its ThumbHash, else their placeholder, round.
+struct ChatPersonFace: Equatable, Sendable {
+    var userId: String
+    var mark: Row.Mark
 }
 
 /// What an embedded view shows.
 enum ChatEmbed: Equatable, Sendable {
-    /// An HTML artifact's page (`InlinePageView`).
-    case page(InlinePage)
-    /// A `gen_ui` artifact's document (`GenUIBlockView`).
-    case genUI(GenUIEmbed)
+    /// A `gen_ui` tool call's document (`GenUIBlockView`).
     case genUIMessage(GenUIMessageEmbed)
-}
-
-/// An artifact's page shown inline in a V2 conversation: the
-/// version and entry its web view loads through the paired computer.
-struct InlinePage: Equatable, Sendable {
-    var artifactId: String
-    var title: String
-    var page: References.Page
+    /// A widget an agent presented, live (`GenUIBlockView`).
+    case widget(WidgetEmbed)
 }
 
 /// A diagram in a row: `index` is its place among the row's diagrams, so
@@ -242,6 +347,23 @@ struct ChatMedia: Equatable, Sendable {
     /// It fills its tile, cropped, as a `media` component's items do,
     /// rather than fitting inside it.
     var covers = false
+    /// Under something it is one shape with (a name's bar in a channel):
+    /// its top corners aren't rounded.
+    var squareTop = false
+    /// Each corner's own radius, as a channel rounds its bubbles (nil:
+    /// the chat's tile).
+    var corners: MessageLayout.Corners? = nil
+    /// Small in the quote of a message: a picture only, with no ring,
+    /// badge or element of its own.
+    var thumbnail = false
+
+    /// Small beside a quote's words: a picture fills its square, and a
+    /// sticker, which has a shape and no ground, stands whole in it.
+    static func thumbnail(_ media: Media) -> ChatMedia {
+        let sticker = media.item.isSticker
+        return ChatMedia(key: media.key, isVideo: false, thumbhash: sticker ? nil : media.item.thumbhash, label: "", covers: !sticker,
+                         corners: MessageLayout.Corners(sticker ? 0 : MessagingMetrics.quoteThumbnailRadius), thumbnail: true)
+    }
 }
 
 /// A picture or video of a message on its way: how far it is lives on
@@ -336,6 +458,23 @@ enum ChatRowAction: Equatable, Sendable {
     case openPipelineRun(runId: String, pipelineName: String?)
     /// A finished V2 turn's "View traces" / "Hide traces", by its run.
     case toggleTurn(String)
+    /// A person in a channel or DM, by user ID (their name, face or
+    /// "@Name" on a message, or a service line's name): their profile.
+    case openPerson(String)
+    /// A Happy Call's card in a channel, by call ID: join it while it goes
+    /// on, play its recording once it has one.
+    case openCall(String)
+    /// A reaction's chip: the reader's own `emoji` on the message, added or taken back.
+    case react(messageId: String, emoji: String)
+    /// A Space's card on Happy's message in a channel: the Space.
+    case openSpace(id: String, title: String)
+    /// The quote over a reply in a channel: the message it answers.
+    case openReply(messageId: String)
+    /// "Forwarded from" over a message: the original, in the conversation,
+    /// channel or DM it is in.
+    case openForwarded(HappyLink.Message)
+    /// An animated sticker, by its `ChatSticker.id`: it plays once more.
+    case playSticker(String)
 
     // Long presses
 

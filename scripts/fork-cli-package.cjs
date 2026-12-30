@@ -95,7 +95,7 @@ function smoke(prefix, version) {
     process.stderr.write(result.stderr || '');
     if (result.error) throw result.error;
     assert.equal(result.status, 0, `happy ${args.join(' ')} failed`);
-    if (args[0] === '--version') checkVersionOutput(result.stdout, version);
+    if (args[0] === '--version') checkVersionOutput(result.stdout, version, result.stderr);
   }
 }
 

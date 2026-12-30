@@ -16,7 +16,11 @@ import HappyWire
 ///   edge may enforce SSO. Happy Cloud's edge enforces none: there it is
 ///   a deploy or the network, refreshed and repeated once, then a `503`;
 /// - a refresh the authorization server refuses needs signing in, on any
-///   server. On Happy Cloud it is the only thing that does.
+///   server. On Happy Cloud it is the only thing that does;
+/// - Happy Cloud's `403` `server_waitlisted` or `server_banned` (a server
+///   not open to the account yet, or closed) is told to `refused` and
+///   reaches callers as it is, an ordinary error: nothing is refreshed or
+///   signed out.
 ///
 /// Once signing in is needed, the server is marked so and every caller
 /// sees a plain `401`, which they already take as "this account can't get
@@ -32,15 +36,18 @@ public final class SignedInTransport: SelfMeteringTransport {
     let discover: @Sendable (String) async throws -> AuthenticationDiscovery
     /// Happy Cloud: only the accounts service refusing a refresh signs out.
     let cloud: Bool
+    /// Happy Cloud said the server isn't open to the account (`CloudServer.Access`).
+    let refused: @Sendable (CloudServer.Access) -> Void
 
-    public init(base: any AgentTransport, authorization: ServerAuthorization, cloud: Bool = false, discover: @escaping @Sendable (String) async throws -> AuthenticationDiscovery) {
-        self.base = base; self.authorization = authorization; self.cloud = cloud; self.discover = discover
+    public init(base: any AgentTransport, authorization: ServerAuthorization, cloud: Bool = false, refused: @escaping @Sendable (CloudServer.Access) -> Void = { _ in },
+                discover: @escaping @Sendable (String) async throws -> AuthenticationDiscovery) {
+        self.base = base; self.authorization = authorization; self.cloud = cloud; self.refused = refused; self.discover = discover
     }
 
     /// The server at `origin`, its discovery asked over HTTPS.
-    public convenience init(base: any AgentTransport, authorization: ServerAuthorization, origin: String) {
+    public convenience init(base: any AgentTransport, authorization: ServerAuthorization, origin: String, refused: @escaping @Sendable (CloudServer.Access) -> Void = { _ in }) {
         let discovery = ServerDiscovery()
-        self.init(base: base, authorization: authorization, cloud: HappyCloud.isCloud(origin)) { token in
+        self.init(base: base, authorization: authorization, cloud: HappyCloud.isCloud(origin), refused: refused) { token in
             guard let origin = try? AgentOrigin(origin) else { throw ServerSignInError.invalidURL }
             return try await discovery.discover(origin, token: token)
         }
@@ -56,21 +63,31 @@ public final class SignedInTransport: SelfMeteringTransport {
     static let profileRequired = HTTP1Response(status: 403, headers: ["content-type": "application/json"],
                                                body: Data(#"{"error":"This server needs your name before you can use it.","code":"profile_required"}"#.utf8))
     /// What callers see when Happy Cloud's edge kept answering in the
-    /// server's place: try again later.
+    /// server's place: try again later. Said as Happy not connecting,
+    /// never as the server being down.
     static let unavailable = HTTP1Response(status: 503, headers: ["content-type": "application/json"],
-                                           body: Data(#"{"error":"The server is unavailable. Try again shortly.","code":"unavailable"}"#.utf8))
+                                           body: Data(#"{"error":"Happy couldn’t connect. Check your internet connection and try again.","code":"unavailable"}"#.utf8))
 
     private enum Outcome { case token(String), signIn, profileRequired, unavailable }
 
     private func token() async throws -> Outcome {
         do { return .token(try await authorization.bearer()) }
-        catch ServerSignInError.rejected { return .signIn }
+        catch {
+            // The refresh just refused is as final for the request that made
+            // it as for those after; one that wasn't answered isn't.
+            if await authorization.state == .needsSignIn { return .signIn }
+            throw error
+        }
     }
 
     /// After `response` came back for `token`: the token to repeat with,
     /// nil when `response` stands, or what callers see instead. `again`:
     /// it already was repeated once.
     private func retry(_ status: Int, contentType: String?, body: Data, token: String, again: Bool = false) async throws -> Outcome? {
+        if cloud, let access = CloudServer.Access(status: status, body: body) {
+            refused(access)
+            return nil
+        }
         guard SignInRequired.check(status: status, contentType: contentType, body: body) else { return nil }
         if status == 401, SignInRequired.isHappyError(contentType: contentType, body: body) {
             let who: AuthenticationDiscovery
@@ -140,26 +157,50 @@ public final class SignedInTransport: SelfMeteringTransport {
         try await signed { try await base.request(method: method, path: path, credential: $0, body: body, headers: headers, category: category) }
     }
 
+    private func sending(file: Bool, sent: @escaping @Sendable (Int) -> Void,
+                         call: @escaping @Sendable (String, @escaping @Sendable (Int) -> Void) async throws -> HTTP1Response) async throws -> HTTP1Response {
+        guard cloud, file else { return try await signed { try await call($0, sent) } }
+        let progress = CloudProgress()
+        return try await progress.watch { [self] in
+            try await signed { token in
+                try await call(token) { count in progress.wrote(count); sent(count) }
+            }
+        }
+    }
+
     public func upload(path: String, credential: String, body: Data) async throws -> HTTP1Response {
         try await signed { try await base.upload(path: path, credential: $0, body: body) }
     }
 
     public func send(method: String, path: String, credential: String, body: Data, upload: Bool, sent: @escaping @Sendable (Int) -> Void) async throws -> HTTP1Response {
-        try await signed { try await base.send(method: method, path: path, credential: $0, body: body, upload: upload, sent: sent) }
+        try await sending(file: upload, sent: sent) { [base] token, report in
+            try await base.send(method: method, path: path, credential: token, body: body, upload: upload, sent: report)
+        }
     }
 
     public func send(method: String, path: String, credential: String, body: Data, category: RequestCategory, sent: @escaping @Sendable (Int) -> Void) async throws -> HTTP1Response {
-        try await signed { try await base.send(method: method, path: path, credential: $0, body: body, category: category, sent: sent) }
+        try await sending(file: category == .file, sent: sent) { [base] token, report in
+            try await base.send(method: method, path: path, credential: token, body: body, category: category, sent: report)
+        }
     }
 
     public func send(method: String, path: String, credential: String, body: Data, headers: [String: String], category: RequestCategory, sent: @escaping @Sendable (Int) -> Void) async throws -> HTTP1Response {
-        try await signed { try await base.send(method: method, path: path, credential: $0, body: body, headers: headers, category: category, sent: sent) }
+        try await sending(file: category == .file, sent: sent) { [base] token, report in
+            try await base.send(method: method, path: path, credential: token, body: body, headers: headers, category: category, sent: report)
+        }
+    }
+
+    private func streamToken() async throws -> Outcome {
+        guard cloud else { return try await token() }
+        let start = ContinuousClock.now
+        defer { CloudRecoveryTiming.record(.credential, since: start) }
+        return try await token()
     }
 
     /// The event stream. A refused head is read whole so its body can be
     /// told apart from Happy's JSON.
     public func stream(path: String, credential: String, headers: [String: String]) async throws -> HTTP1Stream {
-        guard case .token(var token) = try await token() else { return Self.closed(Self.signInRequired) }
+        guard case .token(var token) = try await streamToken() else { return Self.closed(Self.signInRequired) }
         for attempt in 0..<2 {
             let stream = try await base.stream(path: path, credential: token, headers: headers)
             guard ((300..<400).contains(stream.status) && stream.status != 304) || stream.status == 401 || stream.status == 403 else { return stream }

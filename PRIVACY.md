@@ -1,6 +1,6 @@
 # Privacy Policy for Happy Coder
 
-**Last Updated: October 8, 2026**
+**Last Updated: December 29, 2026**
 
 ## Overview
 
@@ -20,23 +20,39 @@ Happy Coder is committed to protecting your privacy. This policy explains how we
 - **Push Notification Tokens**: Device tokens for sending push notifications via Expo's push notification service
 
 ### Analytics (PostHog)
-The Happy app sends usage events to PostHog so we can see which features people use and where the app breaks. This is standard product analytics.
+Happy sends product analytics to PostHog so we can see which features people use, where onboarding loses people, and where the app breaks. This applies to the desktop, iOS and Android apps.
 
-- **Pseudonymous ID**: Events are tied to an ID derived from your account's secret key, so one person's events can be linked to each other. We cannot match it back to your Happy account, email, or any other identity.
-- **What events contain**:
-  - Which screens you open, and app lifecycle events (installed, updated, opened, backgrounded)
-  - When you send a message: which app sent it (iOS, Android, web, or desktop); whether it went to a regular session, a bot, or the Chief of Staff, and a built-in bot's internal key such as `chief_of_staff`; how deep the session is (a top-level session or a subtask); whether the session runs on Happy Agent or the Happy CLI, and which CLI agent (for example Claude Code or Codex); the model, the provider type (for example `claude` or `codex`), and the effort level; a short hash that tells your provider accounts apart without naming them; the operating system family of the computer running the agent (macOS, Windows, or Linux); and the Happy app, Happy Agent, and Happy CLI versions
-- **What PostHog receives automatically**: your device model, operating system and version, app version and build, language, time zone, and screen size, and the IP address the events come from. PostHog uses that IP address to estimate an approximate location (country and city).
-- **What we never send**: message content, prompts, code, file names or paths, project, bot, or account names, provider account IDs, or your email.
-- **Opt-Out Available**: You can turn analytics off at any time in Settings. When it is off, the app sends no analytics events.
-- **Desktop app**: Happy's desktop app sends similar usage events, tied to a random ID created when it is installed. It has its own switch in Settings → Privacy. PostHog receives the IP address of those requests too; the desktop app does not use it for location.
-- **Happy Agent**: Happy Agent itself, the program that runs agents on your computer, sends no analytics.
+- **What we record:** actions such as onboarding steps, sign-ins, messages sent (not their content), tasks created and screens opened, plus app, OS and device type.
+- **IDs:** each install has a random ID. Events also carry IDs for the account you're using:
+  - Happy Cloud: a hash of your server's ID and your user ID. Happy can match this to your Happy Cloud account. It links your activity in that account across desktop and phone. Events also carry a separate hash of the server's ID, which lets us group events by server and count people per server, and your role on that server (owner or member).
+  - Happy relay account: an ID derived from your account's secret key. Happy can't match it to your account.
+  - Your own computer: a hash of its agent's ID, and a separate hash that lets us group events by computer.
+  - Self-hosted team servers: no account or server ID is sent.
+
+  Until you save your profile on a Happy Cloud server, events use the install ID instead of the account hash, but the server hash is still sent. Happy Cloud events that belong to no server yet, such as signing in, carry the install ID and no server hash. On a computer whose Happy Agent is too old to report an ID, events use the install ID and no hash.
+
+  Because the install ID stays the same, PostHog can see which accounts are used on the same device.
+- **Never sent:** message content, prompts, code, file names or paths, names, emails, and project, bot or account names.
+- **Location:** analytics events don't include your location, and we don't use your IP address for location in analytics. (PostHog receives the IP of each request.) Happy Cloud does estimate your location, separately from analytics: see "Location and Device Settings (Happy Cloud)" below.
+- **Turn it off** in Settings at any time. Turning it off stops sending at once and deletes the install ID.
+- **Happy Agent**, the program that runs agents on your computer, sends no analytics.
+
+### Location and Device Settings (Happy Cloud)
+This applies when you use a Happy Cloud server. It is not end-to-end encrypted.
+
+- **Device settings:** for each device you use, the server keeps its type (phone, tablet, computer or browser), time zone, languages, date and clock format, and when you last used it.
+- **Estimated location:** the server keeps an approximate location for each device: country, region, city and coordinates. Cloudflare, which carries traffic to Happy Cloud, estimates it from your IP address. It can be wrong, for example when you use a VPN. We don't store your IP address with it. This happens automatically, and there is no setting to turn it off.
+- **Device location (optional):** if you turn on "Share device location", the app also sends the approximate location your device reports, with how accurate it is. It is off by default and set separately for each device and server. The app asks for approximate location only, reads it once when you turn it on and again when you open the app if the last reading is more than 15 minutes old, and never reads it in the background.
+- **Latest only:** a new location replaces the last one. We don't keep a history of where you have been.
+- **What people on your server see:** your profile shows them your local time, languages, the type of device you last used and when. They see your city, region and country only if you turn on "Show my location on my profile", which is off by default. Your profile never shows them coordinates.
+- **What artifacts and Spaces see:** a page you open in Happy can read your own device settings and location, including coordinates. What it does with them is up to the page, which may save them where other people on your server can see them.
+- **What agents see:** agents are told your time zone, languages and date and clock format. They are not told your location, with one exception: when you set up Happy Cloud, the onboarding agent is told the country, region and city estimated from your IP address, and that stays with your onboarding chat.
 
 ### Subscription Management (Revenue Cat)
 - **Random Purchase ID**: The iOS and Android apps manage the voice subscription with RevenueCat under a random ID created on your phone when the app is installed. It is not your Happy account ID or your email, and it is never sent to Happy's server.
 - **Shared Through the Store**: When you subscribe, the app writes this ID onto the purchase in the App Store or Google Play, so your other phones signed in to the same Apple ID or Google account read it from the store and use the same subscription without restoring it.
 - **What RevenueCat Receives**: That ID, the store's purchase receipts, and what you bought. It learns nothing about your Happy account, sessions, or content.
-- **Data Separation**: The purchase ID is not linked to your Happy account or to the pseudonymous analytics ID sent to PostHog, and it is never sent to PostHog - we cannot match Revenue Cat data with PostHog analytics
+- **Data Separation**: The purchase ID is not linked to your Happy account or to the analytics IDs sent to PostHog, and it is never sent to PostHog - we cannot match Revenue Cat data with PostHog analytics
 
 ### Voice (Optional)
 When you turn on voice, your device connects to ElevenLabs to provide the voice agent. Native apps use the ElevenLabs SDK with a LiveKit/WebRTC media connection; the web client uses the ElevenLabs web SDK over WebSocket.
@@ -50,7 +66,7 @@ When you turn on voice, your device connects to ElevenLabs to provide the voice 
 ## What We Don't Collect
 - Your actual code or conversation content sent through Happy's encrypted synchronization service (we can't decrypt it). This does not include voice audio or context you choose to send directly to ElevenLabs during an active voice session.
 - Personal information contained in encrypted messages, because we cannot decrypt those messages. If you use voice, ElevenLabs may receive personal information that you include in voice audio or context.
-- Your precise location. The approximate location PostHog estimates from your IP address is described under "Analytics" above.
+- Your precise location, your location in the background, or a history of your locations. Happy Cloud does keep your latest approximate location (see "Location and Device Settings (Happy Cloud)" above).
 
 ## How We Use Data
 
@@ -64,6 +80,12 @@ When you turn on voice, your device connects to ElevenLabs to provide the voice 
 - Device IDs enable secure pairing between your devices
 - Session IDs track your Claude Code terminal sessions for synchronization
 - Push notification tokens are stored to enable notifications through Expo's service
+
+### Location and Device Settings
+- Time zone, languages and formats are used to show times and dates correctly and to tell your agents how you read them
+- Location is used to show where you are on your profile and to let artifacts and Spaces you open adapt to where you are
+- The country, region and city estimated from your IP address help the onboarding agent set you up
+- We don't use your location for advertising or tracking
 
 ### Push Notifications
 Push notifications are sent directly from your devices to each other, not from our backend. This means:
@@ -86,6 +108,9 @@ The optional voice feature is an exception to the encrypted synchronization mode
 
 - Encrypted messages are retained indefinitely until you delete them
 - Metadata is retained for system functionality
+- Turning off "Share device location", or taking away the app's location permission, deletes that device's own location from the server the next time the app can reach it. The estimate from your IP address stays.
+- Leaving a Happy Cloud server deletes your devices' locations there
+- A device you haven't used for 30 days, with its location, is no longer shown or used. Its record is deleted the next time another of your devices reports its settings.
 - Deleted data is permanently removed from our servers within 30 days
 - Voice audio, voice-session context, and voice-usage records processed or retained by ElevenLabs are subject to ElevenLabs' own practices and privacy policy; they are not stored as Happy encrypted synchronization data.
 
@@ -102,6 +127,7 @@ You have the right to:
 We share data with service providers only as needed to provide the features described in this policy:
 
 - **Expo**: push notification delivery
+- **Cloudflare**: carries traffic to Happy Cloud and estimates location from your IP address
 - **PostHog**: the usage analytics described above
 - **RevenueCat**: subscription management
 - **ElevenLabs**: the optional voice-agent service and voice-usage measurement. On native apps, voice media uses ElevenLabs' LiveKit/WebRTC transport; the web client uses ElevenLabs' WebSocket-based SDK.

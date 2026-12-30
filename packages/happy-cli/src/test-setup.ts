@@ -54,13 +54,18 @@ function runBuildStep(args: string[]): void {
 
 export async function setup() {
     process.env.VITEST_POOL_TIMEOUT = '60000'
-    process.env.HAPPY_RUN_SANDBOX_NETWORK_TESTS = '1'
+    process.env.HAPPY_RUN_SANDBOX_NETWORK_TESTS ??= '1'
+    process.env.CLAUDE_TMPDIR = process.env.TMPDIR
+
+    // Each Vitest project can run this setup. Build once before they start.
+    if (process.env.HAPPY_TEST_CLI_BUILT === '1') return
 
     const readers = await findDistReaders()
     if (readers?.length === 0) {
         // Nothing is reading dist, so take the clean build — it is the only one
         // that drops chunks orphaned by earlier builds.
         runBuildStep(['build'])
+        process.env.HAPPY_TEST_CLI_BUILT = '1'
         return
     }
 
@@ -73,6 +78,7 @@ export async function setup() {
     console.log(`[test-setup] Building in place without cleaning ${DIST_DIR} — ${reason}.`)
     runBuildStep(['exec', 'tsc', '--noEmit'])
     runBuildStep(['exec', 'pkgroll'])
+    process.env.HAPPY_TEST_CLI_BUILT = '1'
 }
 
 export async function teardown() {

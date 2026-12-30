@@ -32,7 +32,9 @@ import com.slopus.happy.ui.components.StackHeader
 import com.slopus.happy.ui.components.StatePage
 import com.slopus.happy.ui.components.TopBar
 import com.slopus.happy.ui.connect.ConnectFlow
-import com.slopus.happy.ui.connection.LocalCloudConnect
+import com.slopus.happy.ui.connect.DeepLink
+import com.slopus.happy.ui.connect.DeepLinks
+import com.slopus.happy.ui.connection.LocalConnect
 import com.slopus.happy.ui.home.AccountMenuButton
 import com.slopus.happy.ui.home.rememberAccountMenu
 import com.slopus.happy.ui.rememberHomeAccountSwitch
@@ -52,15 +54,15 @@ object UnlockFailedTags {
  * and no other account can open in its place ([AppGraph.locked]): in the
  * first screen's place, which would look like being signed out. The
  * account menu stays at the top (switching, Add, Happy Cloud), and under
- * the account's actions ([UnlockActions]) Add account goes where the first
- * screen's Local Happy does, with Use Happy Cloud while Happy Cloud is
+ * the account's actions ([UnlockActions]) Add account goes where the account
+ * menu's does, with Use Happy Cloud, its sign-in, while Happy Cloud is
  * offered. [unlocking] holds the Retry spinning; a connection [add] makes,
  * everything.
  */
 @Composable
 fun UnlockFailed(graph: AppGraph, nav: NavHostController, add: ConnectFlow, locked: LockedAccount, unlocking: Boolean) {
     ReportDrawn()
-    val cloud = LocalCloudConnect.current
+    val connect = LocalConnect.current
     Column(Modifier.fillMaxSize().background(HappyTheme.colors.surface).windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
         TopBar(
             navigationIcon = { AccountMenuButton(rememberAccountMenu(graph), rememberHomeAccountSwitch(graph)) },
@@ -72,8 +74,14 @@ fun UnlockFailed(graph: AppGraph, nav: NavHostController, add: ConnectFlow, lock
             locked = locked,
             busy = unlocking || add.isLoading,
             more = listOfNotNull(
-                stringResource(R.string.account_unlock_failed_add) to { nav.navigate(InstallDesktopRoute) },
-                cloud?.let { stringResource(R.string.start_cloud) to it },
+                stringResource(R.string.account_unlock_failed_add) to {
+                    com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.AccountAdd)
+                    connect?.invoke()
+                    Unit
+                },
+                graph.cloudAccount?.let {
+                    stringResource(R.string.start_cloud) to { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.WelcomeHappyCloud); DeepLinks.offer(DeepLink.CloudServers) }
+                },
             ),
         )
     }
@@ -112,22 +120,26 @@ private fun UnlockActions(graph: AppGraph, nav: NavHostController, locked: Locke
         body = stringResource(if (permanent) R.string.account_unlock_failed_body_permanent else R.string.account_unlock_failed_body),
         icon = Ionicon.LockClosedOutline,
         action = if (permanent) {
-            stringResource(R.string.account_unlock_failed_restore) to { nav.navigate(RestoreManualRoute) }
+            stringResource(R.string.account_unlock_failed_restore) to { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.WelcomeRestoreAccount); nav.navigate(RestoreManualRoute) }
         } else {
-            stringResource(R.string.common_retry) to { graph.retryUnlock(locked.id) }
+            stringResource(R.string.common_retry) to { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.UnlockRetry); graph.retryUnlock(locked.id) }
         },
-        secondary = more + listOfNotNull(if (permanent) stringResource(R.string.account_unlock_failed_remove) to { removing = true } else null),
+        secondary = more + listOfNotNull(if (permanent) stringResource(R.string.account_unlock_failed_remove) to { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.UnlockRemove); removing = true } else null),
         busy = busy,
         tag = UnlockFailedTags.PAGE,
     )
     if (removing) {
+        com.slopus.happy.analytics.OverlayShown(com.slopus.happy.analytics.Screen.AccountRemoveConfirm)
         HappyAlert(
             Alert(
                 title = stringResource(R.string.account_unlock_failed_remove_title),
                 message = stringResource(R.string.account_unlock_failed_remove_message),
                 buttons = listOf(
-                    AlertButton(stringResource(R.string.common_cancel)),
-                    AlertButton(stringResource(R.string.account_unlock_failed_remove_confirm), destructive = true) { graph.removeUnreadable(locked.id) },
+                    AlertButton(stringResource(R.string.common_cancel)) { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Cancel) },
+                    AlertButton(stringResource(R.string.account_unlock_failed_remove_confirm), destructive = true) {
+                        com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Confirm)
+                        graph.removeUnreadable(locked.id)
+                    },
                 ),
             ),
             onDismiss = { removing = false },

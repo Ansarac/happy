@@ -3,6 +3,23 @@ import HappyLayout
 import XCTest
 
 final class BrowserLayoutTests: XCTestCase {
+    func testSpaceBackAndUnobstructedContentInsets() {
+        let portrait = SpacePageLayout(width: 402, safe: .init(top: 62, bottom: 34), rightToLeft: false)
+        XCTAssertEqual(portrait.back, CGRect(x: 16, y: 70, width: 44, height: 44))
+        XCTAssertEqual(portrait.insets, LayoutInsets(top: 122, bottom: 34))
+        let landscape = SpacePageLayout(width: 874, safe: .init(top: -1, left: 42, bottom: 20, right: 62), rightToLeft: true)
+        XCTAssertEqual(landscape.back, CGRect(x: 752, y: 8, width: 44, height: 44))
+        XCTAssertEqual(landscape.insets, LayoutInsets(top: 60, left: 42, bottom: 20, right: 62))
+    }
+
+    func testSpaceActionsAndViewersSitAtTheOtherEndLevelWithBack() {
+        let portrait = SpacePageLayout(width: 402, safe: .init(top: 62, bottom: 34), rightToLeft: false)
+        XCTAssertEqual(portrait.actions, CGRect(x: 342, y: 70, width: 44, height: 44))
+        XCTAssertEqual(portrait.viewers, CGRect(x: 246, y: 74, width: 88, height: 36))
+        let landscape = SpacePageLayout(width: 874, safe: .init(top: -1, left: 42, bottom: 20, right: 62), rightToLeft: true)
+        XCTAssertEqual(landscape.actions, CGRect(x: 58, y: 8, width: 44, height: 44))
+        XCTAssertEqual(landscape.viewers, CGRect(x: 110, y: 12, width: 88, height: 36))
+    }
     func testPageRunsUnderTheHeaderToTheBottomEdge() {
         let result = BrowserLayout(size: CGSize(width: 402, height: 874), top: 116)
         XCTAssertEqual(result.web, CGRect(x: 0, y: 0, width: 402, height: 874))
@@ -70,5 +87,16 @@ final class BrowserLayoutTests: XCTestCase {
         XCTAssertEqual(result.title, CGRect(x: 32, y: 277.5, width: 256, height: 25))
         XCTAssertEqual(result.message, CGRect(x: 32, y: 302.5, width: 256, height: 0))
         XCTAssertEqual(result.button, CGRect(x: 32, y: 326.5, width: 256, height: 48))
+    }
+
+    func testWaitingWordsSitUnderTheLoadingSpinner() {
+        let words = Measurable.fixed(width: 150, height: 20)
+        let phone = ConnectionWaitLayout(size: CGSize(width: 402, height: 874), insets: LayoutInsets(top: 116, bottom: 34), text: words)
+        XCTAssertEqual(phone.spinner, CGRect(x: 191, y: 468, width: 20, height: 20))
+        XCTAssertEqual(phone.spinner, ArtifactMediaLayout.spinner(size: CGSize(width: 402, height: 874), safeArea: LayoutInsets(top: 116, bottom: 34)))
+        XCTAssertEqual(phone.text, CGRect(x: 41, y: 500, width: 320, height: 20))
+        let side = ConnectionWaitLayout(size: CGSize(width: 320, height: 568), insets: LayoutInsets(top: 64, left: 40), text: words)
+        XCTAssertEqual(side.spinner.midX, 180)
+        XCTAssertEqual(side.text, CGRect(x: 72, y: 338, width: 216, height: 20))
     }
 }

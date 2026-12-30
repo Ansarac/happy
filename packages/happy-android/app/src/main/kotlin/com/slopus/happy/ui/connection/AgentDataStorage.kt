@@ -24,6 +24,7 @@ import com.slopus.happy.ui.components.AlertButton
 import com.slopus.happy.ui.components.HappyAlert
 import com.slopus.happy.ui.components.Ionicon
 import com.slopus.happy.ui.page
+import com.slopus.happy.ui.clienttools.clientToolSettingsRoutes
 import com.slopus.happy.ui.settings.SettingsCard
 import com.slopus.happy.ui.settings.SettingsEntry
 import com.slopus.happy.ui.settings.SettingsSection
@@ -42,6 +43,8 @@ import kotlinx.serialization.Serializable
 internal fun NavGraphBuilder.dataStorageRoutes(graph: AppGraph, nav: NavHostController) {
     connectionDiagnosticsRoutes(graph, nav)
     privacyRoutes(graph, nav)
+    clientToolSettingsRoutes(graph, nav)
+    locationSettingsRoutes(graph, nav)
     page<LegacyDataStorageRoute> {
         val auth by graph.auth.state.collectAsStateWithLifecycle()
         val open by graph.openAccount.collectAsStateWithLifecycle()
@@ -139,6 +142,7 @@ fun DataStorageScreen(
             ),
             SettingsEntry(
                 id = DataStorageTags.CLEAR,
+                control = com.slopus.happy.analytics.Control.DataClearCache,
                 title = stringResource(R.string.data_storage_clear_media),
                 destructive = true,
                 chevron = false,
@@ -162,6 +166,7 @@ fun DataStorageScreen(
                     title = stringResource(title),
                     icon = { SettingsTile(icon, tile) },
                     toggle = rule.enabled,
+                    control = com.slopus.happy.analytics.Control.SettingAutoDownload,
                     onToggle = { on -> onRules(rules.with(kind, rule.copy(enabled = on))) },
                     toggleTag = DataStorageTags.switch(kind),
                     chevron = false,
@@ -181,6 +186,7 @@ fun DataStorageScreen(
         onConnection?.let { open ->
             SettingsCard(SettingsSection(listOf(SettingsEntry(
                 id = ConnectionPageTags.ROW,
+                target = com.slopus.happy.analytics.Screen.SettingsConnection,
                 title = stringResource(R.string.connection_title),
                 icon = { SettingsTile(Ionicon.GlobeOutline, SettingsTiles.blue) },
                 onClick = open,
@@ -214,6 +220,7 @@ fun MediaLimitScreen(limit: Long, onSelect: (Long) -> Unit, onBack: () -> Unit) 
                 title = MediaSizeText.size(bytes),
                 checked = bytes == limit,
                 chevron = false,
+                control = com.slopus.happy.analytics.Control.SettingAutoDownload,
                 onClick = { onSelect(bytes) },
             )
         }))

@@ -71,7 +71,7 @@ final class ComposerSuggestionListView: UIView {
         scrollView.delaysContentTouches = false
         surface.addSubview(scrollView)
         applyAppearance()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.applyAppearance()
         }
     }
@@ -182,6 +182,8 @@ final class ComposerSuggestionRowView: UIControl {
     private let picture = MarkPicture()
     /// A person without a picture wears their placeholder.
     private let placeholder = AvatarPlaceholderSlot()
+    /// The writer's own agent's face, whichever kind of picture it has.
+    private var agentFace: FeedFaceView?
     weak var images: Images?
 
     var suggestion: ComposerSuggestion? {
@@ -217,7 +219,7 @@ final class ComposerSuggestionRowView: UIControl {
         pictureView.layer.cornerRadius = ComposerSuggestionRowLayout.Metrics.iconSize / 2
         isAccessibilityElement = true
         accessibilityTraits = .button
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             self.applyContent()
         }
         registerForTraitChanges(UIView.textSizeTraits) { (self: Self, _) in
@@ -264,6 +266,10 @@ final class ComposerSuggestionRowView: UIControl {
         iconCircle.backgroundColor = UIColor(Palette.surfaceHigh)
         // Only a person without a picture wears a placeholder.
         if case .person(let user) = suggestion?.kind, user.photo?.thumbhash == nil {} else { placeholder.cancel() }
+        agentFace?.removeFromSuperview()
+        agentFace = nil
+        // Only a public channel's "#" sits centred in the circle.
+        pictureView.contentMode = .scaleAspectFill
         switch suggestion?.kind {
         case .command(let name, let description):
             nameLabel.attributedText = style(TextStyles.suggestionCommand).attributedString("/\(name)", color: UIColor(Palette.text))
@@ -318,6 +324,58 @@ final class ComposerSuggestionRowView: UIControl {
             tagLabel.isHidden = true
             showPerson(user)
             accessibilityLabel = [user.name, user.role ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        case .happy(let agent):
+            // The writer's own agent: the Chief of Staff's name and picture, "Your agent" beside it.
+            nameLabel.attributedText = style(TextStyles.suggestionCommand).attributedString(agent.name, color: UIColor(Palette.text), lineBreakMode: .byTruncatingTail)
+            detailLabel.attributedText = style(TextStyles.suggestionDescription).attributedString(Strings.Messaging.yourAgent, color: UIColor(Palette.textSecondary),
+                                                                                                  lineBreakMode: .byTruncatingTail)
+            nameLabel.isHidden = false
+            detailLabel.isHidden = false
+            iconCircle.isHidden = false
+            iconView.isHidden = true
+            tagLabel.isHidden = true
+            showPicture(nil)
+            let side = ComposerSuggestionRowLayout.Metrics.iconSize
+            let face = FeedFaceView(face: .mark(agent.mark, round: true), radius: side / 2, ringed: false, side: side, images: images)
+            addSubview(face)
+            agentFace = face
+            accessibilityLabel = agent.name + ", " + Strings.Messaging.yourAgent
+        case .channel:
+            // Everyone: a people glyph, what it does under it.
+            nameLabel.attributedText = style(TextStyles.suggestionCommand).attributedString(MessagingRules.channelToken, color: UIColor(Palette.text), lineBreakMode: .byTruncatingTail)
+            detailLabel.attributedText = style(TextStyles.suggestionDescription).attributedString(Strings.Messaging.notifyChannel, color: UIColor(Palette.textSecondary),
+                                                                                                  lineBreakMode: .byTruncatingTail)
+            iconView.icon = .ionicons("people-outline")
+            nameLabel.isHidden = false
+            detailLabel.isHidden = false
+            iconCircle.isHidden = false
+            iconView.isHidden = false
+            tagLabel.isHidden = true
+            showPicture(nil)
+            accessibilityLabel = MessagingRules.channelToken + ", " + Strings.Messaging.notifyChannel
+        case .place(let place):
+            let detail = Self.detail(place)
+            // A channel reads as "#name"; anything else by its name, as a person's row does.
+            let title = if case .channel = place.kind { place.token } else { place.name }
+            nameLabel.attributedText = style(TextStyles.suggestionCommand).attributedString(title, color: UIColor(Palette.text), lineBreakMode: .byTruncatingTail)
+            detailLabel.attributedText = style(TextStyles.suggestionDescription).attributedString(detail, color: UIColor(Palette.textSecondary), lineBreakMode: .byTruncatingTail)
+            nameLabel.isHidden = false
+            detailLabel.isHidden = false
+            iconCircle.isHidden = false
+            tagLabel.isHidden = true
+            showPicture(nil)
+            if case .channel(let closed) = place.kind, !closed {
+                // A public channel wears its "#", as its row at home does.
+                iconView.isHidden = true
+                pictureView.isHidden = false
+                pictureView.tintColor = UIColor(Palette.textSecondary)
+                pictureView.contentMode = .center
+                pictureView.image = UIImage.hashGlyph(size: ComposerSuggestionRowLayout.Metrics.iconGlyphSize)
+            } else {
+                iconView.icon = Self.glyph(place.kind)
+                iconView.isHidden = false
+            }
+            accessibilityLabel = title + ", " + detail
         case nil:
             break
         }
@@ -336,6 +394,38 @@ final class ComposerSuggestionRowView: UIControl {
         pictureView.image = nil
         placeholder.show(seed: user.id, side: ComposerSuggestionRowLayout.Metrics.iconSize) { [weak self] image in
             self?.pictureView.image = image
+        }
+    }
+
+    /// What a place's row says under its name: a channel's topic, else
+    /// what kind of place it is.
+    static func detail(_ place: MentionPlace) -> String {
+        switch place.kind {
+        case .surface(let type): Search.surfaceTypeLabel(type)
+        case .vault: L.native_searchShown_vault
+        case .bot: L.native_searchShown_bot
+        case .task: L.native_searchShown_task
+        case .chat: place.detail ?? L.native_searchShown_agent
+        case .automaton: L.native_searchShown_automaton
+        case .artifact(let type): Search.artifactTypeLabel(type)
+        case .space: L.native_searchShown_space
+        case .channel: place.detail ?? L.native_searchShown_channel
+        }
+    }
+
+    /// A place's mark: a private channel's lock, a bot's chip, a task's box,
+    /// a chat's bubbles, an automaton's timer, an artifact's page, a Space's cube.
+    static func glyph(_ kind: MentionPlace.Kind) -> Icon {
+        switch kind {
+        case .vault: .ionicons("lock-closed-outline")
+        case .surface(let type): type == "vault" ? .ionicons("lock-closed-outline") : .ionicons("layers-outline")
+        case .bot: .ionicons("hardware-chip-outline")
+        case .task: .ionicons("checkbox-outline")
+        case .chat: .ionicons("chatbubbles-outline")
+        case .automaton: .ionicons("timer-outline")
+        case .artifact: .ionicons("document-text-outline")
+        case .space: .ionicons("cube-outline")
+        case .channel: .ionicons("lock-closed")
         }
     }
 
@@ -410,6 +500,19 @@ final class ComposerSuggestionRowView: UIControl {
                 input: .person(name: natural(nameLabel), role: user.role == nil ? nil : natural(detailLabel))
             )
             iconCircle.setLayoutFrame(layout.icon ?? .zero)
+            pictureView.setLayoutFrame(layout.icon ?? .zero)
+            nameLabel.setLayoutFrame(layout.name ?? .zero)
+            detailLabel.setLayoutFrame(layout.description ?? .zero)
+        case .happy:
+            let layout = ComposerSuggestionRowLayout(width: bounds.width, input: .person(name: natural(nameLabel), role: natural(detailLabel)))
+            iconCircle.setLayoutFrame(layout.icon ?? .zero)
+            agentFace?.setLayoutFrame(layout.icon ?? .zero)
+            nameLabel.setLayoutFrame(layout.name ?? .zero)
+            detailLabel.setLayoutFrame(layout.description ?? .zero)
+        case .channel, .place:
+            let layout = ComposerSuggestionRowLayout(width: bounds.width, input: .agentCommand(name: natural(nameLabel), description: natural(detailLabel), label: nil))
+            iconCircle.setLayoutFrame(layout.icon ?? .zero)
+            iconView.setLayoutFrame(layout.iconGlyph ?? .zero)
             pictureView.setLayoutFrame(layout.icon ?? .zero)
             nameLabel.setLayoutFrame(layout.name ?? .zero)
             detailLabel.setLayoutFrame(layout.description ?? .zero)

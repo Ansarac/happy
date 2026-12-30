@@ -86,8 +86,8 @@ class ComputeScreenTest {
         rule.onNodeWithText("GPU box, CUDA 12.4").assertExists()
         rule.onNodeWithText("mini.local · macOS aarch64").assertExists()
         val row = rule.node(ComputeTags.computer("n1"))
-        // 16dp margins and the settings card's one-physical-pixel border on each side.
-        assertDp("computer row width", (379 - 2f / rule.density.density).dp, row.bounds.width)
+        // 16dp margins on each side.
+        assertDp("computer row width", 379.dp, row.bounds.width)
         rule.onNodeWithTag(ComputeTags.computer("n3")).performScrollTo().performClick()
         assertEquals(listOf("n3"), opened)
     }
@@ -194,6 +194,27 @@ class ComputeScreenTest {
         rule.onAllNodesWithTag(ComputeTags.remove("a3")).assertCountEquals(0)
         rule.onAllNodesWithTag(ComputeTags.MORE).assertCountEquals(0)
         rule.onNodeWithTag(ComputeTags.CONCURRENCY).performScrollTo().assertExists()
+    }
+
+    @Test
+    fun anUnlimitedComputerCountsItsAgentsAndIsNeverFull() {
+        val unlimited = shared.copy(concurrency = null, maxConcurrency = null)
+        rule.setHappyContent { ComputeScreen(loaded(unlimited), ComputeRole.Manage, ComputePending(), null, ComputeActions(), {}) }
+        rule.onNodeWithText("2 agents").assertExists()
+        rule.onNodeWithText("Online").assertExists()
+        rule.onAllNodesWithText("Full").assertCountEquals(0)
+    }
+
+    @Test
+    fun anUnlimitedComputerSaysSoInPlaceOfAStepper() {
+        val unlimited = mine.copy(concurrency = null, maxConcurrency = null)
+        rule.setHappyContent { ComputerScreen(loaded(unlimited), "n4", ComputeRole.Use, ComputerPending(), null, ComputerActions(), {}) }
+        rule.onNodeWithText("1 AGENT").assertExists()
+        rule.onNodeWithTag(ComputeTags.remove("a5")).assertExists()
+        rule.onNodeWithText("Unlimited").performScrollTo().assertExists()
+        rule.onNodeWithText("This computer takes any number of agents at the same time.").assertExists()
+        rule.onAllNodesWithTag(ComputeTags.MORE).assertCountEquals(0)
+        rule.onAllNodesWithTag(ComputeTags.FEWER).assertCountEquals(0)
     }
 
     @Test
@@ -322,5 +343,19 @@ class ComputeScreenTest {
         rule.setHappyContent { ComputerAddScreen(install(ComputeAccess.Private, expiresAt = 1), ComputeRole.Use, {}, {}, {}) }
         rule.onAllNodesWithTag(ComputeTags.command("unix")).assertCountEquals(0)
         rule.onAllNodesWithText("Copy").assertCountEquals(0)
+    }
+
+    /** Its name is changed by whoever manages compute or owns it; greyed for a member who only uses it. */
+    @Test
+    fun aComputersEditIsGreyedForWhoeverMayNotManageIt() {
+        val edited = mutableListOf<String>()
+        var on by androidx.compose.runtime.mutableStateOf(shared to ComputeRole.Manage)
+        rule.setHappyContent { ComputerScreen(loaded(on.first), on.first.id, on.second, ComputerPending(), null, ComputerActions(onEdit = { edited += it.id }), {}) }
+        rule.onNodeWithTag(ComputeTags.EDIT).assertIsEnabled().performClick()
+        rule.runOnIdle { on = mine to ComputeRole.Use }
+        rule.onNodeWithTag(ComputeTags.EDIT).assertIsEnabled().performClick()
+        assertEquals(listOf("n1", "n4"), edited)
+        rule.runOnIdle { on = shared to ComputeRole.Use }
+        rule.onNodeWithTag(ComputeTags.EDIT).assertIsNotEnabled()
     }
 }

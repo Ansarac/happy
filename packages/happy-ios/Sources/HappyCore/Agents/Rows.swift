@@ -53,16 +53,11 @@ public struct Places: Equatable, Sendable {
     var chiefOfStaffAgentId: String? {
         bots.first { $0.systemKey == Self.happyBotKey && ($0.status ?? "active") == "active" }?.agent?.id
     }
+}
 
-    /// The system key of each person's own Joy, which Happy Cloud shows as
-    /// "Your Joy".
-    static let joyBotKey = "joy"
-
-    /// The person's own Joy's conversation, where onboarding ends for
-    /// someone who joined a server.
-    var joyAgentId: String? {
-        bots.first { $0.systemKey == Self.joyBotKey && ($0.status ?? "active") == "active" }?.agent?.id
-    }
+/// What a section heading's "+" makes (`Row.add`).
+public enum SectionAdd: String, Equatable, Sendable {
+    case bot, task, channel, directMessage
 }
 
 /// One drawn row of the V2 sidebar, as `happyAgentSpacesItems` makes
@@ -73,10 +68,18 @@ public struct Row: Equatable, Sendable, Identifiable {
         case search, create, section, separator, widget, space, session
         /// Not the document's: a quick action or a setting search found.
         case result
+        /// The new sidebar's icons or avatars widget: its items as a grid of
+        /// tiles (`tiles`), one row for all of them (`SidebarArrangementRows`).
+        case tiles
+        /// A widget's live card (`widget`), in a list widget or the recents.
+        case card
+        /// Two items the person split on desktop, as the halves of one row
+        /// (`tiles`, leading first), each opening on its own.
+        case split
     }
 
     /// The mark in a row's leading lane.
-    public enum Mark: Equatable, Sendable {
+    public enum Mark: Codable, Equatable, Sendable {
         /// No mark and no lane: the label starts where the mark would.
         case none
         /// The Chief of Staff without a picture of its own: its own picture
@@ -88,6 +91,15 @@ public struct Row: Equatable, Sendable, Identifiable {
         case clay(String)
         /// A picture read from the daemon, drawn as a rounded square.
         case image(path: String, thumbhash: String?)
+        /// An icon (`capabilities.entityIcons`), a catalog one or a custom
+        /// one, read from `path` as the server renders it (its margin baked
+        /// in), drawn over the whole of a tile tinted with its own colour
+        /// (`face`), as a glyph's tile is; art and an emoji the same, on a
+        /// neutral tile. The tile is its placeholder; it has no thumbhash.
+        case icon(path: String, face: EntityFace)
+
+        /// A built-in icon, drawn inset on its tinted tile.
+        public var isIcon: Bool { if case .icon = self { true } else { false } }
         /// A bot, task or agent with no picture or icon of its own: the
         /// placeholder its ID picks (`AvatarPlaceholder`), drawn as a
         /// picture is.
@@ -121,15 +133,21 @@ public struct Row: Equatable, Sendable, Identifiable {
     public var collapsed: Bool?
     /// Happy's own row, which never goes under another.
     public var isHappy: Bool
+    /// Whom an agent writes for, including in a shared task.
+    public var forwardOwnerUserId: String?
     /// Where the row opens: its conversation and the workspace it runs in.
     public var agentId: String?
     public var workspaceId: String?
     public var spaceId: String?
-    /// `task`, `bot`, `surface` or `agent` for a space's row.
+    /// `task`, `bot`, `vault`, `surface` or `agent` for a space's row.
     public var targetKind: String?
+    /// A Happy Agent's Surface or a cluster's vault: a row with a screen of
+    /// its own (`surfaceType`), not a conversation.
+    public var isSurface: Bool { targetKind == "surface" || targetKind == "vault" }
     /// New work nobody named yet, which "Close new work" may close.
     public var isUntouchedSeedling: Bool
-    /// The task or bot the row stands for, and whether the person may archive it.
+    /// The task or bot the row stands for, and whether the person may archive
+    /// it: a bot, or a task they own.
     public var targetId: String?
     public var canArchive = false
     /// The row's conversation's subtasks as they nest, which "Show subtasks"
@@ -141,23 +159,132 @@ public struct Row: Equatable, Sendable, Identifiable {
     public var surfaceType: String?
     /// The artifact a Surface kept for one opens (desktop's `surfaceTargetOpen`).
     public var artifactId: String?
+    /// A Space the user opened on this account, in its last chosen scope.
+    public var openSpace: SpaceApp.Opened?
     /// When the conversation last did something (ms since 1970, to the
     /// minute): what search's recent conversations are ordered by.
     public var activityTime: Double?
     public var lineChanges: GitLineChanges?
     /// A muted bot's, or under one: drawn with no status or dot.
     public var muted = false
-    /// A shared bot's (`BotKind.shared`): last of the first group, with
-    /// Activity and Artifacts, never among the bots, and never moved.
-    public var sharedBot = false
     /// A bot whose name, picture and instructions the person may change
     /// (its `editable`).
     public var editable = false
+    /// A bot the person may rename and whose picture they may change or
+    /// remove (its `canRename`), even where its instructions are not theirs.
+    public var canRename = false
+    /// The server's word on whether the person may change it
+    /// (`capabilities.entityCanEdit`): a task's or channel's name and
+    /// avatar, a bot's or automaton's picture; nil from an older server.
+    public var canEdit: Bool?
+    /// A task's or channel's mark is an icon of its own
+    /// (`capabilities.entityAvatars`), which Remove Icon takes away.
+    public var ownIcon = false
+    /// The server's built-in icon it wears, if it does
+    /// (`capabilities.entityIcons`): the picker starts from it.
+    public var builtInIcon: EntityIcon?
+    /// The colour of the custom icon it wears, if it does: the picker
+    /// re-tints it.
+    public var customIconColor: String?
+    /// What the picker starts from: the catalog icon, art or emoji it wears.
+    public var avatarPick: EntityPick?
+    /// A channel's row, not a DM's, whether it wears the hash, the lock or
+    /// an icon of its own.
+    public var isChannel = false
+    /// A channel's members, as the server counted them; nil where it didn't.
+    public var memberCount: Int?
+    /// A channel the person is an admin of, who may change its icon.
+    public var channelAdmin = false
     /// A count at the row's end, as iOS's lists show one (the Feed's unread
     /// entries); nil for none.
     public var count: Int?
+    /// A subtask's row, under its task or bot: its unread stands out only
+    /// where the person asked for it (`HomeSnapshot.quietingSubtasks`).
+    public var isSubtask = false
+    /// What a link's row opens (`SidebarPlacedItems.linkKind`).
+    public var link: PlaceLink?
     /// A line under the title: what a search found in the content.
     public var detail: String?
+    /// GenUI Forms waiting in the row's conversation: its label goes on
+    /// the detail line, its count in a capsule at the row's end.
+    public var formAlert: FormSummary?
+    /// A task's row on a server that orders tasks by activity (`Recent`):
+    /// the server's order, not one a finger sets.
+    public var inRecent = false
+    /// A draft task, nobody else's to see until its first message: the row
+    /// says "Draft" where a count would stand.
+    public var isDraft = false
+    /// The label is a placeholder, not a name: a draft task with none yet
+    /// says "New Tab", in italic and muted, until it has one.
+    public var isPlaceholder = false
+    /// The document or todo list the task is (`ServerDocument`): it opens
+    /// that, with its conversation beside it. Nil for a plain task, one of a
+    /// kind this app doesn't know among them.
+    public var about: ServerDocument.Ref?
+    /// A private task, its owner's alone for good (`private`).
+    public var isPrivate = false
+    /// A private task's self-destruct time (ms); nil for no timer.
+    public var selfDestructAt: Double?
+    /// A channel's or DM's unread messages (`MessagingRules.badge`): a count
+    /// at the row's end, or a dot in its trailing square.
+    public var badge: MessagingRules.Badge = .none
+    /// A section heading's "+": what it makes in its section; nil for none.
+    public var add: SectionAdd?
+    /// Unread mentions of the person: in a channel, a DM or an agent
+    /// conversation.
+    public var mentions = 0
+    /// Where a tap opens while the person is mentioned: the oldest unread
+    /// mention's conversation (a subtask's, for a task; none for a
+    /// channel's, which is its own) and message.
+    public var mentionAt: MentionAt?
+    /// A Space or an automaton someone shared with the person, listed in
+    /// Recent (`Shares`): new until opened, with who shared it.
+    public var share: Shares.Entry?
+    /// The name of whoever shared it, as the team directory has it; nil
+    /// while unknown.
+    public var sharedByName: String?
+    /// A widget's row (`WidgetRows`): the widget whose live card it draws.
+    public var widget: Widget?
+    public struct MentionAt: Equatable, Sendable {
+        public var agentId: String?
+        public var messageId: String
+        public init(agentId: String?, messageId: String) {
+            self.agentId = agentId
+            self.messageId = messageId
+        }
+    }
+
+    /// Where the row stands in the new sidebar's shown space
+    /// (`SidebarArrangementRows`); nil outside it, and for a nested row.
+    public var arranged: Arranged?
+    public struct Arranged: Equatable, Sendable {
+        /// The item it stands for (`bot:<id>` …); nil for a widget's own
+        /// row: its tiles, or its empty place (a folder's too).
+        public var item: String?
+        /// The widget it is pinned in; nil in the recents or a folder.
+        public var widgetId: String?
+        /// The server placed it there; false for one drawn on top of the
+        /// recents until the server does.
+        public var placed: Bool
+        /// The folder it stands in, under the folder's row; nil elsewhere.
+        public var folderId: String?
+        public init(item: String?, widgetId: String?, placed: Bool, folderId: String? = nil) {
+            self.item = item
+            self.widgetId = widgetId
+            self.placed = placed
+            self.folderId = folderId
+        }
+
+        /// Where it stands, as a carry names it: its folder's item, its
+        /// widget, or nil for the recents.
+        public var place: String? { folderId.map { "folder:\($0)" } ?? widgetId }
+    }
+    /// An icons widget's items, as the tiles of its one row (`Kind.tiles`);
+    /// a split's two halves (`Kind.split`).
+    public var tiles: [Row] = []
+    /// The tiles are an avatars widget's: drawn large, three to a line,
+    /// each its bot's picture over its name.
+    public var avatars = false
 
     public init(id: String, nodeId: String, kind: Kind, depth: Int = 0, label: String, mark: Mark = .none, status: Status = .none, unread: Bool = false, collapsed: Bool? = nil, isHappy: Bool = false, agentId: String? = nil, workspaceId: String? = nil, spaceId: String? = nil, targetKind: String? = nil, isUntouchedSeedling: Bool = false) {
         self.id = id
@@ -181,7 +308,7 @@ public struct Row: Equatable, Sendable, Identifiable {
 
     /// Something stands in the trailing square: a question, a wait, or a new
     /// row's dot.
-    public var hasTrailingMark: Bool { status != .working && (status == .waiting || status == .awaitingInput || isNew) }
+    public var hasTrailingMark: Bool { formAlert == nil && status != .working && (status == .waiting || status == .awaitingInput || isNew || badge == .dot) }
 }
 
 /// The document as the rows the sidebar draws.
@@ -304,10 +431,13 @@ public enum Rows {
     }
 
     /// A moment to its minute, so a change within the minute redraws nothing.
+    /// An automaton's glyph, in search and in Recent.
+    public static let automatonGlyph = "flash-outline"
+
     static func minute(_ ms: Double) -> Double { (ms / 60_000).rounded(.down) * 60_000 }
 
     static func sessionTree(_ agents: [AgentWire.Agent]) -> [SidebarDocumentEdits.SessionTree] {
-        agents.filter { $0.archivedAt == nil }.map { SidebarDocumentEdits.SessionTree(id: $0.id, children: sessionTree($0.subtasks ?? [])) }
+        agents.filter { !$0.isArchived }.map { SidebarDocumentEdits.SessionTree(id: $0.id, children: sessionTree($0.subtasks ?? [])) }
     }
 
     /// Whether showing `node`'s sessions would bring any, as
@@ -342,6 +472,7 @@ public enum Rows {
                 collapsed: children.isEmpty ? nil : !node.expanded,
                 agentId: agent.id, workspaceId: agent.workspaceId
             )
+            row.isSubtask = true
             row.activityTime = agent.activityAt.map(minute)
             // A subtask's own subtasks show and hide under it as a row's do.
             row.sessions = sessionTree(agent.subtasks ?? [])
@@ -363,6 +494,9 @@ public enum Rows {
     /// its glyph.
     static func mark(_ space: AgentWire.Space, places: Places) -> Row.Mark {
         if places.isHappy(space), places.bot(space.target.id)?.avatar == nil { return .happy }
+        // A bot in an icon of its own: its tinted tile, wherever it is drawn.
+        if space.target.kind == "bot", let bot = places.bot(space.target.id), bot.avatar?.face != nil,
+           let icon = AgentWire.Avatar.icon(bot.avatar, path: EntityIconTarget.bot(bot.id).path) { return icon }
         switch space.icon {
         case .seedling?: return .seedling(seed: space.id)
         case .library(let slug)? where ClayIcons.contains(slug): return .clay(slug)
@@ -378,17 +512,16 @@ public enum Rows {
         switch space.target.kind {
         case "surface":
             let surface = places.surface(space.target.id)
-            return .glyph(surfaceGlyph(surface?.type, access: surface?.access, policyVault: surface?.policyVault))
+            return .glyph(surfaceGlyph(surface?.type, access: surface?.access))
         case "task", "bot", "agent": return .placeholder(seed: space.target.id)
         default: return .glyph("agents")
         }
     }
 
     /// The glyph desktop's Create menu gives each kind of Surface; a vault
-    /// the person's role may not open, or the server's Policy vault, wears
-    /// a lock. The mark says nothing about whether its documents can be edited.
-    public static func surfaceGlyph(_ type: String?, access: String? = nil, policyVault: Bool? = nil) -> String {
-        if type == "vault", access == VaultAccess.Level.none.rawValue || policyVault == true { return lockGlyph }
+    /// the person's role may not open wears a lock.
+    public static func surfaceGlyph(_ type: String?, access: String? = nil) -> String {
+        if type == "vault", access == VaultAccess.Level.none.rawValue { return lockGlyph }
         return switch type {
         case "todo": "tasks"
         case "calendar": "calendar"
@@ -416,7 +549,7 @@ public enum Rows {
     /// scheduled wait is the low modifier, so a session waiting while its
     /// subtasks work is working.
     static func activity(_ agent: AgentWire.Agent) -> Row.Status {
-        let children = (agent.subtasks ?? []).filter { $0.archivedAt == nil }
+        let children = (agent.subtasks ?? []).filter { !$0.isArchived }
         let below = children.map(activity)
         if agent.pendingQuestionId != nil || below.contains(.awaitingInput) { return .awaitingInput }
         // The host's count takes in the subtasks; only hidden children need it.

@@ -10,8 +10,6 @@
     <string name="turn_failed_after">Ha fallat després de %1$s</string>
     <string name="turn_worked">Ha treballat</string>
     <string name="turn_worked_for">Ha treballat durant %1$s</string>
-    <string name="turn_copy_final">Copia el missatge final</string>
-    <string name="turn_final_copied">Missatge final copiat</string>
     <string name="turn_view_traces">Mostra les traces</string>
     <string name="turn_hide_traces">Amaga les traces</string>
     <plurals name="turn_tools">
@@ -81,13 +79,6 @@
     <string name="turn_tool_workflow">Flux de treball</string>
     <!-- A person's long message, cut at its first lines (iOS Strings.showFull); Show less is machine_launcher_show_less. -->
     <string name="conversation_show_full">Mostra-ho tot</string>
-    <!-- A code block's copy button in a Happy Agent chat, said by a screen reader (desktop CopyButton "Copy code"). -->
-    <string name="markdown_copy_code">Copia el codi</string>
-    <string name="agent_settings_completion_sound">So en acabar</string>
-    <string name="agent_settings_completion_sound_always">Sempre</string>
-    <string name="agent_settings_completion_sound_focused">Amb el focus</string>
-    <string name="agent_settings_completion_sound_never">Mai</string>
-    <string name="agent_settings_completion_sound_footer">Un so quan una conversa acaba. En aquest telèfon sona mentre aquesta connexió és oberta, així que «Amb el focus» és el mateix que «Sempre». Cada connexió guarda la teva tria, a tots els dispositius on la facis servir.</string>
     <string name="turn_kind_read">Lectura</string>
     <string name="turn_kind_edit">Edició</string>
     <string name="turn_kind_explore">Exploració</string>
@@ -105,4 +96,13 @@
     </plurals>
     <string name="agent_settings_group_tool_calls">Agrupa les crides a eines</string>
     <string name="agent_settings_group_tool_calls_footer">Una sèrie de crides a eines es mostra en una línia: la crida en curs mentre s\'executa i, després, què ha fet i quant ha trigat.</string>
+    <string name="agent_settings_highlight_subtasks">Destaca les subtasques no llegides</string>
+    <string name="agent_settings_highlight_subtasks_footer">La fila d’una subtasca a l’inici mostra el punt de no llegit, com la d’una tasca. Desactivat, només el mostren les tasques i els bots.</string>
+    <string name="agent_settings_show_thinking">Mostra el raonament</string>
+    <string name="agent_settings_show_thinking_footer">El raonament de l’agent es mostra com una cita sota «Pensant», sempre obert. Desactivat, els xats no el mostren.</string>
+    <string name="agent_settings_always_bubbles">Fes servir sempre bombolles</string>
+    <string name="agent_settings_always_bubbles_footer">Al xat d’un agent, les respostes i les crides a eines també són bombolles, sobre el fons dels canals i missatges directes. Activat per defecte.</string>
+    <string name="agent_settings_message_sound">So de missatge</string>
+    <string name="agent_settings_message_sound_footer">Un so quan una persona escriu en un canal o missatge directe que et notifica. No sona a la conversa oberta ni amb el telèfon en silenci.</string>
+    <string name="notification_channel_humans">Missatges de persones</string>
 </resources>

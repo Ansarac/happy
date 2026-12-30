@@ -1,4 +1,7 @@
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.Properties
+import javax.inject.Inject
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -63,7 +66,7 @@ val happyCloudApi = providers.environmentVariable("HAPPY_CLOUD_API").orNull?.tak
     ?: "https://api.$happyCloudBase"
 
 // Happy Cloud's web app, where a server's settings the phone has no page for
-// are (<name>.WEB/#/settings/<page>), and whose /join is where invite links
+// are (<name>.WEB/settings/<page>), and whose /join is where invite links
 // live (https://WEB/join#<token>), which every build claims (the main
 // manifest's MainActivity). HAPPY_CLOUD_WEB or -Phappy.cloudWeb points a build
 // at another one.
@@ -104,7 +107,7 @@ val postHogKey = providers.environmentVariable("EXPO_PUBLIC_POSTHOG_API_KEY").or
 // release time by scripts/native-version.cjs (see AGENTS.md, "Versions and
 // signing"). Store builds must provide a versionCode above the last published
 // build; local builds default to 1.
-val defaultVersionName = "2026.12.1"
+val defaultVersionName = "2026.12.7"
 val versionNameValue = providers.environmentVariable("HAPPY_VERSION_NAME").orNull
     ?: providers.gradleProperty("happy.versionName").orNull
     ?: defaultVersionName
@@ -138,12 +141,37 @@ fun signingKey(variant: String): SigningKey? {
         keyPassword = requireNotNull(value("KEY_PASSWORD", "keyPassword")) { "$variant signing: keyPassword is missing" },
     )
 }
+// The ABIs the app ships, each with every native library, the calls and widget
+// cores included (their build-android.sh, verify<Variant>CallsCoreAbis and WidgetCoreAbis). Not x86, whose phones ended before API 26
+// and for which ratex has no build; nor JNA's armeabi and mips, which no API 26 device runs.
+val shippedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+
+// The app's languages, as BCP 47 tags: Languages.supported, res/xml/locales_config.xml
+// and the values-* string resources say the same thirteen (checkTranslations).
+val appLocales = listOf("en", "ru", "pl", "es", "it", "pt", "ca", "zh-Hans", "zh-Hant", "ja", "de", "ko", "fr")
+/** A tag's resource qualifier: `zh-Hans` -> `b+zh+Hans`. */
+fun resourceQualifier(tag: String): String = if ('-' in tag) "b+" + tag.replace('-', '+') else tag
+val translationLintChecks = listOf(
+    "MissingTranslation", "ExtraTranslation", "MissingQuantity", "ImpliedQuantity", "PluralsCandidate",
+    "StringFormatMatches", "StringFormatInvalid", "StringFormatCount", "SetTextI18n", "HardcodedText",
+)
+
+// Unit test JVMs side by side: happy.testForks, else one per four cores up to four. A build box
+// with the memory for it sets more in its own gradle.properties (tools/warm/build.sh).
+val testForks = providers.gradleProperty("happy.testForks").orNull?.toInt()
+    ?: (Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 4)
+
 val releaseKey = signingKey("release")
 val previewKey = signingKey("preview")
 
 android {
     namespace = "com.slopus.happy"
     compileSdk = libs.versions.android.compileSdk.get().toInt()
+    // The NDK that builds the Rust cores (buildCallsCore, buildWidgetCore) also strips every library and extracts
+    // the bundle's native symbols: the SDK's ndk/<version>, else ANDROID_NDK_HOME's, which must
+    // be that version.
+    ndkVersion = libs.versions.android.ndk.get()
+    providers.environmentVariable("ANDROID_NDK_HOME").orNull?.let { ndkPath = it }
 
     defaultConfig {
         applicationId = applicationIds.getValue("release")
@@ -151,6 +179,7 @@ android {
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         versionCode = versionCodeValue ?: 1
         versionName = versionNameValue
+        ndk { abiFilters += shippedAbis }
         // Instrumented device checks only (src/androidTest); nothing of it reaches an APK we ship.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -237,6 +266,24 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // The thirteen languages and nothing else: dependencies' other translations would make
+    // Android think the app speaks them (and pick their words for parts of the screen).
+    androidResources {
+        localeFilters += appLocales.map(::resourceQualifier)
+    }
+
+    // The translation gate (AGENTS.md, Localization): each of these is an error, and every
+    // assemble and bundle runs lint<Variant> (below), so a missing, extra or mismatched
+    // translation fails the build. Lint here checks only these; -Phappy.lint=all runs every
+    // check, and -x lintDebug skips the gate for a quick local loop.
+    lint {
+        error += translationLintChecks
+        if (providers.gradleProperty("happy.lint").orNull != "all") checkOnly += translationLintChecks
+        abortOnError = true
+        checkDependencies = false
+        ignoreTestSources = true
+    }
+
     // The language picker switches locale in the app (ui/settings/LocalizedContent.kt),
     // so a Play bundle must keep every language rather than only the device's.
     bundle {
@@ -252,6 +299,22 @@ android {
         }
     }
 
+    // Happy Cloud's connect flow is one Lean model for every client (packages/happy-cloud-flow): its
+    // vectors are read where the model writes them, never copied here (CloudFlowVectorsTest).
+    sourceSets.getByName("test").resources.srcDir("../../happy-cloud-flow/vectors")
+
+    // Happy Calls' media transport is the shared Rust core (packages/happy-calls-core), the one
+    // happy-ios runs: its committed UniFFI bindings compile here, and its libraries come from
+    // buildCallsCore below.
+    sourceSets.getByName("main").kotlin.srcDir("../../happy-calls-core/kotlin")
+    sourceSets.getByName("main").jniLibs.srcDir("../../happy-calls-core/dist/android/jniLibs")
+
+    // Widgets' scripts run in the shared Rust widget core (packages/happy-widget-core, a copy never
+    // edited here): its bindings, which the copy lacks, are committed in widget-core/kotlin
+    // (widget-core/bindings.sh makes them), its libraries come from buildWidgetCore below.
+    sourceSets.getByName("main").kotlin.srcDir("../widget-core/kotlin")
+    sourceSets.getByName("main").jniLibs.srcDir("../../happy-widget-core/clients/widget-core/dist/android/jniLibs")
+
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
@@ -261,10 +324,11 @@ android {
                     "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED",
                     "--add-opens=java.base/java.io=ALL-UNNAMED",
                 )
-                // One worker runs the whole suite. Robolectric's own share (its sandboxes, each with the
-                // framework's resources, and native text layouts it never frees) is ~400 MB of
-                // the default 512 MB by the end, which left no room for a test's own.
+                // Each worker runs its share of the suite. Robolectric's own share (its sandboxes, each
+                // with the framework's resources, and native text layouts it never frees) is ~400 MB
+                // of the default 512 MB by the end, which left no room for a test's own.
                 it.maxHeapSize = "1g"
+                it.maxParallelForks = testForks
             }
         }
     }
@@ -468,6 +532,274 @@ abstract class VerifyReleaseKeeps : DefaultTask() {
     }
 }
 
+// The calls core's libraries, built by its own script (cargo-ndk, the NDK and rustup's Android
+// targets; packages/happy-calls-core/README.md) whenever its sources change, before the jniLibs
+// are merged; unit tests never need them. -Phappy.callsCore=skip packages whatever
+// dist/android/jniLibs holds (none: calls say they can't connect). A release or preview build
+// refuses to go without them, and without them for every ABI it packages (verify<Variant>CallsCoreAbis).
+val callsCore: File = rootDir.resolve("../happy-calls-core")
+val callsCoreSkip = providers.gradleProperty("happy.callsCore").orNull == "skip"
+val cargoPath = listOfNotNull(System.getProperty("user.home") + "/.cargo/bin", System.getenv("PATH")).joinToString(":")
+
+/** `rustc -vV` on the PATH the core builds with, "none" without one: part of the core's cache key. */
+abstract class RustcVersion : ValueSource<String, RustcVersion.Params> {
+    interface Params : ValueSourceParameters { val path: Property<String> }
+    @get:Inject abstract val exec: ExecOperations
+
+    override fun obtain(): String = runCatching {
+        val out = ByteArrayOutputStream()
+        exec.exec {
+            commandLine("rustc", "-vV")
+            environment("PATH", parameters.path.get())
+            standardOutput = out
+        }
+        out.toString().trim()
+    }.getOrDefault("none")
+}
+
+// The core takes minutes (fat LTO, three ABIs) and is the same for every checkout of the same
+// sources, so it goes through the build cache: inputs are relative to the core, plus the
+// toolchain (rustc, the NDK) that makes the libraries.
+val buildCallsCore = tasks.register<Exec>("buildCallsCore") {
+    description = "Builds the Happy Calls core for Android (packages/happy-calls-core/build-android.sh)"
+    workingDir = callsCore
+    commandLine("bash", "build-android.sh")
+    environment("BINDINGS", "0")
+    environment("PATH", cargoPath)
+    // AGP's NDK (ndkVersion above), resolved only when the core is built.
+    val ndk = androidComponents.sdkComponents.ndkDirectory
+    doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.path) }
+    inputs.dir(callsCore.resolve("src")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(callsCore.resolve("Cargo.toml"), callsCore.resolve("Cargo.lock"), callsCore.resolve("build-android.sh"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("ndk", libs.versions.android.ndk.get())
+    if (!callsCoreSkip) {
+        inputs.property("rustc", providers.of(RustcVersion::class) { parameters.path.set(cargoPath) })
+    }
+    outputs.dir(callsCore.resolve("dist/android/jniLibs"))
+    outputs.cacheIf { true }
+    // A local, so the configuration cache keeps no reference to the script.
+    val skip = callsCoreSkip
+    onlyIf { !skip }
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(buildCallsCore) }
+tasks.configureEach {
+    if (name == "preReleaseBuild" || name == "prePreviewBuild") {
+        val skipped = callsCoreSkip
+        doFirst { check(!skipped) { "A store build carries the calls core: drop -Phappy.callsCore=skip" } }
+    }
+}
+
+// The widget core's libraries, built and cached as the calls core's are, from the copy of its
+// sources in packages/happy-widget-core. -Phappy.widgetCore=skip packages whatever its
+// dist/android/jniLibs holds (none: widgets show what their server drew and run no script);
+// a release or preview build refuses it, and has no other way to go without the core.
+val widgetCoreCopy: File = rootDir.resolve("../happy-widget-core")
+val widgetCore: File = widgetCoreCopy.resolve("clients/widget-core")
+val widgetCoreSkip = providers.gradleProperty("happy.widgetCore").orNull == "skip"
+
+/** The committed bindings are the ones of the core's interface as it is: a library refuses others as it loads. */
+abstract class CheckWidgetCoreBindings : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val sources: ListProperty<File>
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val recorded: RegularFileProperty
+    @get:OutputFile abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun check() {
+        val digest = MessageDigest.getInstance("SHA-256")
+        sources.get().forEach { digest.update(it.readBytes()) }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        check(actual == recorded.get().asFile.readText().trim()) {
+            "The widget core's interface changed since widget-core/kotlin was generated: run packages/happy-android/widget-core/bindings.sh"
+        }
+        report.get().asFile.writeText("ok\n")
+    }
+}
+val checkWidgetCoreBindings = tasks.register<CheckWidgetCoreBindings>("checkWidgetCoreBindings") {
+    // The files bindings.sh hashes, in its order.
+    sources.set(listOf("src/native.rs", "uniffi.toml", "Cargo.toml").map(widgetCore::resolve))
+    recorded.set(rootDir.resolve("widget-core/kotlin.sha256"))
+    report.set(layout.buildDirectory.file("reports/checkWidgetCoreBindings.txt"))
+}
+val buildWidgetCore = tasks.register<Exec>("buildWidgetCore") {
+    description = "Builds the widget core for Android (packages/happy-widget-core/clients/widget-core/build-android.sh)"
+    dependsOn(checkWidgetCoreBindings)
+    workingDir = widgetCore
+    commandLine("bash", "build-android.sh")
+    environment("BINDINGS", "0")
+    environment("ABIS", shippedAbis.joinToString(" "))
+    environment("PATH", cargoPath)
+    val ndk = androidComponents.sdkComponents.ndkDirectory
+    doFirst { environment("ANDROID_NDK_HOME", ndk.get().asFile.path) }
+    // The core, hc-genui and the spec files it embeds; not what the builds leave there.
+    inputs.files(fileTree(widgetCoreCopy) {
+        include("Cargo.toml", "crates/**", "docs/**")
+        include("clients/widget-core/src/**", "clients/widget-core/Cargo.*", "clients/widget-core/build-android.sh")
+        exclude("**/target/**", "**/dist/**")
+    }).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("abis", shippedAbis)
+    inputs.property("ndk", libs.versions.android.ndk.get())
+    if (!widgetCoreSkip) {
+        inputs.property("rustc", providers.of(RustcVersion::class) { parameters.path.set(cargoPath) })
+    }
+    outputs.dir(widgetCore.resolve("dist/android/jniLibs"))
+    outputs.cacheIf { true }
+    val skip = widgetCoreSkip
+    onlyIf { !skip }
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(buildWidgetCore) }
+tasks.configureEach {
+    if (name == "preReleaseBuild" || name == "prePreviewBuild") {
+        val skipped = widgetCoreSkip
+        doFirst { check(!skipped) { "A store build carries the widget core: drop -Phappy.widgetCore=skip" } }
+    }
+}
+
+/** What a server gives widgets by hash, their preamble and their pages' base styles, for the fixtures, which have none to ask: debug assets, never a store build's. */
+abstract class WidgetTextAssets : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val texts: ConfigurableFileCollection
+    @get:OutputDirectory abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        for (text in texts) text.copyTo(assets.get().file("widgets/${text.name}").asFile, overwrite = true)
+    }
+}
+val debugWidgetTexts = tasks.register<WidgetTextAssets>("debugWidgetTexts") {
+    texts.from(listOf("preamble.py", "page.css").map { widgetCoreCopy.resolve("crates/hc-genui/widget/$it") })
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(debugWidgetTexts, WidgetTextAssets::assets)
+}
+
+/**
+ * A phone installs one ABI's libraries, the best it runs of those the app
+ * ships, so a shared core must be in every shipped ABI: a phone with a
+ * 32-bit userspace takes armeabi-v7a, and a core only for arm64-v8a there
+ * leaves it without calls or widget scripts. Reads the variant's merged native
+ * libraries, before abiFilters drops the rest.
+ */
+abstract class VerifyCoreAbis : DefaultTask() {
+    @get:InputFiles abstract val nativeLibs: ConfigurableFileCollection
+    @get:Input abstract val library: Property<String>
+    @get:Input abstract val abis: ListProperty<String>
+    @get:OutputFile abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val libs = nativeLibs.asFileTree.files.filter { it.extension == "so" }.groupBy({ it.parentFile.name }, { it.name })
+        val missing = abis.get().filter { library.get() !in libs[it].orEmpty() }
+        check(missing.isEmpty()) { "${library.get()} is missing for ${missing.joinToString()}: its build-android.sh must build every ABI in abiFilters" }
+        report.get().asFile.writeText("ok: ${library.get()} in ${abis.get().joinToString()}\n")
+    }
+}
+for (variant in listOf("Release", "Preview")) for ((core, so) in mapOf("CallsCore" to "libhappy_calls_core.so", "WidgetCore" to "libhappy_widget_core.so")) {
+    val verify = tasks.register<VerifyCoreAbis>("verify$variant${core}Abis") {
+        nativeLibs.from(tasks.named("merge${variant}NativeLibs"))
+        library.set(so)
+        abis.set(shippedAbis)
+        report.set(layout.buildDirectory.file("reports/verify$variant${core}Abis.txt"))
+    }
+    tasks.matching { it.name == "assemble$variant" || it.name == "bundle$variant" }.configureEach { dependsOn(verify) }
+}
+
+/**
+ * What lint can't see about translations, before anything compiles:
+ *
+ * - No user-visible English in Kotlin: `Text("…")` or `contentDescription = "…"`
+ *   with words in the literal (string templates don't count), or a plural
+ *   written by hand (`if (n == 1) "file" else "files"`, `if (n == 1)
+ *   stringResource(…)`), which is wrong in Russian and Polish. Text people
+ *   see is a resource (AGENTS.md, Localization).
+ * - No `Locale.US`, `Locale.ENGLISH` or `Locale.UK` in ui/: dates, numbers and
+ *   lists people read are formatted in the app's locale.
+ *   A line that must keep one says why with `// i18n-ignore: <reason>`
+ *   (brand names, code, sample input, text for a model or a machine).
+ * - The languages agree: locales_config.xml and the values-* folders with
+ *   strings.xml are exactly [locales].
+ * - The generated strings.xml are from the shared catalogs as they are now
+ *   (translation-vectors.json's hashes): else run tools/translations/generate.mjs.
+ */
+abstract class CheckTranslations : DefaultTask() {
+    @get:InputFiles abstract val sources: ConfigurableFileCollection
+    @get:InputDirectory abstract val res: DirectoryProperty
+    @get:InputDirectory abstract val catalogs: DirectoryProperty
+    @get:InputFile abstract val vectors: RegularFileProperty
+    @get:Input abstract val locales: ListProperty<String>
+    @get:OutputFile abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun check() {
+        val problems = mutableListOf<String>()
+        val root = res.get().asFile.parentFile.parentFile.parentFile
+        val words = Regex("""\p{L}{2,}""")
+        fun visible(literal: String) = words.containsMatchIn(
+            literal.replace(Regex("""\$\{[^}]*\}"""), "").replace(Regex("""\$[A-Za-z_]\w*"""), "").replace(Regex("""\\."""), ""),
+        )
+        val literal = """"((?:[^"\\\n]|\\.)*)""""
+        val rules = listOf(
+            Regex("""\bText\(\s*(?:text\s*=\s*)?$literal""") to "user-visible text in a Text literal: use a string resource",
+            Regex("""\bcontentDescription\s*=\s*$literal""") to "user-visible text in a contentDescription literal: use a string resource",
+            Regex("""==\s*1L?\s*\)\s*$literal""") to "a plural written by hand: use <plurals> and pluralResource",
+        )
+        val handPluralResource = Regex("""==\s*1L?\s*\)\s*(?:stringResource|pluralResource|resources\.getString|context\.getString|getString)\(""")
+        val handPluralSuffix = Regex("""==\s*1L?\s*\)\s*"[^"]*"\s*else\s*"s"""")
+        val englishLocale = Regex("""\bLocale\.(US|ENGLISH|UK)\b""")
+        for (file in sources.files.filter { it.extension == "kt" }.sorted()) {
+            val text = file.readText()
+            val lines = text.lines()
+            val where = file.relativeTo(root).path
+            fun lineOf(offset: Int) = text.substring(0, offset).count { it == '\n' }
+            fun comment(line: Int) = lines[line].trimStart().let { it.startsWith("*") || it.startsWith("//") || it.startsWith("/*") }
+            fun ignored(line: Int) = lines[line].contains("i18n-ignore:") || comment(line)
+            for ((rule, message) in rules) for (match in rule.findAll(text)) {
+                val line = lineOf(match.groups[1]!!.range.first)
+                if (!ignored(line) && !comment(lineOf(match.range.first)) && visible(match.groupValues[1])) problems += "$where:${line + 1}: $message"
+            }
+            for (match in handPluralResource.findAll(text) + handPluralSuffix.findAll(text)) {
+                val line = lineOf(match.range.first)
+                if (!ignored(line)) problems += "$where:${line + 1}: a plural written by hand: use <plurals> and pluralResource"
+            }
+            if ("/ui/" in file.invariantSeparatorsPath) lines.forEachIndexed { index, line ->
+                if (englishLocale.containsMatchIn(line) && !ignored(index)) {
+                    problems += "$where:${index + 1}: ${englishLocale.find(line)!!.value} in UI code: format in the app's locale (LocalConfiguration.current.locales[0])"
+                }
+            }
+        }
+
+        val tags = locales.get()
+        val qualifiers = tags.drop(1).map { if ('-' in it) "b+" + it.replace('-', '+') else it }.toSet()
+        val resDir = res.get().asFile
+        val folders = resDir.listFiles { dir -> dir.isDirectory && dir.name.startsWith("values-") && File(dir, "strings.xml").exists() }!!
+            .map { it.name.removePrefix("values-") }.toSet()
+        if (folders != qualifiers) problems += "res: values-* with strings.xml are $folders, the app's languages ${qualifiers.sorted()}"
+        val config = Regex("""android:name="([^"]+)"""").findAll(resDir.resolve("xml/locales_config.xml").readText()).map { it.groupValues[1] }.toList()
+        if (config != tags) problems += "res/xml/locales_config.xml lists $config, the app's languages $tags"
+
+        val sources = Regex(""""sources":\{([^}]*)\}""").find(vectors.get().asFile.useLines { it.first() })?.groupValues?.get(1).orEmpty()
+        for ((name, hash) in Regex(""""([^"]+)":"([0-9a-f]+)"""").findAll(sources).map { it.groupValues[1] to it.groupValues[2] }) {
+            val bytes = catalogs.get().asFile.resolve(name).readBytes()
+            val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            if (actual != hash) problems += "packages/happy-i18n/translations/$name changed since strings.xml was generated: run `node tools/translations/generate.mjs`"
+        }
+
+        check(problems.isEmpty()) { "Translations (AGENTS.md, Localization):\n" + problems.joinToString("\n") { "  $it" } }
+        report.get().asFile.writeText("ok\n")
+    }
+}
+val checkTranslations = tasks.register<CheckTranslations>("checkTranslations") {
+    sources.from(fileTree("src/main/kotlin"))
+    res.set(layout.projectDirectory.dir("src/main/res"))
+    catalogs.set(layout.projectDirectory.dir("../../happy-i18n/translations"))
+    vectors.set(layout.projectDirectory.file("src/test/resources/translation-vectors.json"))
+    locales.set(appLocales)
+    report.set(layout.buildDirectory.file("reports/checkTranslations.txt"))
+}
+tasks.named("preBuild") { dependsOn(checkTranslations) }
+for (variant in listOf("Debug", "Release", "Preview", "Bench")) {
+    tasks.matching { it.name == "assemble$variant" || it.name == "bundle$variant" }.configureEach { dependsOn("lint$variant") }
+}
+
 val verifyReleaseKeeps = tasks.register<VerifyReleaseKeeps>("verifyReleaseKeeps") {
     dependsOn("minifyReleaseWithR8", "mergeReleaseComposeMapping", "processReleaseMainManifest")
     seeds.set(layout.buildDirectory.file("outputs/mapping/release/seeds.txt"))
@@ -516,6 +848,8 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
+    // The fold's posture, which the keyboard's height is kept by.
+    implementation(libs.androidx.window)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.navigation.compose)
@@ -524,7 +858,6 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.googleid)
-    implementation(libs.androidx.swiperefreshlayout)
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -548,18 +881,21 @@ dependencies {
     implementation(libs.camera.compose)
     implementation(libs.zxing.core)
     implementation(libs.tailcat)
+    // The calls core's and the widget core's UniFFI bindings (packages/happy-calls-core/kotlin, widget-core/kotlin).
+    implementation(libs.jna) { artifact { type = "aar" } }
+    implementation(libs.bouncycastle.prov)
 
-    // The review ask (utils/requestReview.ts): expo-store-review's Play in-app review.
-    implementation(libs.play.review)
 
     // Push (AGENTS.md "Push"): FCM, configured from google-services.json when it is there.
     implementation(libs.firebase.messaging)
     implementation(libs.coil.compose)
     implementation(libs.lottie.compose)
+    implementation(libs.ratex.android)
     implementation(libs.coil.network.okhttp)
     // Animated covers in Feed posts (AnimatedImageDecoder, API 28+), asked for per request.
     implementation(libs.coil.gif)
     implementation(libs.play.billing)
+    implementation(libs.play.review)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

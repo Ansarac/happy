@@ -16,6 +16,8 @@ final class AttachGridFeed: NSObject, UICollectionViewDataSource, UICollectionVi
     private weak var grid: UICollectionView?
     /// The picked number of a picture, from 1.
     var number: (String) -> Int? = { _ in nil }
+    /// One picture is wanted: no circles, a tap anywhere chooses it.
+    var single = false
     /// The circle tapped, and the picture.
     var onCheck: ((Int) -> Void)?
     var onOpen: ((Int) -> Void)?
@@ -154,6 +156,7 @@ final class AttachGridFeed: NSObject, UICollectionViewDataSource, UICollectionVi
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: AttachGridCell.id, for: indexPath) as! AttachGridCell
         guard let item = library.item(at: indexPath.item) else { return cell }
         let wasShowing = cell.itemID == item.id
+        cell.single = single
         cell.show(item, index: indexPath.item, library: library, pixels: pixels)
         cell.setNumber(number(item.id), animated: false)
         cell.hidesPicture = item.id == hidden
@@ -224,22 +227,34 @@ enum AttachMenuSignpost {
     struct Interval {
         let state: OSSignpostIntervalState
         let start: CFTimeInterval
+        let cpuStart: CFTimeInterval
     }
 
     static func begin(_ name: StaticString) -> Interval {
-        Interval(state: signposter.beginInterval(name), start: CACurrentMediaTime())
+        Interval(state: signposter.beginInterval(name), start: CACurrentMediaTime(), cpuStart: threadCPUTime())
     }
 
     static func end(_ name: StaticString, _ interval: Interval) {
         signposter.endInterval(name, interval.state)
         let took = CACurrentMediaTime() - interval.start
         longest = max(longest, took)
+        longestCPU = max(longestCPU, threadCPUTime() - interval.cpuStart)
         longestByName["\(name)", default: 0] = max(longestByName["\(name)", default: 0], took)
     }
 
     /// The longest interval since it was last reset.
     static var longest: CFTimeInterval = 0
+    /// The most main-thread CPU time one interval took since it was last
+    /// reset: its work, without the time a busy machine kept the thread off
+    /// a core.
+    static var longestCPU: CFTimeInterval = 0
     static var longestByName: [String: CFTimeInterval] = [:]
+
+    private static func threadCPUTime() -> CFTimeInterval {
+        var time = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+        return CFTimeInterval(time.tv_sec) + CFTimeInterval(time.tv_nsec) / 1_000_000_000
+    }
 }
 
 /// The grid's frames, straight from `AttachMenuGridLayout`.
@@ -307,6 +322,14 @@ final class AttachGridCell: UICollectionViewCell, UIGestureRecognizerDelegate, A
     private let typeIcon = UIImageView(image: AttachGridCell.videoGlyph)
     private let duration = UILabel()
     let check = AttachCheckView()
+    /// One picture is wanted: a tap anywhere chooses it.
+    var single = false {
+        didSet {
+            guard single != oldValue else { return }
+            check.isHidden = single
+            accessibilityCustomActions = single ? nil : [previewAction]
+        }
+    }
     private weak var library: AttachLibrary?
     private var request: Int?
     private(set) var itemID: String?
@@ -345,11 +368,15 @@ final class AttachGridCell: UICollectionViewCell, UIGestureRecognizerDelegate, A
         contentView.addGestureRecognizer(tap)
         isAccessibilityElement = true
         accessibilityTraits = .button
-        accessibilityCustomActions = [UIAccessibilityCustomAction(name: Strings.AttachMenu.preview) { [weak self] _ in
+        accessibilityCustomActions = [previewAction]
+    }
+
+    private var previewAction: UIAccessibilityCustomAction {
+        UIAccessibilityCustomAction(name: Strings.AttachMenu.preview) { [weak self] _ in
             guard let self else { return false }
             onOpen?(index)
             return true
-        }]
+        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }

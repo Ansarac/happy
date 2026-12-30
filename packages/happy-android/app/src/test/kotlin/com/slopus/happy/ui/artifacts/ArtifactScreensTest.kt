@@ -264,6 +264,7 @@ class ArtifactScreensTest {
         shot("artifact-history-banner")
         rule.node(ArtifactHistoryTags.LATEST).performClick()
         assertEquals(1, latest[0])
+        rule.node(ArtifactMenuTags.MORE).performClick()
         rule.node(ArtifactHistoryTags.ACTION).performClick()
         rule.waitUntil(3_000) { rule.onAllNodesWithTag(ArtifactHistoryTags.ROW, useUnmergedTree = true).fetchSemanticsNodes().size == 2 }
         rule.node(ArtifactHistoryTags.MORE).performClick()
@@ -288,12 +289,14 @@ class ArtifactScreensTest {
             if (fail) throw IllegalStateException("refused")
         })
         rule.setHappyContent { ArtifactScreen("Launch plan", doc, null, "Studio", actions) }
+        rule.node(ArtifactMenuTags.MORE).performClick()
         rule.node(ArtifactTags.DELETE).performClick()
         rule.onNodeWithText("Delete “Launch plan”?").assertExists()
         rule.onNodeWithText("Cancel").performClick()
         rule.waitForIdle()
         assertEquals(0, deletes)
         fail = true
+        rule.node(ArtifactMenuTags.MORE).performClick()
         rule.node(ArtifactTags.DELETE).performClick()
         rule.onNode(hasText("Delete") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
         rule.waitUntil(3_000) { rule.onAllNodesWithText("This artifact couldn’t be deleted.").fetchSemanticsNodes().isNotEmpty() }
@@ -301,6 +304,7 @@ class ArtifactScreensTest {
         assertEquals(0, backs)
         rule.onNodeWithText("OK").performClick()
         fail = false
+        rule.node(ArtifactMenuTags.MORE).performClick()
         rule.node(ArtifactTags.DELETE).performClick()
         rule.onNode(hasText("Delete") and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
         rule.waitUntil(3_000) { backs == 1 }
@@ -330,6 +334,7 @@ class ArtifactScreensTest {
     @Test fun theLatestVersionHasNoBannerAndOneVersionNoHistory() {
         rule.setHappyContent(dark = true) { ArtifactScreen("Plan", ArtifactUi.Loading, null, "Studio", ArtifactActions(onBack = {}), history = history(3, 3)) }
         rule.node(ArtifactHistoryTags.BANNER).assertDoesNotExist()
+        rule.node(ArtifactMenuTags.MORE).performClick()
         rule.node(ArtifactHistoryTags.ACTION).performClick()
         rule.waitUntil(3_000) { rule.onAllNodesWithTag(ArtifactHistoryTags.ROW, useUnmergedTree = true).fetchSemanticsNodes().size == 2 }
         rule.mainClock.advanceTimeBy(600)
@@ -359,6 +364,27 @@ class ArtifactScreensTest {
         val doc = ArtifactUi.Document("index.md", com.slopus.happy.chat.markdown.parseMarkdown("# Plan"), emptyMap(), emptyList())
         rule.setHappyContent(dark = true) { ArtifactScreen("Plan", doc, null, "Studio", ArtifactActions(onBack = {})) }
         rule.node(ArtifactTags.DIFF_BAR).assertDoesNotExist()
+    }
+
+    @Test fun everyFileOfTheVersionIsListedToSave() {
+        val doc = ArtifactUi.Document("index.md", com.slopus.happy.chat.markdown.parseMarkdown("# Plan"), emptyMap(), emptyList(), "# Plan")
+        val files = listOf(ArtifactFile("index.md", "text/markdown", 6), ArtifactFile("models/part.glb", "model/gltf-binary", 2_048), ArtifactFile("data.csv", "text/csv", 12))
+        rule.setHappyContent { ArtifactScreen("Plan", doc, null, "Studio", ArtifactActions(onBack = {}), files = files) }
+        rule.node(ArtifactMenuTags.MORE).performClick()
+        rule.node(ArtifactFilesTags.ACTION).performClick()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTag(ArtifactFilesTags.ROW, useUnmergedTree = true).fetchSemanticsNodes().size == 3 }
+        rule.onNodeWithText("models/part.glb", useUnmergedTree = true).assertExists()
+        rule.mainClock.advanceTimeBy(600)
+        shot("artifact-files-sheet")
+    }
+
+    @Test fun aModelArtifactOpensInTheModelViewer() {
+        val loader = loaded(
+            """{"artifactId":"a1","number":1,"title":"Bracket","entry":{"path":"bracket.stl"},"files":[{"path":"bracket.stl","mimeType":"model/stl","size":1}]}""",
+            mapOf("bracket.stl" to "solid x\nendsolid x\n".toByteArray()),
+        )
+        val ui = loader.state.value
+        assertTrue("$ui", ui is ArtifactUi.Model && ui.format == "stl")
     }
 
     @Test fun deletedAndUnavailableSaySoInPlace() {

@@ -21,6 +21,8 @@ struct VaultHistoryInput: Sendable {
     var scale: CGFloat = 1
     var displayScale: CGFloat = 2
     var dark = false
+    /// The custom theme, so a change of it lays the list out again.
+    var theme: CustomTheme? = nil
     var words: Strings.Artifacts.DateWords
     var now = Date()
     var calendar = Calendar.current
@@ -105,7 +107,7 @@ final class VaultHistoryViewController: UIViewController {
             }
         }
         read()
-        registerForTraitChanges(UIView.textSizeTraits + [UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (self: Self, _) in
+        registerForTraitChanges(UIView.textSizeTraits + [UITraitUserInterfaceStyle.self, ThemeTrait.self, UITraitDisplayScale.self]) { (self: Self, _) in
             self.updateInput()
         }
     }
@@ -171,6 +173,7 @@ final class VaultHistoryViewController: UIViewController {
         input.scale = traitCollection.textEnvironment?.scale.multiplier ?? 1
         input.displayScale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
         input.dark = traitCollection.userInterfaceStyle == .dark
+        input.theme = traitCollection.theme
         input.now = Date()
         return input
     }
@@ -183,6 +186,7 @@ final class VaultHistoryViewController: UIViewController {
             input.scale = next.scale
             input.displayScale = next.displayScale
             input.dark = next.dark
+            input.theme = next.theme
             input.words = next.words
             input.now = next.now
         }
@@ -212,10 +216,12 @@ final class VaultHistoryViewController: UIViewController {
         return Strings.Vaults.someone
     }
 
-    nonisolated static func describe(_ kind: VaultActivity.Kind) -> String {
-        switch kind {
-        case .created(_, let name, _): Strings.Vaults.created(VaultEntry.shownName(name))
-        case .moved(_, _, let from, let to): from != to ? Strings.Vaults.renamed(VaultEntry.shownName(from), VaultEntry.shownName(to)) : Strings.Vaults.moved
+    /// `app`: a Happy Agent's, whose names go without their `.artifact`.
+    nonisolated static func describe(_ kind: VaultActivity.Kind, app: Bool) -> String {
+        func shown(_ name: String) -> String { app ? VaultEntry.shownName(name) : name }
+        return switch kind {
+        case .created(_, let name, _): Strings.Vaults.created(shown(name))
+        case .moved(_, _, let from, let to): from != to ? Strings.Vaults.renamed(shown(from), shown(to)) : Strings.Vaults.moved
         case .deleted: Strings.Vaults.deleted
         case .restored: Strings.Vaults.restored
         case .versionCreated(let number, let from?): Strings.Vaults.versionRestored(number, from)
@@ -269,7 +275,7 @@ final class VaultHistoryViewController: UIViewController {
             items.append(heading("history:activity", Strings.Vaults.activity, afterCard: versions.isEmpty))
             for (record, place) in zip(activity, CardPlace.run(activity.count)) {
                 let look: (icon: Icon, ink: ColorToken, fill: ColorToken) = (.ionicons("time-outline"), Palette.settingsSecondary, Palette.groupedSeparator)
-                items.append(VaultListItems.row(id: "a:\(record.id)", entry: input.entry, title: describe(record.kind),
+                items.append(VaultListItems.row(id: "a:\(record.id)", entry: input.entry, title: describe(record.kind, app: input.entry.kind == .artifact),
                                                 subtitle: "\(who(record.actor, names: input.names)) · \(when(record.at))", place: place, waiting: false,
                                                 input: list, look: look, opens: false))
             }
@@ -316,7 +322,7 @@ final class VaultHistoryViewController: UIViewController {
 
     /// Restoring content the current version already has makes no version, so it isn't offered.
     private func restorable(_ version: VaultVersion) -> Bool {
-        guard version.number != entry.latestVersion else { return false }
+        guard entry.takesVersions, version.number != entry.latestVersion else { return false }
         guard let sha = version.sha256, let current = versions.values.first(where: { $0.number == entry.latestVersion }) else { return true }
         return sha != current.sha256
     }

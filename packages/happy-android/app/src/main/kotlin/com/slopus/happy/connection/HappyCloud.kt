@@ -17,8 +17,7 @@ import com.slopus.happy.BuildConfig
 object HappyCloud {
     /**
      * BASE; null when the build's isn't a host, which leaves out every way
-     * in. Every build has it; Settings' Happy Cloud switch
-     * ([com.slopus.happy.config.HappyCloudSetting]) is what offers the ways in.
+     * in. Every build has it, and always offers its ways in.
      */
     val base: String? = BuildConfig.HAPPY_CLOUD_BASE.takeIf { serverOf(it, "x") != null }
 
@@ -32,25 +31,22 @@ object HappyCloud {
      */
     val api: AgentOrigin? = base?.let { originOf(BuildConfig.HAPPY_CLOUD_API) }
 
-    /** The web app's domain, [BuildConfig.HAPPY_CLOUD_WEB]: the server named `acme`'s settings are under `https://acme.WEB/#/settings/`. */
+    /** The web app's domain, [BuildConfig.HAPPY_CLOUD_WEB]: the server named `acme`'s settings are under `https://acme.WEB/settings/`, plain paths, never a `#/` route. */
     private val web: String = BuildConfig.HAPPY_CLOUD_WEB
 
     /** The web app's own host, where invite links live (`https://WEB/join#<token>`, [CloudInviteLink.of]); null wherever [base] is. */
     val webHost: String? = base?.let { web.lowercase() }
 
     /**
-     * [page] of [server]'s settings in the web app, for a settings link to
-     * a page the phone hasn't; null for a server that isn't Happy Cloud's.
+     * [page] of [server]'s settings in the web app, on [setting] when the
+     * link names one, for a settings link to a page the phone hasn't; null for a server that isn't Happy Cloud's.
      */
-    fun webSettings(server: String?, page: String, base: String? = this.base, web: String = this.web): String? =
-        handle(server, base)?.let { "https://${it.removePrefix("@")}.$web/#/settings/$page" }
+    fun webSettings(server: String?, page: String, base: String? = this.base, web: String = this.web, setting: String? = null): String? =
+        handle(server, base)?.let { "https://${it.removePrefix("@")}.$web/settings/$page" + setting?.let { id -> "?setting=$id" }.orEmpty() }
 
     /** [server] in the web app; null for a server that isn't Happy Cloud's. */
     fun webApp(server: String?, base: String? = this.base, web: String = this.web): String? =
         handle(server, base)?.let { "https://${it.removePrefix("@")}.$web/" }
-
-    /** Settings' Happy Cloud switch until it is turned: on in the dev (`debug`) and `preview` builds, off in the store's (`release`, `bench`). */
-    fun offeredByDefault(buildType: String): Boolean = buildType == "debug" || buildType == "preview"
 
     internal fun originOf(url: String): AgentOrigin? = try {
         ServerAuthClient.parseAddress(url)

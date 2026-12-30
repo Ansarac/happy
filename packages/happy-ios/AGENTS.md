@@ -40,7 +40,7 @@ and fixtures remain. Preserve credential and push compatibility on upgrades.
    notices in `Sources/HappyIcons/LICENSES.md`.
    The avatar placeholders are Crafted Studios' shaders (MIT); their
    license and notice sit beside them in
-   `Sources/HappyUI/Resources/AvatarPlaceholders`.
+   `Sources/HappyDrawing/Resources/AvatarPlaceholders`.
 7. **Telegram-iOS code may be adapted, not pasted.** Steve Korshakov has
    personal permission to use Telegram-iOS code in happy-ios (recorded
    2026-10-31). Study its techniques (async text layout, bubble
@@ -113,6 +113,30 @@ and fixtures remain. Preserve credential and push compatibility on upgrades.
     keys and analytics keep `legacy`.
 11. **No data migrations (not live)**; the only exception is importing the
     RN app's credentials.
+12. **Native menus keep their morph; over our own glass, its preview is
+    our glass's shape.** On iOS 26 a menu (`UIButton.menu`, a context
+    menu) grows out of a preview of its source and goes back into it. The
+    default preview is the button's bounds, nearly square. When the
+    button sits on glass we draw (`GlassCapsuleView`, wider than the
+    button), the glass's round ends show as faint square corners until
+    the morph ends. Return a `UITargetedPreview` whose `visiblePath` is
+    the glass's shape, with a clear background, for both highlighting
+    and dismissing (`AccountSwitcherButton.capsulePreview`). Never return
+    nil for the dismissing preview to dodge the morph: UIKit then fades
+    the source out and only restores it when its close ends, so the
+    button goes missing for up to a second (`359395d`, reverted). Check
+    with `xcrun simctl io recordVideo` and real taps, light and dark;
+    in-app frame capture (`drawHierarchy`) does not draw glass truly.
+
+## Full-screen steps
+
+Before changing a full-screen step (the first screen, install desktop, Happy
+Cloud's welcome and steps, the waitlist, onboarding's steps, migration), read
+[docs/full-screen-steps.md](../../docs/full-screen-steps.md) (the rules, all
+platforms) and [docs/FULL-SCREEN-STEPS.md](docs/FULL-SCREEN-STEPS.md) (the iOS
+code, known gaps, fix order). Use one of its four templates rather than a new
+layout flag. Attach screenshots of the step and its neighbours, keyboard down
+and up, on an iPhone 17 Pro and an iPhone SE, to the change.
 
 ## Scope
 
@@ -330,7 +354,9 @@ and fixtures remain. Preserve credential and push compatibility on upgrades.
   - **Presentation.** In the foreground a push only sets the badge and goes
     in the list. When the app is inactive or in the background, it shows
     in full.
-  - **Opening.** A tap (default action only, once per request id) reads
+  - **Opening.** A tap (default action only, once per delivered
+    notification: request id and delivery time, since a push with a collapse
+    id arrives under the same request id every time) reads
     `sessionId`, or a `url` naming `/session/<id>`, from the payload's
     `body`, then calls `AppCoordinator.openSession(fromNotification:)`:
     - if another signed-in account's store holds the session
@@ -343,6 +369,109 @@ and fixtures remain. Preserve credential and push compatibility on upgrades.
     A tap that launches the app waits for the stored account. One that
     needs a switch also waits for the restored account's first sync, which
     holds the account controller.
+  - **Registering with a server.** A server's own push is `CloudPush`:
+    this install's APNs token becomes the relay's `HappyPushToken`, which
+    is registered on the server (`PUT /v0/cloud/push/registrations/:id`,
+    one id kept per connection). A Happy Cloud server always takes it, and
+    its onboarding's `notifications` step asks for the permission, and is
+    passed over while it doesn't block once iOS's permission is decided
+    (`Onboarding.notificationsDecided`). Any other
+    server (a paired computer's Happy Agent daemon, a team's own) takes
+    it only when its health says `capabilities.pushRegistrations`; one
+    that doesn't is asked for nothing. Such a server has no onboarding,
+    so iOS's prompt shows the first time it is reached
+    (`Session.renewPush`), while iOS still would. Leaving a server, or
+    unpairing a computer from the phone, takes the registration off
+    first (`AgentConnections.cloudFarewell`). A server gives each
+    registration it takes a new version and takes off only the latest, so
+    one is sent per connection at a time and leaving waits for the one on
+    its way (`CloudPush.registering`). Once leaving a connection has
+    begun nothing registers on it again. A pairing's farewell is durable:
+    its credentials, the registration's id and its version are kept in a
+    Keychain item of their own (`happy-ios:cloud-push-unregister`) before
+    the computer is asked, and until it answers, a 401 included; a
+    computer off or out of reach is asked again while the app runs and at
+    each launch, for the registration's thirty days at most, and the app
+    left right after the tap holds background time for it. A sign-in's
+    credentials are never kept: its session ends with it. A registration
+    sent and not settled is marked (`CloudPushIDs.unsure`, kept across
+    launches, cleared by a 2xx or a 4xx other than 408 and 429): the
+    server may hold a version the phone was never given. Leaving one so
+    marked registers once more first, with the same token, for the
+    version the server holds now, then takes that off; a pairing's kept
+    farewell carries the relay token for it (`registerWith`) until the
+    computer has said its version. Every server
+    gets the same
+    relay token and the relay takes a send from whoever holds it, so a
+    push may name a connection its sender isn't: a tap only ever opens a
+    chat that connection already has.
+  - **Opening a server's push.** Its `body` is
+    `happy.cloud.push.v1`: an installation, a member, an agent and a
+    notification id, and nothing else (`CloudPushNotification`, Android's
+    rules). The tap opens that agent's chat
+    (`AppCoordinator.openAgent(fromNotification:)`) on the connection to
+    that installation as that member, switched to first, as an instance
+    link opens. A sign-in is the member it signed in as, never
+    `standalone`. A pairing is the team user its daemon says it belongs
+    to (the bootstrap's `profile.userId`, kept as
+    `AgentConnection.member`), and `standalone` when the daemon says
+    null: what a daemon outside a team sends
+    (`AgentConnections.pushMember`). Until a bootstrap has carried that
+    key (`AgentConnection.memberKnown`) a pairing is nobody's: it
+    registers nothing (`registersForPush`, `Session.renewPush` registers
+    when it turns) and no push opens on it, so a team's daemon is never
+    taken for a computer of one's own. Only the bootstrap writes the two
+    (`AgentConnections.heard`): every other change to a connection keeps
+    them, its own check's older copy included. Never another login because it
+    shares the server or is the one open; signed out or not here, nothing
+    opens. Nothing checks that a server is the installation it says it
+    is: when more than one connection matches, those to a Happy Cloud
+    host come first, then the open one, then the first listed. A
+    cloud payload this app can't read (another version, an extra or
+    missing field) opens nothing and is never read for a `sessionId`. A
+    tap that launches the app waits for the stored connections. A switch
+    from a deeper screen (a chat on another server) animates the stack to
+    the new home, and the chat opens once that has ended
+    (`AppCoordinator.openInstanceTarget`); an instance link shares this.
+    The link and the push name only the agent, so the chat opens with no
+    name and takes its home row's, a project's session too, when home has
+    it: after the chat is up, from a closed app (`ChatViewController.unnamed`).
+    A chat on no row yet (an agent newer than the home this phone has
+    read) takes the conversation's own title when its read lands. A push
+    may name an agent since gone, or one its sender made up: the chat
+    opens at once all the same, never waiting on its server, and when the
+    server answers its read 404 (`ChatSnapshot.notFound`) the chat says
+    it could not be loaded, over the server's own words
+    (`ChatPlaceholderView.Content.notFound`), in place of an empty screen.
+  - **Clearing a chat's notifications.** Once the person writes in an
+    agent's chat, on any device, that chat's delivered notifications go
+    (`CloudPushClear`): every one whose `body` is a readable
+    `happy.cloud.push.v1` naming the same installation, member and agent
+    (and, from the stream, any of the listed notification ids there)
+    leaves the list (`getDeliveredNotifications` →
+    `removeDeliveredNotifications`, `PushNotifications.remove`). Three
+    things clear:
+    - **The server's clear push**, `happy.cloud.push.clear.v1`: the same
+      five fields, its `notificationId` its own and never one to remove.
+      The server sends it with an empty title and body, and the relay
+      sends a message with none as an APNs background push
+      (`apns-push-type: background`, `content-available: 1`, priority 5),
+      so it never shows and reaches the app only through
+      `application(_:didReceiveRemoteNotification:)` (the
+      `remote-notification` background mode). iOS delivers those at its
+      discretion: throttled, and never to an app the person force-quit,
+      so a clear may not land. The relay copies `sound` into `aps` even
+      then, and Apple asks a background push to carry only
+      `content-available`, so the clear should carry no `sound`. One that arrives as an alert anyway is never presented in the
+      foreground (`willPresent` returns no options). Any
+      `happy.cloud.push.clear.*`, readable or not, opens nothing on a tap.
+    - **The stream's `push.notification.cleared`** (`{agentId,
+      notificationIds}`), while the app is connected: the engine hands it
+      to its client's `pushClears`, and `AgentConnections` names it with
+      that connection's `instanceId` and `pushMember`; a connection that
+      knows neither clears nothing, as no push opens on it.
+    - **A send from this phone** (`Conversation.send`, once the message is
+      saved), through the same path.
   - **Deliberate differences from happy-app:**
     - happy-app's backoff retries the server calls forever. Here each sync
       makes one registration attempt, and the next session start or
@@ -543,6 +672,22 @@ and fixtures remain. Preserve credential and push compatibility on upgrades.
   list stays current through its feed (events, a resync after a gap, a
   read when it opens or the stream reconnects); a page reloads from its
   header's button.
+- **Client tools** (`docs/client-tools.md` in happy-cluster): agents act in
+  the app through the tools in `ClientTools.all` (`Core/ClientTools/`); a new
+  tool is one entry there. `SyncEngine.clientTools` registers them and runs
+  the calls; `ClientToolScreens` acts on the screens and
+  `ClientToolPromptPresenter` asks first.
+  - Only the server on screen, with the app in front, offers any. Nothing is
+    done before the server takes `running`, nor twice for one call ID.
+  - Every API request to a server with the capability names this process
+    (`X-Happy-Client-Id`, `ClientIdTransport` under `AgentClient.transport`),
+    so an agent knows which app a message came from. The share extension
+    registers no tools and sends none.
+  - Always allow is kept per server and tool (Settings › Privacy › Agent
+    actions) and never covers a run the person did not start.
+  - No tool approves a permission, answers a question, sends a message, reads
+    a secret or changes a security setting. A voice call's `CallTool`s are
+    separate, and the Mac app has none of this.
 - **Viewers in headers** (Steve, every client), on a team server's agent
   conversations and Surface screens (`ViewersBarItem`, `ViewersFloat`,
   `ViewersSlotView`; the store is `SyncEngine.viewers`, `Core/Viewers/`). The route is
@@ -572,6 +717,47 @@ and fixtures remain. Preserve credential and push compatibility on upgrades.
     tier's change (`ViewerTiers.nextChange`).
   - No haptic on an arrival: `Haptics` plays only for the person's own
     acts.
+- **Sharing Spaces and automata** (Steve, every client; `capabilities.shares`,
+  `HappyCore/Agents/Shares.swift`, `HappyUI/Shares/`). Share… opens a
+  searchable people picker with an optional message (`ShareViewController`,
+  `POST /v0/shares`); it shows only where the item's `canShare` is true
+  (missing is no) and the server shares, and a refusal says why. Share Link…
+  is the system share sheet. Both are in the Space viewer's ⋯ button, the
+  Spaces list's menu, a shared row's menu, and an automaton conversation's
+  header (`AutomatonShare`). Where the new sidebar draws home
+  (`capabilities.sidebarLayout`), what was shared is said by its entries'
+  `shared` (`SidebarArrangement.shared`, `SidebarArrangementRows.sharing`);
+  only where the old list draws it is `GET /v0/shares` read (after each home
+  read, on `sidebar.updated` and on foreground) and merged into Tasks'
+  Recent by when it was shared (`SidebarRows.make(shares:)`). Either way it
+  is bold with a dot and "Shared by <name>" while new; opening it clears that at once (`SyncEngine.markShareSeen`, which
+  posts `/v0/shares/seen`). Automata are read from `GET /v0/automata` by
+  their conversation (`HomeSnapshot.automata`, the archived apart), the one
+  model, read and store of them. Whether a conversation is one, and so shows
+  its reduced chat and canvas, is decided inside the chat screen
+  (`ConversationKind`, `ConversationKindFollower`), never by what opened it. While a Space or an
+  automaton is on screen the viewers stream names it (`ViewerTarget.space`,
+  `.automaton`); the Space viewer draws its viewers beside the ⋯ button.
+  Search finds joined Spaces and the automata the phone holds, fused with
+  the computer's results (`space:<id>`, `agent:<agentId>`).
+- **Speed (Regular, Fast, Ultrafast)** is the effort chip's list's
+  Speed heading, shown only when the selected model's menu has two
+  choices or more (`ModelMenus.speeds`). Its menu is the daemon's
+  `serviceTierOptions`; on Happy Cloud each connection's models take theirs
+  from that connection's `serviceTiers` in `GET /v0/cloud/providers`
+  (`ModelCatalog.connections`, `Model.served(at:)`): Regular, then its
+  tiers, in the configuration's words or the server's own
+  (`Speed.defaultLabel`). A model it leaves out runs at Regular only, so
+  no Speed; a server without the field keeps the model's own menu. The
+  connections are read with the configuration and kept offline beside it
+  (`OfflineSnapshot.cloudProviders`), so the chips and the Speed list are
+  right in a chat's first frame and never appear late. A pick of a model or
+  connection without the chosen tier drops it to Regular
+  (`ModelCatalog.select`, `reconcileSpeed`). In the full model list a model
+  whose account offers Ultrafast wears a bolt after its name (happy-app's
+  Ionicons `flash`, `PickerContent.Line.option(ultrafast:)`, read out as
+  the tier's label); Fast, which every GPT model has, gets none, and the
+  chips never show one.
 
 ## Record kinds: current vs retired
 
@@ -643,6 +829,8 @@ the observed session projection. Equal visible snapshots are not re-emitted.
 | `HappyCore` | all | Server config, HTTP API, auth, QR login, pairing, record decryption, the delta `SyncEngine`, Socket.IO client, `AccountSession`, `AccountController`, what home shows (`MachineChoice`, `HomeState`, `SessionList`), settings logic, and the chat's model and seams (`Chat/`). |
 | `HappyLayout` | all | Pure layout functions, design tokens, the wordmark's vector paths. |
 | `HappyIcons` | all | happy-app's icon fonts as generated vector outlines, looked up by RN name (`Icon.ionicons("chevron-forward")`). |
+| `HappyDrawing` | iOS (UIKit) | What more than the app draws: the theme, fonts, icon and avatar images. Extension-safe: no `UIApplication.shared`. |
+| `HappyPicker` | iOS (UIKit) | The chat picker forwarding and sharing use. Extension-safe too; `HappyPickerKit` is both. |
 | `HappyUI` | iOS (UIKit) | Views, screens and the coordinator. Wrapped in `#if canImport(UIKit)`. |
 | `HappyApp` | iOS | `@main` AppDelegate, SceneDelegate, the composition root and push notifications. |
 
@@ -654,6 +842,16 @@ Products:
 
 ## Build and test
 
+- Use loopback TCP for local test services and their clients and helpers.
+  Bind 127.0.0.1 on port 0 and pass the actual port to the client. Avoid
+  Unix-domain sockets and stop only the services this run created.
+- Never put test files in `/tmp`, which is often memory-backed. Run tools
+  with `scripts/with-test-scratch.sh` for a fresh disk-backed directory in
+  ignored `.context/`. It passes `TMPDIR`, `TEMP` and `TMP` to children and
+  cleans up on exit. Use `TestScratch.directory` from Swift tests because
+  Foundation can ignore `TMPDIR`. A UI test's driver uses `HAPPY_TEST_SCRATCH`
+  and passes it as `TEST_RUNNER_HAPPY_TEST_SCRATCH` to Xcode.
+
 ### Linux
 
 The toolchain is Swift 6.x. The GRDB build needs the `libsqlite3-dev`
@@ -661,7 +859,7 @@ headers.
 
 ```sh
 swift build --build-system native
-swift test --build-system native         # everything except HappyUIKitTests
+scripts/with-test-scratch.sh swift test --build-system native  # except UIKit
 ```
 
 `--build-system native` is used because the newer swiftbuild backend has
@@ -720,8 +918,9 @@ identical and checks the variant keys:
 - ATS: local networking everywhere, arbitrary loads outside production.
 
 Every variant asks for push (`aps-environment`) and claims Happy Cloud's
-invite links (`applinks:happybases.com`; docs/SERVER-SIGN-IN.md, "Invite
-links"). Every variant also requests Sign in with Apple for Happy Cloud.
+invite links (`applinks:join.happy.engineering`, `applinks:happybases.com`;
+docs/SERVER-SIGN-IN.md, "Invite links") and its servers' links
+(`applinks:*.happybases.com`; "Server links"). Every variant also requests Sign in with Apple for Happy Cloud.
 Production adds its other associated domains.
 Each variant has its own Google iOS client for Continue with Google:
 `HAPPY_GOOGLE_CLIENT` in `project.yml`'s Happy target, which the plists
@@ -740,19 +939,18 @@ build number. Production continues the existing `com.ex3ndr.happy` listing; dev
 and preview ship the same number on their own listings.
 
 - The checked-in version is the upcoming release. `C` moves only when a
-  version is released publicly on the App Store; uploading to TestFlight,
+  version is released publicly on the App Store or Google Play. Uploading to TestFlight,
   production builds included, doesn't move it, so any number of builds of
   2026.11.1 go up until 2026.11.1 is released. The next version is the
-  highest `C` this UTC month's release tags carry, plus one, else 1. A
+  highest `C` released on either platform this UTC month, plus one, else 1. A
   month without a release restamps the version to the new month.
 - The build released publicly is tagged `native-ios-<version>-build<N>`
-  when it is released, never at upload (iOS counts on its own; Android has
-  its own tags). Uploads get no tag; their upload ID and binary SHA-256 go
+  when it is released, never at upload. Android has its own release tags. Uploads get no tag; their upload ID and binary SHA-256 go
   in the release report. Tags of other schemes (`2.0.0`) don't count.
 - `node scripts/native-version.cjs next ios` prints the upcoming version
   from the tags; `check ios` fails unless the checked-in version is it;
   `set ios` writes it. Before any release build run `check ios`, and if it
-  fails, `set ios`, commit and land that on `main` first.
+  fails, run `set ios` and `set android` and land both on `main` together.
 - `set` writes `MARKETING_VERSION` in `project.yml`'s base settings (the
   only one there; the Mac app and the App Clip read it too) and the copies
   xtool needs because it doesn't expand `$(VARIABLES)`: the three
@@ -801,7 +999,7 @@ change a file another workstream owns, ask the coordinator.
 
 | Workstream | Owns |
 | --- | --- |
-| Icons | `Sources/HappyIcons`, `scripts/generate-icons.*`, `Sources/HappyUI/Theme/IconImages.swift`, `ItemIcon`'s icon source, swapping SF Symbols for happy-app's icons in onboarding and troubleshoot, light/dark theme application |
+| Icons | `Sources/HappyIcons`, `scripts/generate-icons.*`, `Sources/HappyDrawing/IconImages.swift`, `ItemIcon`'s icon source, swapping SF Symbols for happy-app's icons in onboarding and troubleshoot, light/dark theme application |
 | Home | `Screens/HomeScreens.swift`, `Screens/SessionListScreens.swift`, `Screens/HomeUltraListView.swift`, `Screens/HomeRowDrawing.swift`, `Components/NoSessionsViews.swift`, home header and dock, new session screen, `Core/Home/` (including the new-session draft store and `SessionStarter`) |
 | Settings | `Screens/SettingsScreens.swift` and every settings screen, the account switcher UI, `Core/Settings/` |
 | Chat | `Sources/HappyUI/Chat/`, `Sources/HappyLayout/Chat/`, the session screen, `docs/telegram-notes.md` |
@@ -811,7 +1009,7 @@ change a file another workstream owns, ask the coordinator.
 | Sending | `Core/Chat/` sending and attachments, the outbox in `SyncEngine` and `LocalStore`, `HappyStore` schema |
 | Reducer | `Core/Chat/` reducer and `ChatFeed`, `HappyWire` session-protocol decoding |
 | Ops | `Core/Sessions/` RPC operations (`sync/ops.ts`) |
-| Push | `Sources/HappyApp/PushNotifications.swift`, `Core/Push/` routing, installation id, APNs source and token sync, the entitlements, `AppCoordinator.openSession(fromNotification:)` |
+| Push | `Sources/HappyApp/PushNotifications.swift`, `Core/Push/` routing, installation id, APNs source and token sync, the entitlements, `AppCoordinator.openSession(fromNotification:)` and `openAgent(fromNotification:)` |
 | Sync perf | Presence (`Core/Presence/`), the merge rules' skip-if-unchanged and batching in `LocalStore`, the shared per-account observations (`Core/Observation/`), the thread preconditions in `SyncEngine`, `LocalStore` and `LocalChatFeed`, the sync benchmarks (`Tests/HappyCoreTests/SyncPerf*`) |
 | Apply perf | The off-main row derivation and changesets (`Core/Changes/`), the home list and chat apply paths (`SessionListViewController.apply`, `LegacyChatViewController`'s session and snapshot handling, `ChatListView.apply`, `ChatRowMeasurer`), signposts and the main-thread counter (`HappyUI/Perf/`), the changeset tests |
 | Tablet | `Sources/HappyUI/Tablet/`, `Sources/HappyLayout/Tablet/`, `Sources/HappyCore/Tablet/`, the root container switch in `AppCoordinator`. Tablet branches inside other workstreams' screens go through their owners |
@@ -890,7 +1088,9 @@ To keep parallel work from colliding:
   is not wired yet. happy-app sets no `allowFontScaling={false}`; the only
   cap is `maxFontSizeMultiplier={1.2}` on the onboarding titles
   (`OnboardingContent.tsx`), so every other text scales uncapped.
-- Not verified anywhere yet: push delivery, presentation and taps,
+- Not verified anywhere yet: push delivery from a real server,
+  presentation, and a session push's tap (a cloud push's tap was run in
+  the simulator with `simctl push`, never on a device),
   a run in the simulator or on a device,
   `HappyUIKitTests` (built, never run), and a real in-place upgrade from an
   RN build.

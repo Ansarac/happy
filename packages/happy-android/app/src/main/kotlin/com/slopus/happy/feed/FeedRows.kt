@@ -25,7 +25,7 @@ import kotlinx.serialization.json.JsonObject
 
 /** What a Feed entry is about, as far as its glyph and its changes' noun go (desktop's `feedSubjectKind`). */
 enum class FeedSubjectKind {
-    Task, Bot, Artifact, Document, TodoList, Calendar, Surface;
+    Task, Bot, Artifact, Document, TodoList, Calendar, Vault, Surface;
 
     companion object {
         /** [artifactType] names a todo list, document or calendar artifact's kind apart from other artifacts'. */
@@ -38,6 +38,7 @@ enum class FeedSubjectKind {
                 "calendar" -> Calendar
                 else -> Artifact
             }
+            "vault" -> Vault
             "surface" -> Surface
             else -> null
         }
@@ -52,7 +53,7 @@ enum class FeedSubjectKind {
  */
 @Immutable
 sealed interface FeedFace {
-    data class Mark(val seed: String, val round: Boolean, val picture: String? = null, val thumbhash: String? = null, val happy: Boolean = false) : FeedFace
+    data class Mark(val seed: String, val round: Boolean, val picture: String? = null, val thumbhash: String? = null, val happy: Boolean = false, val icon: com.slopus.happy.agent.EntityIcon? = null) : FeedFace
     data class Tile(val kind: FeedSubjectKind, val artifactType: String? = null) : FeedFace
 }
 
@@ -80,6 +81,8 @@ data class FeedCover(
 sealed interface FeedTarget {
     /** A task's or bot's chat, by its conversation. */
     data class Chat(val agentId: String, val title: String) : FeedTarget
+    data class Vault(val id: String, val name: String) : FeedTarget
+    /** A local daemon's. */
     data class Surface(val id: String, val type: String, val name: String) : FeedTarget
     data class Artifact(val ref: ArtifactRef) : FeedTarget
 }
@@ -248,6 +251,9 @@ object FeedRows {
     /**
      * A row for each entry that can be shown, in their order. An entry
      * whose subject isn't held is left out, never shown with a stand-in.
+     * An artifact shows once, as its newest entry: [items] come newest
+     * cursor first, and an older entry for an artifact already shown is
+     * left out, as desktop's Feed does.
      */
     /**
      * [photo] is the person's own profile photo's ThumbHash, which their
@@ -259,7 +265,11 @@ object FeedRows {
         photo: String? = null, users: Map<String, TeamUser> = emptyMap(),
     ): List<FeedRow> {
         val owners = owners(catalog, photo, users)
-        return items.mapNotNull { row(it, unread(it), catalog, found, owners, personSeed, photo, users) }
+        val artifacts = HashSet<String>()
+        return items.mapNotNull { item ->
+            if (item.subject.type == "artifact" && !artifacts.add(item.subject.id)) return@mapNotNull null
+            row(item, unread(item), catalog, found, owners, personSeed, photo, users)
+        }
     }
 
     /**
@@ -292,12 +302,14 @@ object FeedRows {
     }
 
     /**
-     * A bot's or task's mark, as home's rows wear it: in a team, a task its
-     * author's face (iOS `SidebarRows.ownerMark`), the person's own from
+     * A bot's or task's mark, as home's rows wear it: a task its own icon,
+     * else in a team its author's face (iOS `SidebarRows.ownerMark`), the person's own from
      * [photo], another member's from [users], else that member's placeholder.
      */
     internal fun mark(kind: String, owner: JsonObject, catalog: AgentCatalog, photo: String?, users: Map<String, TeamUser>): FeedFace.Mark {
-        val author = owner.string("ownerUserId")?.takeIf { kind == "task" && catalog.userId != null } ?: return mark(kind, owner)
+        // A task's own icon first, over its author's face.
+        val author = owner.string("ownerUserId")?.takeIf { kind == "task" && catalog.userId != null && com.slopus.happy.agent.EntityIcon.task(owner) == null }
+            ?: return mark(kind, owner)
         val face = if (author == catalog.userId) photo else users[author]?.photo
         return FeedFace.Mark(author, round = false, picture = face?.let { TeamUser.photoPath(author) }, thumbhash = face)
     }
@@ -305,13 +317,14 @@ object FeedRows {
     /** A bot's or task's mark, as home's rows wear it. */
     internal fun mark(kind: String, owner: JsonObject): FeedFace.Mark {
         val id = owner.string("id").orEmpty()
-        val avatar = owner["avatar"] as? JsonObject
+        val icon = if (kind == "task") com.slopus.happy.agent.EntityIcon.task(owner) else com.slopus.happy.agent.EntityIcon.bot(owner)
         return FeedFace.Mark(
             seed = id,
             round = false,
-            picture = if (kind == "bot" && avatar != null) "/v0/bots/${AgentClient.escape(id)}/avatar" else null,
-            thumbhash = avatar?.string("thumbhash"),
+            picture = icon?.path,
+            thumbhash = icon?.thumbhash,
             happy = kind == "bot" && owner.string("systemKey") == "chief_of_staff",
+            icon = icon,
         )
     }
 
@@ -338,7 +351,15 @@ object FeedRows {
                 kind = if (isBot) FeedSubjectKind.Bot else FeedSubjectKind.Task
                 target = (owner["agent"] as? JsonObject)?.string("id")?.let { FeedTarget.Chat(it, name) }
             }
-            "surface" -> {
+            // An entry kept by an earlier build, or sent for older apps, calls Happy Cloud's vault a Surface: it is one where the vaults hold it.
+            "vault", "surface" -> if (item.subject.type == "vault" || id in catalog.vaults) {
+                val name = catalog.vaults[id]?.string("name")
+                if (name.isNullOrEmpty()) return null
+                title = name
+                kind = FeedSubjectKind.Vault
+                face = FeedFace.Tile(kind)
+                target = FeedTarget.Vault(id, name)
+            } else {
                 val surface = catalog.surfaces[id] ?: return null
                 val name = surface.string("name")
                 if (name.isNullOrEmpty()) return null

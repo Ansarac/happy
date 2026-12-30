@@ -7,12 +7,14 @@ import com.slopus.happy.agent.Wire
 import com.slopus.happy.agent.with
 import com.slopus.happy.search.SearchAnswer
 import com.slopus.happy.search.SearchHit
+import com.slopus.happy.search.SearchScope
 import com.slopus.happy.ui.connection.AgentHomeLayoutTest.Companion.NOW
 import com.slopus.happy.ui.connection.AgentHomeLayoutTest.Companion.big
 import com.slopus.happy.ui.connection.AgentHomeLayoutTest.Companion.catalog
 import com.slopus.happy.ui.connection.AgentHomeLayoutTest.Companion.sample
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.slopus.happy.agent.SurfaceType
@@ -42,10 +44,25 @@ class AgentSearchTest {
             is AgentFeedRow.Conversation -> row.title ?: "New chat"
             is AgentFeedRow.Folder -> row.name
             is AgentFeedRow.Surface -> row.name
+            is AgentFeedRow.Vault -> row.name
             AgentFeedRow.Artifacts -> "Artifacts"
+            is AgentFeedRow.OpenSpace -> null
             AgentFeedRow.Plugins -> "Plugins"
             AgentFeedRow.Pipelines -> "Pipelines"
+            AgentFeedRow.Automations -> "Automations"
+            AgentFeedRow.Widgets -> "Widgets"
+            AgentFeedRow.Quests -> "Quests"
+            AgentFeedRow.Handbook -> "Handbook"
+            AgentFeedRow.Memory -> "Memory"
+            AgentFeedRow.Files -> "Files"
+            is AgentFeedRow.Widget -> row.widget.name
+            is AgentFeedRow.Split, is AgentFeedRow.TabFolder -> null
+            is AgentFeedRow.Artifact, AgentFeedRow.SpacesCatalog, is AgentFeedRow.AgentEntry, is AgentFeedRow.Link -> null
             is AgentFeedRow.Feed -> "Activity"
+            is AgentFeedRow.Inbox -> "Inbox"
+            is AgentFeedRow.Channel -> "#${row.name}"
+            is AgentFeedRow.DirectMessage -> row.people.joinToString(", ") { it.name }.ifBlank { null }
+            is AgentFeedRow.Shared -> null
             is AgentFeedRow.Section -> null
         }
     }
@@ -102,8 +119,37 @@ class AgentSearchTest {
         assertTrue(found("happy").none { it.startsWith("project:") })
         assertEquals(listOf("agent:at3"), found("plan"))
         // Home's own pages, which only the phone has.
-        assertEquals(listOf("home:artifacts"), found("artif"))
+        assertEquals(listOf("page:artifacts"), found("artif"))
         assertTrue(found("zzzz").isEmpty())
+    }
+
+    /**
+     * The app's own pages (`page`): home's row for one and the daemon's are one result, drawn as home's row, with
+     * no lead of their own; one home has no row of draws as the daemon's, named in the person's language.
+     */
+    @Test
+    fun aPageIsHomesOwnRowAndTheDaemonsPageIsTheSameResult() {
+        val artifacts = SearchHit.Page("page:artifacts", 2, "artifacts", "Artifacts")
+        val chat = SearchHit.Agent("agent:z9", 1, "z9", "Artifact review", workspaceId = "w1")
+        val fused = agentSearchResults(feed, "artif", label, words, emptyList(), emptyList(), remote = SearchAnswer("artif", listOf(chat, artifacts)))
+            .filterIsInstance<AgentSearchResult.Found>()
+        // Found by both, it is one result, ranked by the fusion alone.
+        assertEquals(listOf("page:artifacts", "agent:z9"), fused.map { it.key })
+        val page = fused.first()
+        assertEquals(artifacts, page.hit)
+        assertEquals(AgentFeedRow.Artifacts, (page.drawn as AgentSearchResult.Home).item.row)
+        // A page home has no row of: the daemon's, in the person's language.
+        val named = AgentSearchWords("Quick actions", "Settings", { it }, { it }, page = { if (it == "spaces") "Espacios" else null })
+        val spaces = agentSearchResults(feed, "spa", label, named, emptyList(), emptyList(), remote = SearchAnswer("spa", listOf(SearchHit.Page("page:spaces", 1, "spaces", "Spaces"))))
+            .filterIsInstance<AgentSearchResult.Found>().single()
+        assertEquals("Espacios" to null, spaces.title to spaces.detail)
+        assertNull(spaces.local)
+        // The Spaces catalog the phone finds itself fuses with the daemon's.
+        val entry = AgentSearchEntry("spaces", "Spaces", com.slopus.happy.ui.components.Ionicon.LayersOutline) {}
+        val both = agentSearchResults(feed, "spa", label, words, emptyList(), emptyList(), remote = SearchAnswer("spa", listOf(SearchHit.Page("page:spaces", 1, "spaces", "Spaces"))), places = listOf(entry))
+            .filterIsInstance<AgentSearchResult.Found>().single()
+        assertEquals("page:spaces", both.key)
+        assertTrue(both.local is AgentSearchResult.Entry && both.hit != null)
     }
 
     /** Desktop's `workOffers`: a subtask isn't found apart, its title finds its bot or task, under every title match. */
@@ -165,10 +211,32 @@ class AgentSearchTest {
         ),
     )
 
+    /** A quest in no row of home is found from the list the feed carries, one home has as its row, each under its conversation's key; and their page. */
+    @Test
+    fun aServersQuestsAndTheirPageAreFoundByName() {
+        val quests = listOf(com.slopus.happy.quests.Quest("q1", "Bridge", taskId = "t1"), com.slopus.happy.quests.Quest("q2", "Tower", taskId = "t2"), com.slopus.happy.quests.Quest("q3", "Old tower"))
+        val shown = AgentFeed.derive(catalog(sample), quests = true, questList = quests)
+        fun found(feed: AgentFeed, query: String) = agentSearchResults(feed, query, label, words, emptyList(), emptyList()).map { it.key }
+        assertEquals("one with no task opens nothing", listOf("agent:q2"), found(shown, "tower"))
+        // The daemon's is the same one, and one the phone doesn't hold is a quest by what it says it is.
+        fun hit(agent: String, title: String) = com.slopus.happy.search.SearchHit.parse(
+            kotlinx.serialization.json.Json.parseToJsonElement("""{"type":"task","key":"task:t-$agent","rank":1,"taskId":"t-$agent","agentId":"$agent","title":"$title","archived":true,"about":{"kind":"quest","id":"$agent","format":1},"avatar":{"kind":"emoji","emoji":"🚀"}}"""), cloud = true,
+        )!!
+        fun drawn(feed: AgentFeed) = agentSearchResults(feed, "tower", label, words, emptyList(), emptyList(), remote = com.slopus.happy.search.SearchAnswer("tower", listOf(hit("q2", "Tower"), hit("q9", "Tower 9"))), cloud = true)
+            .filterIsInstance<AgentSearchResult.Found>().map { found ->
+                Triple(found.key, found.detail, ((found.local as? AgentSearchResult.Home)?.item as? AgentHomeItem.Row)?.row?.let { (it as AgentFeedRow.Conversation).content?.wire })
+            }
+        assertEquals(listOf(Triple("agent:q2", "Quest", "quest"), Triple("agent:q9", "Quest · Archived", "quest")), drawn(shown))
+        assertEquals(listOf(null, null), drawn(AgentFeed.derive(catalog(sample))).map { it.third })
+        assertEquals("home:quests", found(shown, "quests").first())
+        val off = AgentFeed.derive(catalog(sample), quests = false, questList = quests)
+        assertEquals(emptyList<String>(), found(off, "tower") + found(off, "quests"))
+    }
+
     @Test
     fun aQueryFindsArtifactsAndSurfacesRankedAsDesktopRanksThem() {
         // Searches chats and vaults, hidden for now (desktop ce24ec454 skips its own).
-        assumeTrue(SurfaceType.CHATS_AND_VAULTS_ENABLED)
+        assumeTrue(SurfaceType.VAULTS_ENABLED)
         assertEquals(
             listOf(
                 // Names that start with it: the person's own, the latest changed first; then a Surface they aren't in.
@@ -198,7 +266,7 @@ class AgentSearchTest {
      */
     @Test
     fun chatsVaultsAndSystemMonitorsAreNotFound() {
-        assumeFalse(SurfaceType.CHATS_AND_VAULTS_ENABLED)
+        assumeFalse(SurfaceType.VAULTS_ENABLED)
         val hidden = AgentSearchSources(
             surfaces = listOf(
                 AgentSearchSources.Surface(AgentFeedRow.Surface("v1", "Plan vault", "vault"), joined = true),
@@ -225,7 +293,7 @@ class AgentSearchTest {
     @Test
     fun theDaemonsResultsFuseWithThePhonesByKey() {
         // Searches chats and vaults, hidden for now (desktop ce24ec454 skips its own).
-        assumeTrue(SurfaceType.CHATS_AND_VAULTS_ENABLED)
+        assumeTrue(SurfaceType.VAULTS_ENABLED)
         val remote = SearchAnswer(
             "plan",
             listOf(
@@ -280,7 +348,7 @@ class AgentSearchTest {
     @Test
     fun theDaemonsResultsSayWhatAndWhereTheyAreAsOnDesktop() {
         // Searches chats and vaults, hidden for now (desktop ce24ec454 skips its own).
-        assumeTrue(SurfaceType.CHATS_AND_VAULTS_ENABLED)
+        assumeTrue(SurfaceType.VAULTS_ENABLED)
         val remote = SearchAnswer(
             "launch",
             listOf(
@@ -397,7 +465,7 @@ class AgentSearchTest {
     @Test
     fun launchListsAsDesktopListsIt() {
         // Searches chats and vaults, hidden for now (desktop ce24ec454 skips its own).
-        assumeTrue(SurfaceType.CHATS_AND_VAULTS_ENABLED)
+        assumeTrue(SurfaceType.VAULTS_ENABLED)
         val launch = AgentSearchSources(
             surfaces = listOf(
                 AgentSearchSources.Surface(AgentFeedRow.Surface("drive", "Company Drive", "vault"), joined = true, updatedAt = 1_794_160_538_338),
@@ -488,5 +556,163 @@ class AgentSearchTest {
         assertTrue(AgentSearch.pullCloses(24.dp, 700.dp))
         assertFalse(AgentSearch.pullCloses(99.dp, 699.dp))
         assertFalse(AgentSearch.pullCloses(23.dp, 2000.dp))
+    }
+
+    /** searchV2 (§4): a task, bot or automaton is its conversation, one result with home's row; the rest each open where they live. */
+    @Test
+    fun searchV2sTypesFuseWithHomesRowsAndSayWhatTheyAre() {
+        fun hit(json: String) = SearchHit.parse(kotlinx.serialization.json.Json.parseToJsonElement(json))!!
+        val remote = SearchAnswer(
+            "review",
+            listOf(
+                hit("""{"type":"bot","key":"bot:b1","rank":1,"botId":"b1","name":"Review bot","username":"reviewer","avatar":null,"archived":false,"agentId":"ab1"}"""),
+                hit("""{"type":"task","key":"task:t9","rank":2,"taskId":"t9","agentId":"at9","title":"Review the launch","joined":false,"left":true,"archived":false,"draft":false,"inFolder":false}"""),
+                hit("""{"type":"channel","key":"channel:c1","rank":3,"channelId":"c1","kind":"channel","name":"review","joined":false,"archived":false}"""),
+                hit("""{"type":"channel","key":"channel:c2","rank":4,"channelId":"c2","kind":"channel","name":"reviews-old","joined":false,"archived":true}"""),
+                hit("""{"type":"automaton","key":"automaton:a1","rank":6,"automatonId":"a1","name":"Reviewer","username":null,"avatar":null,"archived":false,"agentId":null}"""),
+                hit("""{"type":"message","key":"message:at9:m1","rank":7,"agentId":"at9","messageId":"m1","role":"user","snippet":"review it","createdAt":5,"projectId":null}"""),
+                // A channel's message: no agent, its channel instead.
+                hit("""{"type":"message","key":"message:c1:m2","rank":8,"agentId":null,"channelId":"c1","messageId":"m2","role":"user","authorUserId":"u2","snippet":"review the copy","createdAt":0}"""),
+            ),
+        )
+        // Folders are gone: a folder the server still finds is no result.
+        assertNull(SearchHit.parse(kotlinx.serialization.json.Json.parseToJsonElement("""{"type":"folder","key":"folder:f1","rank":5,"folderId":"f1","name":"Reviews","parentId":null}""")))
+        val results = agentSearchResults(feed, "review", label, words, emptyList(), emptyList(), AgentSearchSources.None, remote, cloud = true)
+            .filterIsInstance<AgentSearchResult.Found>()
+        // The bot found by the server and by home are one: home's row.
+        assertEquals(listOf("agent:ab1", "agent:at9", "channel:c1", "message:at9:m1", "message:c1:m2"), results.map { it.key })
+        assertTrue(results[0].local is AgentSearchResult.Home)
+        assertEquals(listOf("Review the launch", "#review", "review it", "review the copy"), results.drop(1).map { it.title })
+        assertEquals(listOf("Task · not joined", "Channel · not joined"), results.drop(1).take(2).map { it.detail })
+        // Named by where it is; a channel home doesn't list says Channel.
+        assertEquals("Channel", results.last().detail)
+        // Only Happy Cloud searches channels: elsewhere one opens nowhere.
+        assertFalse(searchHitOpens(remote.hits.last(), cloud = false))
+    }
+
+    /**
+     * Spaces the phone holds (open, or shared with the person) and the automata they see are found
+     * on the phone too, drawn and opened as the daemon's own results, and fused with them: an
+     * automaton under its conversation. A Space only where the server has Spaces.
+     */
+    @Test
+    fun loadedSpacesAndAutomataAreFoundLocallyAndFuseWithTheDaemons() {
+        val space = SearchHit.Space("space:abcdefghijklmnopqrstuvwx", 1, "abcdefghijklmnopqrstuvwx", "Roadmap board", "html", publishedVersion = 1, joined = true)
+        val automaton = SearchHit.Automaton("automaton:au1", 1, "au1", "Roadmap digest", username = "digest", agentId = "aa1")
+        val hidden = SearchHit.Automaton("automaton:au2", 1, "au2", "Roadmap old", archived = true, agentId = "aa2")
+        val sources = AgentSearchSources(spaces = listOf(space), automata = listOf(automaton, hidden))
+        val spaced = feed.copy(spaces = true)
+        val results = agentSearchResults(spaced, "roadmap", label, words, emptyList(), emptyList(), sources).filterIsInstance<AgentSearchResult.Found>()
+        assertEquals(listOf("space:abcdefghijklmnopqrstuvwx", "agent:aa1"), results.map { it.key })
+        assertEquals(space, results[0].hit)
+        assertEquals(null, results[0].local)
+        assertEquals("Space", results[0].detail)
+        assertEquals("Automaton · @digest", results[1].detail)
+        // The daemon's answer for the same automaton is one result.
+        val remote = SearchAnswer("roadmap", listOf(automaton.copy(rank = 1)))
+        assertEquals(1, agentSearchResults(spaced, "roadmap", label, words, emptyList(), emptyList(), sources, remote).count { it.key == "agent:aa1" })
+        // Without Spaces on the server, none is found.
+        assertEquals(listOf("agent:aa1"), agentSearchResults(feed, "roadmap", label, words, emptyList(), emptyList(), sources).map { it.key })
+        // Both are asked of the daemon under searchV2.
+        val types = com.slopus.happy.search.SearchClient.request("q", v2 = true)["types"].toString()
+        assertTrue("\"space\"" in types && "\"automaton\"" in types)
+    }
+
+    // The narrowed scopes.
+
+    private val scopeSources = AgentSearchSources(
+        artifacts = listOf(
+            AgentSearchSources.Artifact(com.slopus.happy.artifacts.ArtifactRef("r1", 1, "html", "Release page", true), updatedAt = 1),
+            AgentSearchSources.Artifact(com.slopus.happy.artifacts.ArtifactRef("r2", 1, "rich_document", "Launch notes", true), updatedAt = 2),
+        ),
+        channels = listOf(
+            AgentSearchSources.Channel(AgentFeedRow.Channel("c1", "general"), updatedAt = 5),
+            AgentSearchSources.Channel(AgentFeedRow.Channel("c2", "release", private = true), topic = "What ships next", updatedAt = 9),
+            AgentSearchSources.Channel(AgentFeedRow.DirectMessage("d1", listOf(com.slopus.happy.agent.TeamUser("u1", "Ann Release"))), updatedAt = 7),
+        ),
+        automata = listOf(SearchHit.Automaton("automaton:au1", 1, "au1", "Release digest", agentId = "aa1")),
+        spaces = listOf(SearchHit.Space("space:abcdefghijklmnopqrstuvwx", 1, "abcdefghijklmnopqrstuvwx", "Release board", "html", 1, true)),
+    )
+    private val team = listOf(com.slopus.happy.agent.TeamUser("u1", "Ann Release"), com.slopus.happy.agent.TeamUser("u2", "bea"), com.slopus.happy.agent.TeamUser("u3", ""))
+    private val scopeHits = listOf(
+        SearchHit.Message("message:c9:m1", 1, channelId = "c9", messageId = "m1", role = "user", snippet = "the release is out"),
+        SearchHit.Message("message:at1:m2", 2, agentId = "at1", messageId = "m2", snippet = "release it"),
+        SearchHit.User("user:u1", 3, "u1", "Ann Release"),
+        SearchHit.User("user:u9", 4, "u9", "Rele Ase"),
+        SearchHit.Channel("channel:c2", 5, "c2", name = "release"),
+        SearchHit.Channel("channel:c8", 6, "c8", name = "releases", joined = false),
+        SearchHit.Task("task:t2", 7, "t2", "at2", "Write release notes"),
+        SearchHit.Bot("bot:b9", 8, "b9", "Release bot", agentId = "ab9"),
+        SearchHit.Document("document:r2", 9, "r2", "Launch notes", match = "content", snippet = "the release on Friday"),
+        SearchHit.Todo("todo:t1", 10, "r7", "t1", "Release the app"),
+        SearchHit.Page("page:files", 11, "files", "Files"),
+        SearchHit.Space("space:bbcdefghijklmnopqrstuvwx", 12, "bbcdefghijklmnopqrstuvwx", "Release", "html", 1, true),
+    )
+    private val anEntry = AgentSearchEntry("e", "Release", com.slopus.happy.ui.components.Ionicon.SettingsOutline) {}
+
+    private fun scoped(scope: SearchScope, query: String, hits: List<SearchHit> = scopeHits, people: Boolean = true) =
+        agentSearchResults(feed.copy(spaces = true), query, label, words, listOf(anEntry), listOf(anEntry), scopeSources, SearchAnswer(query, hits), people = people, cloud = true, places = listOf(anEntry), scope = scope, team = team)
+
+    /** Each scope is its own kind: the phone's first, then the server's by name and by words; no actions, settings, pages or Spaces. */
+    @Test
+    fun aNarrowedScopeShowsOnlyItsKind() {
+        fun keys(scope: SearchScope) = scoped(scope, "release").map { it.key }
+        assertEquals(listOf("channel:c2", "channel:d1", "channel:c8", "message:c9:m1"), keys(SearchScope.Channels))
+        assertEquals(listOf("user:u1", "user:u9"), keys(SearchScope.People))
+        assertEquals(listOf("agent:aa1", "agent:at2", "agent:ab9", "message:at1:m2"), keys(SearchScope.Agents))
+        // One the phone finds only by the server's words keeps the server's words under it.
+        assertEquals(listOf("artifact:r1", "todo:t1", "document:r2"), keys(SearchScope.Artifacts))
+        assertEquals("the release on Friday", (scoped(SearchScope.Artifacts, "release").last() as AgentSearchResult.Found).detail)
+        val channels = scoped(SearchScope.Channels, "release")
+        assertEquals(listOf("release", "Ann Release", "releases", "the release is out"), channels.map { (it as AgentSearchResult.Found).title })
+        assertEquals(listOf("Channel", "Direct message", "Channel · not joined", "Channel"), channels.map { (it as AgentSearchResult.Found).detail })
+        assertEquals(listOf(true, false, false, false) to listOf(false, false, false, true), channels.map { (it as AgentSearchResult.Found).place.first } to channels.map { (it as AgentSearchResult.Found).place.last })
+    }
+
+    /** Nothing typed: all the phone holds of the kind, the latest first, and nothing of a server's stale answer. */
+    @Test
+    fun anUntypedScopeListsWhatThePhoneHolds() {
+        fun keys(scope: SearchScope) = scoped(scope, " ").map { it.key }
+        assertEquals(listOf("channel:c2", "channel:d1", "channel:c1"), keys(SearchScope.Channels))
+        assertEquals(listOf("user:u1", "user:u2"), keys(SearchScope.People))
+        assertEquals(listOf("document:r2", "artifact:r1"), keys(SearchScope.Artifacts))
+        // Home's own bots, tasks and chats, subtasks under theirs; a project's chats last.
+        assertEquals(listOf("agent:at1", "agent:ab1", "agent:ab2"), keys(SearchScope.Agents).take(3))
+        assertEquals(listOf("agent:ap1", "agent:aw1"), keys(SearchScope.Agents).takeLast(2))
+        assertFalse("agent:as1" in keys(SearchScope.Agents))
+        // Everything still shows recents.
+        assertEquals(keys(AgentSearch.recent(feed)), scoped(SearchScope.Everything, " ").map { it.key })
+    }
+
+    /** A # typed before a channel's name names it all the same. */
+    @Test
+    fun aChannelIsFoundWithItsHash() {
+        assertEquals(listOf("channel:c1"), scoped(SearchScope.Channels, "#gen", emptyList()).map { it.key })
+        assertEquals(3, scoped(SearchScope.Channels, "#", emptyList()).size)
+    }
+
+    /** Only Happy Cloud has profiles: elsewhere the scope has nobody. */
+    @Test
+    fun peopleAreHappyClouds() = assertTrue(scoped(SearchScope.People, "release", people = false).isEmpty() && scoped(SearchScope.People, "", people = false).isEmpty())
+
+    /** Everything takes nothing from the scopes: the phone's own channels and people stay out of it, as they were. */
+    @Test
+    fun everythingIsAsItWas() {
+        val shown = agentSearchResults(feed, "release", label, words, emptyList(), emptyList(), scopeSources, null, people = true, cloud = true, team = team).map { it.key }
+        assertEquals(agentSearchResults(feed, "release", label, words, emptyList(), emptyList(), scopeSources.copy(channels = emptyList()), null, people = true, cloud = true).map { it.key }, shown)
+        assertTrue(shown.none { it.startsWith("channel:") || it.startsWith("user:") })
+    }
+
+    /** Fifty of the phone's, and up to fifty more of the server's under them: its answer moves none of the phone's. */
+    @Test
+    fun aScopeListsFiftyAndTheServersFiftyUnderThem() {
+        val many = AgentFeed.derive(catalog(big(70)))
+        val hits = (0 until 60).map { SearchHit.Message("message:at1:m$it", it + 1, agentId = "at1", messageId = "m$it", snippet = "number $it") }
+        fun shown(remote: SearchAnswer?) = agentSearchResults(many, "number", label, words, emptyList(), emptyList(), remote = remote, cloud = true, scope = SearchScope.Agents).map { it.key }
+        val alone = shown(null)
+        assertEquals(50, alone.size)
+        val both = shown(SearchAnswer("number", hits))
+        assertEquals(alone, both.take(50))
+        assertEquals(100, both.size)
     }
 }

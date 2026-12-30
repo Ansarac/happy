@@ -33,6 +33,13 @@ final class StateSceneTests: XCTestCase {
         .closedLock: "f6087f51de1ccc7dea5cfb9853292bc14271e86e9390a8fbc9514b31b32a0ad8",
         .openHands: "7b5b9d98156057d2fb4cb895f0a462e943942be190dd0a302935e2ef306420b4",
         .cloudVariation: "4833ea8c714e353818667d8c8e39ce807273e86c79c2d473f2331a00526600aa",
+        // Desktop's 🪩, for onboarding's Add a card (PROVENANCE.md).
+        .mirrorBall: "58f32f20c8ac9d81f1cc403f6a473e1ff4480cd6aff986d1327efcc95d060a81",
+        // Desktop's 🙉, its matte made a mask (PROVENANCE.md).
+        .monkeyHearNoEvil: "f5a3569121ec8dd22b939898032094a0e5543e0c092d8fb3f739c5db9392d617",
+        // The 📝 and ✅ stickers Steve supplied for documents and todo lists (PROVENANCE.md).
+        .memo: "6d5ae79b258192b10b378ff8b1cd64164022ec107d2032ac38f7c07bb2454cee",
+        .checkmark: "f4b52290c81e62c6abc5679a597c9e615cae829e3056547be25f88da4e459284",
     ]
 
     private func url(_ scene: StateScene) throws -> URL {
@@ -66,11 +73,11 @@ final class StateSceneTests: XCTestCase {
     /// shape animations, so nothing here should have an expression, an
     /// effect, a matte or a text layer.
     ///
-    /// The mic is the one with a track matte: voice's sheets drew it with
-    /// this same engine before it was a scene, and Lottie's Core Animation
-    /// engine draws mattes.
+    /// The mic and the memo have track mattes: voice's sheets drew the mic
+    /// with this same engine before it was a scene, and Lottie's Core
+    /// Animation engine draws mattes.
     func testNoSceneUsesSomethingLottieCannotDraw() throws {
-        let mattes: Set<StateScene> = [.podcastMic]
+        let mattes: Set<StateScene> = [.podcastMic, .memo]
         for scene in StateScene.allCases {
             let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url(scene)))
             let json = try XCTUnwrap(object as? [String: Any])
@@ -225,6 +232,28 @@ final class StateSceneTests: XCTestCase {
         window.isHidden = true
     }
 
+    /// `still` is a picture: the held frame from the start, and neither a
+    /// tap nor VoiceOver's activation moves it or is offered (Open Happy on
+    /// your computer's TV, beside its instructions).
+    func testStillNeverMovesOnArrivalOrWhenAsked() async throws {
+        let view = StateSceneView(scene: .tv, size: 128, play: .still, replayLabel: "Play again")
+        let window = shown(view)
+        try await loaded(view)
+        XCTAssertFalse(view.isAnimating, "it moved on arrival")
+        XCTAssertEqual(view.progress, 1, accuracy: 0.001, "the last frame, not a blank first one")
+        view.replay()
+        XCTAssertFalse(view.isAnimating, "a tap played it")
+        XCTAssertFalse(view.accessibilityActivate())
+        XCTAssertFalse(view.isAnimating)
+        XCTAssertEqual(view.progress, 1, accuracy: 0.001)
+        XCTAssertFalse(view.isAccessibilityElement, "nothing to offer: it has no action")
+        XCTAssertFalse(view.isUserInteractionEnabled)
+        view.isHidden = true
+        view.isHidden = false
+        XCTAssertFalse(view.isAnimating, "appearing again moved it")
+        window.isHidden = true
+    }
+
     /// The magic wand rests on its first frame, whether it appears on its
     /// own or on demand; a tap plays
     /// it once through and shows the first frame again.
@@ -240,10 +269,22 @@ final class StateSceneTests: XCTestCase {
             XCTAssertTrue(view.isAnimating, "\(play): a tap plays it")
             try await Task.sleep(nanoseconds: 1_200_000_000)
             XCTAssertTrue(view.isAnimating, "\(play): once through, 180 frames at 60 fps")
-            for _ in 0..<80 where view.isAnimating {
+            // Lottie stops moving frames, on the last one, before it
+            // delivers the completion that puts the wand back at rest.
+            func finishedPlaying() -> Bool {
+                guard !view.isAnimating else { return false }
+                #if DEBUG
+                guard !view.isPlaybackCompletionPending else { return false }
+                #endif
+                return true
+            }
+            for _ in 0..<80 where !finishedPlaying() {
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
             XCTAssertFalse(view.isAnimating, "\(play): it stops")
+            #if DEBUG
+            XCTAssertFalse(view.isPlaybackCompletionPending, "\(play): its play ended")
+            #endif
             XCTAssertEqual(view.progress, 0, accuracy: 0.001, "\(play): back at rest")
             view.isHidden = true
             view.isHidden = false

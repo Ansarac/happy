@@ -91,7 +91,9 @@ class DeepLinksTest {
         // Any other host or path is no invite: the web's own, or an app path with no screen.
         assertNull(parseDeepLink("https://$host/#$token"))
         assertNull(parseDeepLink("https://$host/"))
-        assertNull(parseDeepLink("https://acme.$host/join#$token"))
+        // A server's own invite link is an invite; anything else of its web app isn't one.
+        assertEquals(DeepLink.CloudServerInvite(com.slopus.happy.connection.CloudInvite(token)), parseDeepLink("https://acme.$host/join#$token"))
+        assertNull(parseDeepLink("https://acme.$host/#$token"))
         assertNull(parseDeepLink("https://join.$host/#$token"))
         // `/join` to the letter, on the host alone: a trailing slash, a port or user info is not the invite's address.
         assertNull(parseDeepLink("https://$host/join/#$token"))
@@ -153,6 +155,24 @@ class DeepLinksTest {
         assertEquals(DeepLink.CloudServerInvite(com.slopus.happy.connection.CloudInvite(token)), parseDeepLink("happy://cloud/join#$token"))
         // Nothing of a decorated link is kept or printed.
         assertEquals("CloudServers", parseDeepLink("happy://cloud/servers#$token").toString())
+    }
+
+    @Test
+    fun aNamedCloudServerLinkOpensOnlyTheExactServer() {
+        val destination = DeepLink.CloudServer("acme-team")
+        for (link in listOf("https://happybases.com/servers/acme-team", "happy://cloud/servers/acme-team")) {
+            assertEquals(destination, parseDeepLink(link))
+            assertTrue(DeepLinks.offer(Intent(Intent.ACTION_VIEW, Uri.parse(link))))
+            assertEquals(destination, DeepLinks.pending.value)
+            DeepLinks.consume(destination)
+        }
+        for (link in listOf(
+            "https://happybases.com.evil.example/servers/acme-team",
+            "https://evil@happybases.com/servers/acme-team", "https://happybases.com:443/servers/acme-team",
+            "http://happybases.com/servers/acme-team", "https://happybases.com/servers/acme-team?next=/settings",
+            "happy://cloud/servers/acme-team/", "happy://cloud/servers/acme%2Fteam", "happy://cloud/servers/../acme-team",
+            "happy://cloud/servers/-acme", "happy://cloud/servers/acme-team#other", "happy://cloud/servers/ACME",
+        )) assertNull(link, parseDeepLink(link))
     }
 
     @Test

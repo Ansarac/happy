@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import UIKit
@@ -6,10 +7,18 @@ import UIKit
 /// The person's own profile on a paired computer, opened from Settings'
 /// Profile row: their picture (else the placeholder their ID picks), large
 /// and round, with "Change Photo" (the system's photo picker) under it, the
-/// name as a field in a settings card, and "Remove Photo" while there is a
+/// name as a field in a settings card, their status where the server keeps
+/// one (`StatusEditorViewController`), and "Remove Photo" while there is a
 /// picture. A change shows at once and stays until the computer answers
 /// (`ProfileSource`); a failure puts the computer's back and says so.
-final class ProfileViewController: UIViewController, UITextFieldDelegate {
+final class ProfileViewController: UIViewController, UITextFieldDelegate, AnalyticsPlaced {
+    var analyticsScreen: AnalyticsEvent.Screen? { .settingsProfile }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        placeDisappeared(analyticsScreen)
+    }
+
     private let source: ProfileSource
     private let scroll = UIScrollView()
     private let avatar = UIImageView()
@@ -83,11 +92,13 @@ final class ProfileViewController: UIViewController, UITextFieldDelegate {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        placeAppeared(analyticsScreen)
         appeared = true
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        placeWillDisappear()
         // Going back keeps a name being typed.
         if nameField.isFirstResponder { nameField.resignFirstResponder() }
     }
@@ -106,19 +117,22 @@ final class ProfileViewController: UIViewController, UITextFieldDelegate {
         // Never under the person's fingers.
         if !nameField.isFirstResponder, nameField.text != state.name { nameField.text = state.name }
         var rows: [[SettingsRow]] = [[SettingsRow(id: "profile-name", title: "", accessory: .none, action: { [weak self] in self?.nameField.becomeFirstResponder() })]]
+        // Once read, so it never offers to set one that is there.
+        if source.servesStatus(), state.profile != nil {
+            rows.append([SettingsRow(id: "status", title: Strings.OwnStatus.title, value: Strings.OwnStatus.line(state.status) ?? Strings.OwnStatus.set, action: { [weak self] in self?.editStatus() })])
+        }
         if state.hasPhoto {
             rows.append([SettingsRow(id: "remove-photo", title: Strings.Profile.removePhoto, accessory: .none, destructive: true, action: { [weak self] in self?.removePhoto() })])
         }
-        guard rows.map({ $0.map(\.id) }) != shownRowIDs || cards.isEmpty else { return }
+        let values = rows.map { $0.map(\.value) }
+        guard rows.map({ $0.map(\.id) }) != shownRowIDs || values != self.rows.map({ $0.map(\.value) }) || cards.isEmpty else { return }
         self.rows = rows
         while cards.count < rows.count { let card = SettingsCardView(); scroll.insertSubview(card, belowSubview: changePhoto); cards.append(card) }
         while cards.count > rows.count { cards.removeLast().removeFromSuperview() }
         if nameField.superview == nil { scroll.addSubview(nameField) }
-        if appeared {
-            UIView.animate(withDuration: 0.2) { self.view.layoutIfNeeded() }
-        } else {
-            view.setNeedsLayout()
-        }
+        // Asked for by itself: a value alone changes no subview.
+        view.setNeedsLayout()
+        if appeared { UIView.animate(withDuration: 0.2) { self.view.layoutIfNeeded() } }
     }
 
     override func viewDidLayoutSubviews() {
@@ -141,6 +155,10 @@ final class ProfileViewController: UIViewController, UITextFieldDelegate {
 
     // MARK: Name
 
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        Analytics.shared.controlUsed(.profileEditName, on: .settingsProfile)
+    }
+
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
         return true
@@ -160,11 +178,14 @@ final class ProfileViewController: UIViewController, UITextFieldDelegate {
     /// Shown at once by the source; an alert if the computer refuses it.
     private func save(_ name: String) {
         Haptics.play(.renamed)
+        let attempt = Analytics.shared.configStarted(.profileSave, on: .settingsProfile)
         let saving = source.rename(name)
         Task { [weak self, source] in
             do {
                 try await saving.value
+                attempt.succeeded()
             } catch {
+                attempt.ended(error)
                 guard let self else { return }
                 if !nameField.isFirstResponder { nameField.text = source.state.name }
                 fail(Strings.Profile.couldNotSave, error)
@@ -172,7 +193,27 @@ final class ProfileViewController: UIViewController, UITextFieldDelegate {
         }
     }
 
+    // MARK: Status
+
+    private func editStatus() {
+        if nameField.isFirstResponder { nameField.resignFirstResponder() }
+        navigationController?.pushViewController(StatusEditorViewController(source: source) { [weak self] in self?.setStatus($0) }, animated: true)
+    }
+
+    private func setStatus(_ status: UserStatus?) {
+        let saving = source.setStatus(status)
+        Task { [weak self] in
+            do { try await saving.value } catch { self?.fail(Strings.OwnStatus.couldNotSave, error) }
+        }
+    }
+
     private func fail(_ title: String, _ error: Error) {
+        // Refused before the editor has slid away: said once it has.
+        let waits = navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in self?.say(title, error) }
+        if waits != true { say(title, error) }
+    }
+
+    private func say(_ title: String, _ error: Error) {
         let message = Store.describe(error)
         // Gone back already: Settings is where it is said.
         let host = view.window != nil ? self : navigationController?.topViewController ?? self
@@ -184,26 +225,34 @@ final class ProfileViewController: UIViewController, UITextFieldDelegate {
 
     @objc private func pickPhoto() {
         if nameField.isFirstResponder { nameField.resignFirstResponder() }
+        Analytics.shared.controlUsed(.profileEditPhoto, on: .settingsProfile)
         photoPicker.present(from: self)
     }
 
     func setPhoto(_ image: UIImage) {
+        let attempt = Analytics.shared.configStarted(.profilePhotoChange, on: .settingsProfile)
         let saving = source.setPhoto(image)
         Task { [weak self] in
             do {
                 try await saving.value
+                attempt.succeeded()
             } catch {
+                attempt.ended(error)
                 self?.fail(Strings.Profile.couldNotChangePhoto, error)
             }
         }
     }
 
     private func removePhoto() {
+        Analytics.shared.controlUsed(.profileEditPhoto, on: .settingsProfile)
+        let attempt = Analytics.shared.configStarted(.profilePhotoChange, on: .settingsProfile)
         let removing = source.removePhoto()
         Task { [weak self] in
             do {
                 try await removing.value
+                attempt.succeeded()
             } catch {
+                attempt.ended(error)
                 self?.fail(Strings.Profile.couldNotRemovePhoto, error)
             }
         }

@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import HappyAnalytics
 import HappyCore
 import HappyLayout
 import HappyStore
@@ -18,7 +19,10 @@ import UIKit
 /// giving way to the link's status while the account isn't live
 /// (`AccountSwitcher.link`), and the filter menu and settings at the right.
 /// As the iPad's sidebar (`SidebarColumnTrait`) settings and compose are
-/// the sidebar's own bar at its foot instead (`SidebarBottomBar`).
+/// the sidebar's own bar at its foot instead (`SidebarBottomBar`). On an
+/// iPhone, as a Happy Cluster home's: ☰ at the left opens the drawer
+/// (`PhoneDrawer`), which holds the accounts and Settings, the switcher is
+/// the title, centred, and the filter menu is alone at the right.
 ///
 /// Nothing is typed here: compose in the bar (`compose()`) opens an empty
 /// chat, whose first send starts the session (`LegacyComposeStart`). It is
@@ -32,6 +36,8 @@ import UIKit
 /// are when a computer arrives, as they do in happy-app.
 public final class LegacyHomeViewController: UIViewController, ComposeHosting {
     private let context: AppContext
+    /// What home announces at its top (`HomeAnnouncements`).
+    private var announcement: HomeAnnouncementSlot?
     private let session: AccountSession
     /// Home's content worked out off the main thread from the account's
     /// home feed (`HomeDerivation`); only what changed is applied here.
@@ -75,6 +81,7 @@ public final class LegacyHomeViewController: UIViewController, ComposeHosting {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        defer { announcement = HomeAnnouncementSlot(in: view, context: context) }
         // No ground as the iPad's sidebar, where the system's sidebar shows.
         applyGround()
         registerForTraitChanges([SidebarColumnTrait.self]) { (self: Self, _) in
@@ -177,10 +184,14 @@ public final class LegacyHomeViewController: UIViewController, ComposeHosting {
         // The server may have changed on a screen pushed from here.
         updateNavigation(animated: animated)
         HomeToolbar.show(for: self, animated: animated)
+        if usesDrawer, let navigation = navigationController, navigation.viewControllers.first === self {
+            PhoneDrawer.attach(home: self, context: context, id: session.keys.anonID, to: navigation)
+        }
     }
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        Analytics.shared.screenViewed(.home)
         #if DEBUG
         launchCall()
         #endif
@@ -205,6 +216,7 @@ public final class LegacyHomeViewController: UIViewController, ComposeHosting {
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        defer { announcement?.place(over: view) }
         switcher?.layout()
         var control: CGRect?
         if !bottomBar.isHidden {
@@ -350,10 +362,13 @@ public final class LegacyHomeViewController: UIViewController, ComposeHosting {
         let floating = true
         if floating {
             let sidebar = traitCollection.isSidebarColumn
-            navigationItem.leftBarButtonItem = switcher?.barItem
-            var items: [HeaderBar.Trailing: UIBarButtonItem] = sidebar ? [.filter: filterItem] : [.filter: filterItem, .settings: settingsItem]
-            // Voice, as on an agent's home: once a computer is linked.
-            if !sidebar, mayCall { items[.call] = callItem }
+            navigationItem.leftBarButtonItem = usesDrawer ? menuItem : switcher?.barItem
+            switcher?.isTitle = usesDrawer
+            navigationItem.titleView = usesDrawer ? switcher?.view : nil
+            var items: [HeaderBar.Trailing: UIBarButtonItem] = sidebar || usesDrawer ? [.filter: filterItem] : [.filter: filterItem, .settings: settingsItem]
+            // Voice, as on an agent's home: once a computer is linked. The
+            // sidebar keeps it too; only settings goes to its foot.
+            if mayCall { items[.call] = callItem }
             bottomBar.isHidden = !sidebar
             bottomBar.showsCompose = canCompose
             // The same items each time: a button rebuilt under a finger
@@ -434,6 +449,14 @@ public final class LegacyHomeViewController: UIViewController, ComposeHosting {
     private var networkWatch: NetworkPathWatch?
 
     private lazy var settingsItem = HeaderBar.settingsItem { [weak self] in self?.openSettings() }
+    private lazy var menuItem = HeaderBar.menuItem { [weak self] in
+        guard let navigation = self?.navigationController else { return }
+        PhoneDrawer.of(navigation)?.open()
+    }
+
+    /// An iPhone's: settings is the drawer's. The iPad keeps its sidebar,
+    /// and settings in the bar where it shows none.
+    private var usesDrawer: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private lazy var callItem = HeaderBar.callItem { [weak self] in self?.startCall() }
 
     /// A call has something to talk about once a computer is linked.

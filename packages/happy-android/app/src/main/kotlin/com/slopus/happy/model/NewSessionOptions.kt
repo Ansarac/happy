@@ -59,6 +59,7 @@ data class WorktreeListing(val target: WorktreeTarget, val worktrees: List<GitWo
 @Immutable
 class NewSessionLabels(
     val selectMachine: String = "Select machine",
+    val unknownMachine: String = "Unknown machine",
     val project: String = "Project",
     val projects: String = "Projects",
     val noWorktree: String = "No worktree",
@@ -276,7 +277,7 @@ fun resolveNewSessionOptions(
     machinesSynced: Boolean = true,
 ): NewSessionOptions {
     // A person picks a computer, not a daemon: the Happy CLI and Happy Agent pair is offered once.
-    val choices = collectMachineChoices(machines)
+    val choices = collectMachineChoices(machines, labels.unknownMachine)
     val choice = findMachineChoice(choices, draft.selectedMachineId)
     val machineOptions = choices.sortedByDescending { it.online }.map {
         PickerOption(it.id, it.name, if (it.online) labels.online else labels.lastSeen(it.activeAt))
@@ -373,8 +374,8 @@ fun resolveNewSessionOptions(
             PickerSection(providerId, group.first().providerName, group.map { PickerOption(it.key, it.name) })
         }
     } else {
-        val supported = ModeOptions.filterModelModesForCli(ModeOptions.modelModes(agentType.wire), cliVersion, defaults.modelMode)
-        val models = ModeOptions.includeConfiguredModel(agentType.wire, supported, defaults.modelMode)
+        val supported = ModeOptions.filterModelModesForCli(ModeOptions.modelModes(agentType.wire, translate), cliVersion, defaults.modelMode)
+        val models = ModeOptions.includeConfiguredModel(agentType.wire, supported, defaults.modelMode, translate)
         listOf(PickerSection("__models__", null, models.map { it.toPicker() }))
     }
     val modelOptions = modelSections.flatMap { it.options }
@@ -388,7 +389,7 @@ fun resolveNewSessionOptions(
         emptyList()
     } else {
         rigCreation?.effortsForModel(model?.key)?.map { PickerOption(it, it) }
-            ?: ModeOptions.effortLevelsForModel(agentType.wire, model?.key ?: "default").map { it.toPicker() }
+            ?: ModeOptions.effortLevelsForModel(agentType.wire, model?.key ?: "default", translate).map { it.toPicker() }
     }
     val effortDefault = rigCreation?.defaultEffortForModel(model?.key) ?: defaults.effortLevel
     val effort = resolvePickerOption(efforts, listOf(draft.effortLevel, effortDefault))

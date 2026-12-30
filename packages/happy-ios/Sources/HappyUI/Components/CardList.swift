@@ -36,6 +36,12 @@ struct CardItem: Equatable, Sendable {
     /// heading or a note.
     var card: CGRect?
     var place = CardPlace.alone
+    /// The card is the page's own ground inside a hairline, not a filled
+    /// card on a grouped ground (the Handbook's sections).
+    var bordered = false
+    /// The card's fill when it isn't a grouped page's (a list on the
+    /// chats' wallpaper).
+    var fill: ColorToken?
     var drawing: CardDrawing
     /// A finger lights it and a tap opens it.
     var opens = false
@@ -94,13 +100,13 @@ enum CardItems {
     /// nothing, a list's footing. A `scene` stands over the words, for an
     /// empty list whose state has one; `fill`, what the list shows, stands
     /// both in its middle (`CardNoteLayout`).
-    nonisolated static func note(_ id: String, _ text: String, size: CGFloat = CardListMetrics.noteSize, padding: CGFloat = 24, scene: StateScene? = nil, fill: CGFloat? = nil, width: CGFloat, maxWidth: CGFloat, scale: CGFloat, dark: Bool, displayScale: CGFloat) -> CardItem {
+    nonisolated static func note(_ id: String, _ text: String, size: CGFloat = CardListMetrics.noteSize, padding: CGFloat = 24, scene: StateScene? = nil, fill: CGFloat? = nil, ink: ColorToken = Palette.settingsSecondary, width: CGFloat, maxWidth: CGFloat, scale: CGFloat, dark: Bool, displayScale: CGFloat) -> CardItem {
         let font = CardFont(.regular, size, scale: scale)
         let layout = CardNoteLayout(width: width, maxWidth: maxWidth, text: CardText.measurable(text, font: font, maxLines: 0, scale: displayScale), padding: padding,
                                     art: scene == nil ? nil : CardListMetrics.noteScene, fill: fill)
         var drawing = CardDrawing(dark: dark, displayScale: displayScale)
         let paragraph = layout.text
-        drawing.text(text, font, Palette.settingsSecondary, paragraph, wraps: true)
+        drawing.text(text, font, ink, paragraph, wraps: true)
         var item = CardItem(id: id, kind: .note, size: layout.size, drawing: drawing)
         if let scene, let art = layout.art {
             item.overlays = [CardOverlay(kind: CardOverlay.scene, key: scene.rawValue, frame: art)]
@@ -192,6 +198,8 @@ final class CardListRowView: ListRowView, UIContextMenuInteractionDelegate, UIGe
     private let tap = UITapGestureRecognizer()
     private var menuInteraction: UIContextMenuInteraction?
     private var pressed = false
+    /// Where the press began; a finger that travels from it is scrolling.
+    private var pressOrigin: CGPoint?
     var identity: String { row.identity }
     override var isDisplayReady: Bool { drawingView.isDisplayReady }
 
@@ -217,13 +225,15 @@ final class CardListRowView: ListRowView, UIContextMenuInteractionDelegate, UIGe
         tap.delegate = self
         addGestureRecognizer(tap)
         applyRow()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in self.applyColors() }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in self.applyColors() }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ next: CardListRow, transition: ListTransition) {
         let previous = shown
+        // A view the list hands to another row leaves its press behind.
+        if next.identity != row.identity { pressOrigin = nil; setPressed(false, animated: false) }
         row = next
         next.node.apply(to: drawingView, transition: transition)
         show(next.item, replacing: previous)
@@ -286,7 +296,12 @@ final class CardListRowView: ListRowView, UIContextMenuInteractionDelegate, UIGe
     }
 
     private func applyColors() {
-        card.backgroundColor = UIColor(Palette.groupedCard)
+        let bordered = shown.bordered
+        card.backgroundColor = UIColor(shown.fill ?? (bordered ? Palette.surface : Palette.groupedCard))
+        // Drawn a radius past the row where it joins the next, the border
+        // shows only along the card's own edges (`layoutSubviews`).
+        card.layer.borderWidth = bordered ? 1 / max(1, traitCollection.displayScale) : 0
+        card.layer.borderColor = bordered ? UIColor(Palette.groupedSeparator).resolvedColor(with: traitCollection).cgColor : nil
         pressFill.backgroundColor = UIColor(Palette.groupedCellHighlight)
     }
 
@@ -334,22 +349,28 @@ final class CardListRowView: ListRowView, UIContextMenuInteractionDelegate, UIGe
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        if shown.opens { setPressed(true, animated: true) }
+        guard shown.opens else { return }
+        pressOrigin = touches.first?.location(in: self)
+        setPressed(true, animated: true)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        if pressed, let touch = touches.first, !bounds.insetBy(dx: -10, dy: -10).contains(touch.location(in: self)) { setPressed(false, animated: true) }
+        // As a table cell's: the press lifts once the finger starts a scroll.
+        guard pressed, let origin = pressOrigin, let point = touches.first?.location(in: self) else { return }
+        if !bounds.insetBy(dx: -10, dy: -10).contains(point) || hypot(point.x - origin.x, point.y - origin.y) > 10 {
+            pressOrigin = nil; setPressed(false, animated: true)
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        setPressed(false, animated: true)
+        pressOrigin = nil; setPressed(false, animated: true)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        setPressed(false, animated: true)
+        pressOrigin = nil; setPressed(false, animated: true)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -384,7 +405,7 @@ final class CardListRowView: ListRowView, UIContextMenuInteractionDelegate, UIGe
         guard let box = shown.card, window != nil else { return nil }
         let parameters = UIPreviewParameters()
         parameters.visiblePath = UIBezierPath(roundedRect: CGRect(x: box.minX, y: 0, width: box.width, height: bounds.height), cornerRadius: CardListMetrics.radius)
-        parameters.backgroundColor = UIColor(Palette.groupedCard)
+        parameters.backgroundColor = UIColor(shown.fill ?? Palette.groupedCard)
         return UITargetedPreview(view: self, parameters: parameters)
     }
 }
@@ -460,9 +481,14 @@ final class CardListView: UIView {
         resizeList()
     }
 
+    /// The screen it is in works its insets out from the same safe area
+    /// (`setInsets`), and UIKit doesn't always lay a screen out again when
+    /// that changes: pushed on a folded iPhone Duo, one is laid out before
+    /// the bar's room is in it, and its first rows stayed under the bar.
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         setNeedsLayout()
+        superview?.setNeedsLayout()
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -481,8 +507,10 @@ final class CardListView: UIView {
 
     /// Shows `next`, worked out off the main thread at this list's width.
     /// Rows whose revision didn't move are kept as they are. `replan` makes
-    /// the same items at another width, off the main thread.
-    func apply(_ next: [CardItem], animated: Bool, replan: (@Sendable (CGFloat) -> [CardItem])? = nil) {
+    /// the same items at another width, off the main thread. `scrollTo`
+    /// brings that row to the top in the same change, so a list that waits
+    /// for its rows to draw lands there rather than where it would open.
+    func apply(_ next: [CardItem], animated: Bool, replan: (@Sendable (CGFloat) -> [CardItem])? = nil, scrollTo id: String? = nil) {
         self.replan = replan.map { replan in
             ListReplan { width in Dictionary(replan(width).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
         }
@@ -505,7 +533,8 @@ final class CardListView: UIView {
         let moves = animated && structural && !previousIDs.isEmpty && window != nil && !UIAccessibility.isReduceMotionEnabled
         resizeList()
         ApplyPerf.measure(.screen) {
-            list.applyChanges(items: shown, newSize: listSize, anchorMode: .automatic, transition: moves ? .easeInOut(0.25) : .none)
+            let target = id.flatMap { id in next.firstIndex { $0.id == id }.map { ListScrollTarget(index: $0, identity: id) } }
+            list.applyChanges(items: shown, newSize: listSize, scrollTo: target, anchorMode: .automatic, transition: moves ? .easeInOut(0.25) : .none)
             return touched
         }
         edge.contentSize = CGSize(width: contentWidth, height: y)
@@ -526,19 +555,25 @@ final class CardListView: UIView {
     // MARK: Place
 
     /// Room under the bar and above the bottom; the indicator's the same.
-    func setInsets(_ insets: UIEdgeInsets) {
-        guard insets != contentInsets else { return }
+    func setInsets(_ insets: UIEdgeInsets, keyboard: ChatUltraKeyboard.Change? = nil) {
+        guard insets != contentInsets else {
+            if keyboard?.finishes == true { list.finishViewportTransition() }
+            return
+        }
         let atTop = isAtTop
+        let atFoot = (list.distanceFromBottom ?? .infinity) <= 24
         contentInsets = insets
         edge.verticalScrollIndicatorInsets = insets
-        applyInsets(keepsTop: atTop)
+        applyInsets(keepsTop: atTop, followsFoot: keyboard != nil && atFoot, keyboard: keyboard)
     }
 
-    private func applyInsets(keepsTop: Bool) {
+    private func applyInsets(keepsTop: Bool, followsFoot: Bool = false, keyboard: ChatUltraKeyboard.Change? = nil) {
         let top = contentInsets.top
         edge.contentInset = UIEdgeInsets(top: top, left: 0, bottom: contentInsets.bottom, right: 0)
         resizeList()
-        list.applyChanges(newSize: listSize, newInsets: .init(top: top, bottom: contentInsets.bottom), anchorMode: keepsTop ? .automatic : .preserveVisibleContent, compensatesInsetChange: keepsTop, transition: .none)
+        list.applyChanges(newSize: listSize, newInsets: .init(top: top, bottom: contentInsets.bottom),
+                          anchorMode: keepsTop || followsFoot ? .automatic : .preserveVisibleContent,
+                          compensatesInsetChange: keyboard?.compensates ?? (keepsTop || followsFoot), transition: keyboard?.transition ?? .none)
         mirror()
     }
 

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  values/strings_dictation.xml in ko. AndroidStringsTranslatedTest fails while one is missing here.
+-->
+<resources>
+    <string name="dictation_start">받아쓰기</string>
+    <string name="dictation_stop">중지하고 텍스트로 변환</string>
+    <string name="dictation_cancel">녹음 취소</string>
+    <string name="dictation_transcribing">텍스트로 변환 중</string>
+    <string name="dictation_hint_recording">듣는 중… 보내기를 누르면 바로 전송됩니다</string>
+    <string name="dictation_microphone_denied">받아쓰기를 사용하려면 마이크 접근을 허용하세요.</string>
+    <string name="dictation_microphone_blocked">마이크 접근이 꺼져 있습니다. 받아쓰기를 사용하려면 설정에서 켜세요.</string>
+    <string name="dictation_recorder_failed">녹음하지 못했습니다. 다시 시도하세요.</string>
+    <string name="dictation_too_large">녹음이 너무 길어 보낼 수 없습니다. 더 짧게 녹음해 보세요.</string>
+    <string name="dictation_needs_update">받아쓰기에는 최신 pi-happy가 필요합니다. 컴퓨터에서 pi-happy를 업데이트하세요.</string>
+    <string name="dictation_needs_cli_update">받아쓰기에는 최신 Happy CLI가 필요합니다. 컴퓨터에서 happy를 업데이트하세요.</string>
+    <string name="dictation_no_speech">음성이 감지되지 않았습니다.</string>
+    <string name="dictation_failed">받아쓰기에 실패했습니다.</string>
+</resources>

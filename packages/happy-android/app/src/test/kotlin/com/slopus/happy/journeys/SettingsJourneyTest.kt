@@ -24,10 +24,13 @@ import com.slopus.happy.ui.assertActionsLabelled
 import com.slopus.happy.ui.chat.ChatScreenTags
 import com.slopus.happy.ui.chat.ComposerTags
 import com.slopus.happy.ui.components.HeaderTags
+import com.slopus.happy.ui.connection.AgentDrawerItems
+import com.slopus.happy.ui.connection.AgentDrawerTags
 import com.slopus.happy.ui.home.FlatRowTags
 import com.slopus.happy.ui.home.HomeTags
 import com.slopus.happy.ui.node
 import com.slopus.happy.ui.settings.SettingsTags
+import com.slopus.happy.ui.tablet.MainPanelTags
 import com.slopus.happy.ui.theme.ThemePreference
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -46,7 +49,8 @@ import org.robolectric.annotation.GraphicsMode
  * developer mode, each set where Settings puts it and each holding on Home,
  * in the chat and in Settings; the account's settings reach the server.
  * Logout then drops this phone's push token on the server and wipes the
- * account, back to the first screen in the device's language.
+ * account, back to the first screen, still in Russian: the language is the
+ * device's, not the account's.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -62,7 +66,7 @@ class SettingsJourneyTest {
 
     @After
     fun tearDown() {
-        graph.language.apply(null)
+        graph.language.select(null)
         journey.close()
     }
 
@@ -71,6 +75,14 @@ class SettingsJourneyTest {
     private fun dialogButton(text: String) = rule.onNode(hasText(text) and hasClickAction() and hasAnyAncestor(isDialog()))
 
     private fun back() = rule.node(HeaderTags.LEFT).performClick()
+
+    /** A phone's Settings is its drawer's, behind home's ☰. */
+    private fun openSettingsFromTheDrawer() {
+        rule.waitFor(MainPanelTags.DRAWER)
+        rule.node(MainPanelTags.DRAWER).performClick()
+        rule.waitFor(AgentDrawerTags.SETTINGS)
+        rule.node(AgentDrawerTags.SETTINGS).performClick()
+    }
 
     @Test
     fun themeLanguageAvatarsAndDevModeHoldEverywhere_thenLogoutWipes() {
@@ -89,7 +101,7 @@ class SettingsJourneyTest {
         assertEquals(false, dark)
 
         // Settings › Appearance: Dark (Adaptive → Light → Dark), black-and-white avatars.
-        rule.node(HomeTags.SETTINGS).performClick()
+        openSettingsFromTheDrawer()
         rule.waitFor(SettingsTags.VERSION)
         rule.assertActionsLabelled()
         clickable("Appearance").performScrollTo().performClick()
@@ -102,11 +114,10 @@ class SettingsJourneyTest {
         rule.waitUntil(10_000) { server.settingsJson()?.get("avatarMonochrome")?.jsonPrimitive?.content == "true" }
         rule.assertActionsLabelled()
 
-        // Language: Russian, confirmed; the screen speaks it at once.
+        // Language: Russian; the screen speaks it at once.
         clickable("Current Language").performScrollTo().performClick()
         rule.waitForText("Русский")
         clickable("Русский").performScrollTo().performClick()
-        dialogButton("OK").performClick()
         rule.waitUntil(10_000) { server.settingsJson()?.get("preferredLanguage")?.jsonPrimitive?.content == "ru" }
         back()
         rule.waitForText("Внешний вид")
@@ -121,9 +132,14 @@ class SettingsJourneyTest {
         assertTrue(graph.localSettings.values.value.devModeEnabled)
 
         // Home and the chat, in Russian and dark; the session's row and settings unchanged.
-        back()
-        rule.waitFor(HomeTags.SETTINGS)
-        rule.onNode(androidx.compose.ui.test.hasContentDescription("Настройки"), useUnmergedTree = true).assertExists()
+        // Settings is the drawer's root: ☰ stands where its back would, and the drawer's Home goes home.
+        rule.node(HeaderTags.LEFT).assertDoesNotExist()
+        rule.node(MainPanelTags.DRAWER).performClick()
+        rule.waitFor(AgentDrawerTags.item(AgentDrawerItems.HOME))
+        rule.node(AgentDrawerTags.item(AgentDrawerItems.HOME)).performClick()
+        // A phone's home has no gear: Settings is the drawer's, behind ☰.
+        rule.waitFor(MainPanelTags.DRAWER)
+        rule.node(HomeTags.SETTINGS).assertDoesNotExist()
         assertEquals(true, dark)
         rule.node(FlatRowTags.ROW).performClick()
         rule.waitFor(ChatScreenTags.SCREEN)
@@ -135,11 +151,12 @@ class SettingsJourneyTest {
         rule.waitFor(FlatRowTags.ROW)
 
         // Logout, Settings' last row, confirmed.
-        rule.node(HomeTags.SETTINGS).performClick()
+        openSettingsFromTheDrawer()
         rule.node(com.slopus.happy.ui.settings.SettingsPageTags.REMOVE).performScrollTo().performClick()
         dialogButton("Выйти").performClick()
-        // The language was the account's setting: the first screen is back in the device's, as after happy-app's reload.
-        rule.waitFor(StartTags.CONNECT)
+        // The language is this device's (Android's per-app language), so it outlives the account.
+        rule.waitFor(StartTags.CONTINUE)
+        assertEquals("ru", graph.language.selected.value)
         rule.waitUntil(10_000) { server.requestsTo("/v1/push-tokens/ExponentPushToken%5Bphone%5D").any { it.method == "DELETE" } }
         assertNull(tokens.load())
         assertNull(graph.store.profile())

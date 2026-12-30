@@ -305,7 +305,7 @@ class HostedTodoCase: XCTestCase {
     }
 
     func open(_ computer: TodoComputer) async throws -> Opened {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("todo-test-\(UUID().uuidString)")
+        let directory = TestScratch.directory.appendingPathComponent("todo-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let account = AccountController(
@@ -401,6 +401,23 @@ final class HostedTodoListTests: HostedTodoCase {
         XCTAssertEqual(Array(shown(screen).suffix(2)).sorted(), ["Lemons", "Olive oil"])
         XCTAssertEqual(screen.list.items.first { $0.id == TodoListItems.toggleID }?.accessibilityLabel, "Hide 2 completed")
         try await captureBoth(opened.window, "todo-list", list: screen.list)
+    }
+
+    /// On the chats' wallpaper the cards are filled as its bubbles are; an
+    /// artifact's keep the grouped page's.
+    func testOnlyAListOnTheWallpaperTakesTheBubblesColour() {
+        var input = TodoListInput()
+        input.width = 390
+        input.state = TodoListState()
+        input.state.status = .ready
+        let plain = TodoListItems.items(input).items
+        input.wallpapered = true
+        let lying = TodoListItems.items(input).items
+        XCTAssertTrue(plain.contains { $0.card != nil })
+        XCTAssertTrue(plain.allSatisfy { $0.fill == nil })
+        XCTAssertTrue(lying.allSatisfy { $0.fill == ($0.card == nil ? nil : Palette.otherBubble) })
+        XCTAssertEqual(plain.map(\.size), lying.map(\.size), "the same layout")
+        XCTAssertNotEqual(plain.first { $0.id == "todo:empty" }?.drawing, lying.first { $0.id == "todo:empty" }?.drawing)
     }
 
     func testAddingEditingAndCheckingOff() async throws {

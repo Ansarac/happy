@@ -11,11 +11,19 @@ protocol ChatMediaPlaying: ChatMediaSource {
     func player(_ key: String) -> AVPlayer?
 }
 
-/// A source that hands an item to the share sheet as a file, which offers
-/// Save Image and Save Video with the rest.
+/// A source that hands an item over as a whole file, for the viewer's
+/// Share menu (`MediaExport`: Share…, Save to Photos, Save to Files, Copy
+/// Image).
 @MainActor
 protocol ChatMediaSharing: ChatMediaSource {
     func shareable(_ key: String) async -> URL?
+    /// What the item behind `key` offers, by its type; nil for one the
+    /// source doesn't hold.
+    func exportOffered(_ key: String) -> [MediaExportAction]?
+}
+
+extension ChatMediaSharing {
+    func exportOffered(_ key: String) -> [MediaExportAction]? { nil }
 }
 
 /// One picture of a conversation's, as the viewer pages them.
@@ -27,6 +35,10 @@ struct Picture: Equatable {
     var size: CGSize?
     /// A recording, played in its page by a source that plays them.
     var isVideo = false
+    /// It holds more than one frame, which its page plays over and over.
+    var animated = false
+    /// The transcript's item it is in, whose message it is shared as.
+    var itemId: String?
 
     init(key: String, thumbhash: String?, label: String, size: CGSize? = nil, isVideo: Bool = false) {
         self.key = key
@@ -50,6 +62,8 @@ struct Picture: Equatable {
     static func all(in items: [ChatItem]) -> [Picture] {
         var pictures: [Picture] = []
         for item in items {
+            let start = pictures.count
+            defer { for index in start..<pictures.count { pictures[index].itemId = item.id } }
             for piece in item.pieces {
                 switch piece {
                 case .picture(let id, _, _):
@@ -60,7 +74,7 @@ struct Picture: Equatable {
                     }
                 case .sentFile(let file) where file.isVisual && !file.isVideo:
                     pictures.append(Picture(key: MediaLoader.sentKey(file.id), thumbhash: nil, label: file.name))
-                case .text, .file, .artifact, .sidebarProposal, .sentFile, .genUI:
+                case .text, .file, .artifact, .sidebarProposal, .sentFile, .genUI, .space, .widget, .sticker:
                     break
                 }
             }
@@ -86,6 +100,9 @@ final class PictureViewController: UIViewController, UIScrollViewDelegate, UIGes
     private let shareButton = UIButton(type: .system)
     private let sharing = UIActivityIndicatorView(style: .medium)
     private let drag = UIPanGestureRecognizer()
+    /// What the message a picture is in offers (Forward, Share…), over what
+    /// the picture offers as a file; none for one that is in no message.
+    var messageActions: ((Picture) -> [MenuItem])?
     /// Set while the pager is placed for a new size, so its offset moving
     /// doesn't turn the page.
     private var placing = false
@@ -125,7 +142,11 @@ final class PictureViewController: UIViewController, UIScrollViewDelegate, UIGes
             shareButton.tintColor = UIColor(Palette.viewerControl)
             shareButton.accessibilityLabel = Strings.ArtifactMedia.share
             shareButton.accessibilityIdentifier = "picture-share"
-            shareButton.addTarget(self, action: #selector(share), for: .touchUpInside)
+            // What the picture in view offers, worked out as the menu opens.
+            shareButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+                done(self?.exportActions() ?? [])
+            }])
+            shareButton.showsMenuAsPrimaryAction = true
             view.addSubview(shareButton)
             sharing.color = UIColor(Palette.viewerControl)
             sharing.hidesWhenStopped = true
@@ -294,23 +315,23 @@ final class PictureViewController: UIViewController, UIScrollViewDelegate, UIGes
 
     // MARK: Sharing
 
-    /// The item in view as a file, in the share sheet; the button waits
-    /// while its bytes come.
-    @objc private func share() {
-        guard let source = source as? ChatMediaSharing, pictures.indices.contains(index) else { return }
-        let key = pictures[index].key
-        shareButton.isHidden = true
-        sharing.startAnimating()
-        Task { [weak self] in
-            let url = await source.shareable(key)
+    /// The item in view's actions as a whole file; the button waits while
+    /// its bytes come.
+    private func exportActions() -> [UIMenuElement] {
+        guard let source = source as? ChatMediaSharing, pictures.indices.contains(index) else { return [] }
+        let picture = pictures[index]
+        let offered = source.exportOffered(picture.key) ?? MediaExportAction.offered(mimeType: picture.isVideo ? nil : "image/*", video: picture.isVideo)
+        let message = messageActions?(picture) ?? []
+        let file = MediaExport.actions(offered, host: self, source: shareButton, busy: { [weak self] busy in
             guard let self else { return }
-            self.sharing.stopAnimating()
-            self.shareButton.isHidden = false
-            guard let url, self.presentedViewController == nil else { return }
-            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-            sheet.popoverPresentationController?.sourceView = self.shareButton
-            self.present(sheet, animated: true)
+            shareButton.isHidden = busy
+            if busy { sharing.startAnimating() } else { sharing.stopAnimating() }
+        }, underShare: !message.isEmpty) {
+            await source.shareable(picture.key)
         }
+        guard !message.isEmpty else { return file }
+        let own = message.map { item in UIAction(title: item.title, image: .icon(.ionicons(item.icon), size: 22)) { _ in item.run() } }
+        return [UIMenu(options: .displayInline, children: own), UIMenu(options: .displayInline, children: file)]
     }
 }
 
@@ -456,7 +477,23 @@ final class PicturePage: UIScrollView, UIScrollViewDelegate {
             let fade = showsPlaceholder
             showsPlaceholder = false
             show(image, fade: fade)
+            if picture.animated { await play() }
         }
+    }
+
+    /// The film over its still, once it has been read.
+    private(set) var motion: GenUIMotionView?
+    private func play() async {
+        let key = picture.key
+        guard let data = await source.fileBytes(key) else { return }
+        let film = await Task.detached(priority: .userInitiated) { GenUIFilm(data, name: key, pixels: 2048) }.value
+        guard !Task.isCancelled, let film else { return }
+        let motion = GenUIMotionView(film, animate: nil)
+        motion.contentMode = .scaleAspectFit
+        motion.frame = imageView.bounds
+        motion.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        imageView.addSubview(motion)
+        self.motion = motion
     }
 
     /// The thumbhash stands in: it is drawn at the picture's size, not its own.

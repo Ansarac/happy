@@ -29,8 +29,8 @@ sealed interface Problem {
     /** Files sent to a server that takes none yet (Happy Cloud). */
     data object FilesUnavailable : Problem
 
-    /** File [name] is past what the server takes ([WorkspaceUploads.CLOUD_MAX_BYTES]). */
-    data class FileTooLarge(val name: String) : Problem
+    /** File [name] is past what the server takes, [maxMb] MB. */
+    data class FileTooLarge(val name: String, val maxMb: Int) : Problem
 
     /** Slash command [name] is no longer offered (404): unknown, or just removed. */
     data class CommandGone(val name: String) : Problem
@@ -40,6 +40,30 @@ sealed interface Problem {
 
     /** The person's role on the team doesn't allow it (a team server's `403 forbidden`). */
     data object Forbidden : Problem
+
+    /** A linked message isn't there for the reader: gone, or in a conversation they don't see. */
+    data object MessageUnavailable : Problem
+
+    /** A pin past the conversation's 50 (happy-cluster's §10, `409 too_many_pins`). */
+    data object TooManyPins : Problem
+
+    /** The message forwarded here was deleted before it went. */
+    data object ForwardGone : Problem
+
+    /** The message forwarded here, or the chat it was to go to, isn't there for the person (404). */
+    data object ForwardUnavailable : Problem
+
+    /** The message forwarded here is still being written: it can be sent again once it is done. */
+    data object ForwardUnfinished : Problem
+
+    /** The message this one answers was deleted before it went: it goes again answering nothing. */
+    data object ReplyGone : Problem
+
+    /** The message this one answers takes no reply: it goes again answering nothing. */
+    data object ReplyRefused : Problem
+
+    /** A sticker sent is no longer the person's to send, or gone (happy-cluster's docs/stickers.md §2, `400 sticker_not_found`). */
+    data object StickerGone : Problem
 
     /** Nothing says why. */
     data object Unknown : Problem

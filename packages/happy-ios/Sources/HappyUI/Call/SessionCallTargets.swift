@@ -191,7 +191,7 @@ final class SessionCallTargets: LiveCallTargets {
     private static func target(_ agentId: String, _ choice: NewTask.Choice) -> CallTarget {
         let kind: CallTarget.Kind = choice.kind == .bot ? .bot : .task
         let name = CallTarget.clean(choice.name)
-        return CallTarget(agentId: agentId, title: name.isEmpty ? (kind == .bot ? "New Bot" : "New Task") : name, kind: kind, status: .idle)
+        return CallTarget(agentId: agentId, title: name.isEmpty ? (kind == .bot ? L.native_sectionAdd_label_bot : L.native_sectionAdd_label_task) : name, kind: kind, status: .idle)
     }
 
     /// New work's screen under `agentId`, if one is on the stack and not made yet.
@@ -270,7 +270,7 @@ final class SessionCallTargets: LiveCallTargets {
     /// in no project, as compose makes it from any screen.
     func draft(_ kind: CallTarget.Kind, name: String) async -> CallTarget? {
         guard !closed else { return nil }
-        let task = NewTask(client: session.client)
+        let task = NewTask(client: session.client, byVoice: true)
         task.choice = NewTask.Choice(kind: kind == .bot ? .bot : .task, name: name)
         let conversation = Conversation(client: session.client, store: session.store, agentId: task.agentId, newTask: task, mode: session.newWorkMode, persistence: session.engine)
         let started = Started(task: task, conversation: conversation)

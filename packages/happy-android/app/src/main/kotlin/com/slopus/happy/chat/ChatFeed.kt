@@ -8,7 +8,7 @@ import com.slopus.happy.model.SessionState
 import com.slopus.happy.sync.MessageSender
 import com.slopus.happy.sync.SendFailure
 import com.slopus.happy.chat.markdown.MarkdownBlock
-import com.slopus.happy.chat.markdown.parseMarkdown
+import com.slopus.happy.chat.markdown.parseMessageMarkdown
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -24,9 +24,10 @@ import kotlinx.coroutines.flow.onStart
  * What a person's own message shows at its foot (iOS's `MessageDelivery`,
  * 3c24acf5c): the clock while it is on this phone, one check when the
  * computer has it, two when the agent took it into its turn, a red mark
- * when it was refused.
+ * when it was refused. Where the server keeps read receipts (happy-cluster's §5) one check is
+ * sent, two ([Accepted]) read by the agent alone, and two in the accent ([Read]) read by a person.
  */
-enum class MessageDelivery { Sending, Received, Accepted, Failed }
+enum class MessageDelivery { Sending, Received, Accepted, Failed, Read }
 
 /**
  * One visible chat row: the reducer's message and what its renderer needs,
@@ -220,7 +221,7 @@ class ChatReduction(private val now: () -> Long = System::currentTimeMillis) {
 
         fun buildRow(message: ChatMessage, isClaudeFlavor: Boolean): ChatRow? = when (message) {
             is ChatMessage.UserText -> userRow(message, isClaudeFlavor)
-            is ChatMessage.AgentText -> if (message.isThinking) null else ChatRow.AgentText(message, parseMarkdown(message.text))
+            is ChatMessage.AgentText -> if (message.isThinking) null else ChatRow.AgentText(message, parseMessageMarkdown(message.text))
             is ChatMessage.ToolCallMessage -> ChatRow.Tool(message)
             is ChatMessage.Event -> ChatRow.Event(message)
             // A retired or unknown record: happy-app's normalizer drops it, so nothing is drawn.
@@ -233,10 +234,10 @@ class ChatReduction(private val now: () -> Long = System::currentTimeMillis) {
             if (isClaudeFlavor && isUserSlashCommandEcho(message.text, message.localId != null)) return null
             val display = when (val parsed = parseLocalCommandMessage(message.displayText ?: message.text)) {
                 LocalCommandMessage.Caveat, is LocalCommandMessage.GoalConfirmation -> return null
-                is LocalCommandMessage.GoalRun -> UserDisplay.Goal(parsed.goal, parseMarkdown(parsed.goal))
+                is LocalCommandMessage.GoalRun -> UserDisplay.Goal(parsed.goal, parseMessageMarkdown(parsed.goal))
                 is LocalCommandMessage.CommandRun ->
-                    UserDisplay.Command(parsed.commandName, parsed.args, parsed.args?.let(::parseMarkdown).orEmpty())
-                is LocalCommandMessage.Text -> UserDisplay.Text(parsed.text, parseMarkdown(parsed.text))
+                    UserDisplay.Command(parsed.commandName, parsed.args, parsed.args?.let { parseMessageMarkdown(it) }.orEmpty())
+                is LocalCommandMessage.Text -> UserDisplay.Text(parsed.text, parseMessageMarkdown(parsed.text))
             }
             return ChatRow.User(message, display)
         }

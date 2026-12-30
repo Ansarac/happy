@@ -8,9 +8,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.slopus.happy.R
+import com.slopus.happy.conversation.HappyAgentPermission
 import com.slopus.happy.conversation.ModeCatalog
 import com.slopus.happy.conversation.ModelPreferences
 import com.slopus.happy.conversation.NewSessionStart
@@ -19,6 +21,7 @@ import com.slopus.happy.ui.components.HappyDropdownMenu
 import com.slopus.happy.ui.components.HappyMenuItem
 import com.slopus.happy.ui.components.Item
 import com.slopus.happy.ui.components.ItemGroup
+import com.slopus.happy.ui.components.revealRow
 import com.slopus.happy.ui.conversation.permissionName
 import kotlinx.serialization.Serializable
 
@@ -120,8 +123,8 @@ fun AgentAgentsScreen(
                         ChoiceRow(
                             tag = AgentAgentsTags.EFFORT,
                             title = stringResource(R.string.agent_settings_default_effort),
-                            detail = start?.effort?.let(ModeOptions::effortDisplayName),
-                            choices = efforts.map { Choice(it, ModeOptions.effortDisplayName(it)) },
+                            detail = start?.effort?.let { ModeOptions.effortDisplayName(it, LocalResources.current::getString) },
+                            choices = efforts.map { Choice(it, ModeOptions.effortDisplayName(it, LocalResources.current::getString)) },
                             selected = start?.effort,
                             onSelect = onEffort,
                         )
@@ -135,7 +138,7 @@ fun AgentAgentsScreen(
                 tag = AgentAgentsTags.ACCESS,
                 title = stringResource(R.string.agent_settings_default_access),
                 detail = permissionName(access),
-                choices = ModeCatalog.PERMISSION_MODES.map { Choice(it, permissionName(it)) },
+                choices = HappyAgentPermission.MODES.map { Choice(it, permissionName(it)) },
                 selected = access,
                 onSelect = onAccess,
             )
@@ -148,7 +151,7 @@ fun AgentAgentsScreen(
 private fun ChoiceRow(tag: String, title: String, detail: String?, choices: List<Choice>, selected: String?, onSelect: (String) -> Unit) {
     var open by rememberSaveable(tag) { mutableStateOf(false) }
     Box {
-        Item(title = title, detail = detail, showChevron = false, onClick = { open = true }, modifier = Modifier.testTag(tag))
+        Item(title = title, detail = detail, showChevron = false, onClick = { open = true }, modifier = Modifier.revealRow(tag))
         HappyDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (choice in choices) {
                 HappyMenuItem(

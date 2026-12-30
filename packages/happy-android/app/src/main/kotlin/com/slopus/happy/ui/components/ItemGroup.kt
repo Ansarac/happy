@@ -2,7 +2,6 @@ package com.slopus.happy.ui.components
 
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -19,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -45,7 +45,7 @@ object ItemGroupSpec {
     val headerPaddingHorizontal = 24.dp
     val noTitleSpacer = 16.dp
     val cardMarginHorizontal = 12.dp
-    val cardRadius = 14.dp
+    val cardRadius = HomeCardSpec.radius
     val footerPaddingTop = 8.dp
     val footerPaddingBottom = 16.dp
     val footerPaddingHorizontal = 24.dp
@@ -64,8 +64,8 @@ fun hairline(): Dp = with(LocalDensity.current) { 1f.toDp() }
  * Spec (Android): 4 side padding. With a title: header 16 top, 8 bottom, 24
  * sides, text 14/20 uppercase (tracking 0.1, weight 500), section-title
  * colour. Without: a 16 spacer. The card is inset 12 more per side, radius
- * 14, surface colour, a hairline divider-coloured border that, as in Yoga,
- * also insets the content. Footer 8 top, 16 bottom, 24 sides, 14/20.
+ * and colour home's cards' ([HomeCardSpec], `surfaceHigh`), so settings and
+ * home read as one app. Footer 8 top, 16 bottom, 24 sides, 14/20.
  */
 @Composable
 fun ItemGroup(
@@ -78,7 +78,6 @@ fun ItemGroup(
 ) {
     val colors = HappyTheme.colors
     val shape = RoundedCornerShape(ItemGroupSpec.cardRadius)
-    val border = hairline()
     // ItemGroup.tsx: centred, held to layout.maxWidth with the 4 padding inside it.
     val layout = LocalWindowLayout.current
     Column(modifier = modifier.fillMaxWidth().contentMaxWidth(layout).padding(horizontal = ItemGroupSpec.paddingHorizontal)) {
@@ -106,9 +105,7 @@ fun ItemGroup(
                 .fillMaxWidth()
                 .testTag(ItemGroupTags.CARD)
                 .clip(shape)
-                .background(colors.surface)
-                .border(border, colors.divider, shape)
-                .padding(border),
+                .background(colors.surfaceHigh),
             content = content,
         )
 
@@ -131,7 +128,7 @@ fun ItemGroup(
 }
 
 /**
- * ItemList: the grouped-background scroll view, 16 of bottom padding. On a
+ * ItemList: the scroll view on home's ground, 16 of bottom padding. On a
  * [Screen] it runs under the glass header, starting with the header's room
  * ([LocalBarInset]), so its groups scroll on under the bar.
  */
@@ -139,6 +136,8 @@ fun ItemGroup(
 fun ItemList(
     modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
+    /** What it is drawn on: home's surface unless the page says otherwise. */
+    ground: Color = HappyTheme.colors.surface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val inset = LocalBarInset.current
@@ -148,7 +147,7 @@ fun ItemList(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(HappyTheme.colors.grouped.background)
+            .background(ground)
             .then(if (scroller != null) Modifier.onGloballyPositioned { scroller.viewport = it } else Modifier)
             .verticalScroll(scrollState),
     ) {

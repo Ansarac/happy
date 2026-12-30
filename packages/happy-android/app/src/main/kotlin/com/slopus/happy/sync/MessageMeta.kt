@@ -1,5 +1,7 @@
 package com.slopus.happy.sync
 
+import com.slopus.happy.R
+import com.slopus.happy.conversation.HappyAgentPermission
 import com.slopus.happy.model.AgentAttention
 import com.slopus.happy.model.SessionMetadata
 import com.slopus.happy.model.SessionState
@@ -15,6 +17,7 @@ import com.slopus.happy.model.settings.AgentDefaultOverrides
 import com.slopus.happy.model.settings.AgentDefaults
 import com.slopus.happy.model.settings.ModeOptions
 import com.slopus.happy.model.settings.Versions
+import com.slopus.happy.text.Words
 
 /**
  * The session or a saved default carries a permission mode the session's CLI
@@ -24,7 +27,10 @@ import com.slopus.happy.model.settings.Versions
 class UnsupportedPermissionModeException(val mode: String, val cliVersion: String) : IllegalStateException(
     "This session's Happy CLI (v$cliVersion) does not support the '$mode' permission mode. " +
         "Pick a different mode for this session, or update the Happy CLI on that machine.",
-)
+) {
+    /** What the person reads. */
+    val words: Words get() = Words.ours(R.string.send_unsupported_permission_mode, mode, cliVersion)
+}
 
 /** messageMeta.ts: the meta a sent message carries about delivery and the picks it runs with. */
 object MessageMetaResolver {
@@ -130,7 +136,7 @@ object MessageMetaResolver {
     private fun piMode(metadata: SessionMetadata, mirror: ComposerMirror): MessageModeMeta {
         val permissionMode = mirror.permissionMode?.takeIf { picked -> metadata.operatingModes.orEmpty().any { it.code == picked } }
         val model = mirror.modelMode?.takeIf { picked -> metadata.models.orEmpty().any { it.code == picked } }
-        val levels = ModeOptions.effortLevelsForModel(metadata.flavor, model ?: metadata.currentModelCode, metadata)
+        val levels = ModeOptions.effortLevelsForModel(metadata.flavor, model ?: metadata.currentModelCode, metadata) { "" }
         val effort = mirror.effortLevel?.takeIf { picked -> levels.any { it.key == picked } }
         return MessageModeMeta(permissionMode = permissionMode, model = model?.let { Present(it) }, effort = effort?.let { Present(it) })
     }
@@ -164,7 +170,7 @@ object MessageMetaResolver {
         val levels = metadata.rigReasoningLevels(selectedKey)
         val effort = mirror.effortLevel?.takeIf { it.isNotEmpty() && it in levels } ?: metadata.rigReasoningSelection(selectedKey)
         return MessageModeMeta(
-            permissionMode = permissionMode?.takeIf { it.isNotEmpty() },
+            permissionMode = permissionMode?.takeIf { it.isNotEmpty() }?.let(HappyAgentPermission::normalized),
             model = model,
             modelProviderId = providerId,
             effort = effort?.takeIf { it.isNotEmpty() }?.let { Present(it) },

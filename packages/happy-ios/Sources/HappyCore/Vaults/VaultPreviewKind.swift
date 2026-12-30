@@ -1,6 +1,6 @@
 import Foundation
 
-/// How a vault entry is previewed on the phone: an artifact as its live
+/// How a vault entry is previewed on the phone: a Happy Agent's artifact as its live
 /// app, a file by what it holds, and anything else through the share
 /// sheet.
 public enum VaultPreviewKind: Equatable, Sendable {
@@ -10,6 +10,8 @@ public enum VaultPreviewKind: Equatable, Sendable {
     case video
     case audio
     case pdf
+    /// A 3D model this phone draws (`ModelFormat`), read whole first.
+    case model
     /// Text or code, with the language its colours come from.
     case text(language: String?)
     /// Read whole and shown by Quick Look, or shared.
@@ -20,7 +22,7 @@ public enum VaultPreviewKind: Equatable, Sendable {
 
     public init(_ entry: VaultEntry) {
         switch entry.kind {
-        case .folder: self = .other
+        case .folder, .bundle: self = .other
         case .artifact: self = .app
         case .file: self = Self(mediaType: entry.mediaType ?? "", name: entry.name, size: entry.size ?? 0)
         }
@@ -28,6 +30,8 @@ public enum VaultPreviewKind: Equatable, Sendable {
 
     public init(mediaType: String, name: String, size: Int) {
         let ext = (name as NSString).pathExtension.lowercased()
+        // Its name says it is a model, whatever type it was stored with (an OBJ is text).
+        if ModelFormat(path: name)?.isShown == true { self = .model; return }
         if mediaType.hasPrefix("text/markdown") || ["md", "markdown"].contains(ext) { self = size <= Self.textLimit ? .markdown : .other; return }
         if mediaType.hasPrefix("image/"), mediaType != "image/svg+xml" { self = .image; return }
         if mediaType.hasPrefix("video/") { self = .video; return }

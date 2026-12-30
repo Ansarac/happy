@@ -21,6 +21,8 @@
     <string name="chat_scroll_to_bottom">Scorri in fondo</string>
     <string name="scan_unavailable">Lo scanner QR non è disponibile su questo dispositivo. Incolla invece il link.</string>
     <string name="scan_not_happy_code">Questo codice QR non è di Happy.</string>
+    <string name="scan_download_code_title">Hai già Happy</string>
+    <string name="scan_download_code">Questo codice serve a scaricare l’app. Sul computer fai clic su “Mostra QR di abbinamento” e scansiona il codice mostrato. Se non vedi quel pulsante, segui i passaggi accanto a questo codice.</string>
     <string name="scan_terminal_code_elsewhere">Questo codice collega un terminale. Scansionalo da Impostazioni › Scansiona codice QR per autenticarti.</string>
     <string name="scan_account_code_elsewhere">Questo codice collega un nuovo dispositivo. Scansionalo da Impostazioni › Backup e ripristino › Collega nuovo dispositivo.</string>
     <string name="scan_pairing_unavailable">Questo codice collega Happy Agent. Usa Aggiungi nel menu account della home.</string>
@@ -35,4 +37,6 @@
     <string name="scan_no_camera">Questo dispositivo non ha una fotocamera. Incolla il link.</string>
     <string name="scan_camera_failed">Impossibile avviare la fotocamera. Riprova o incolla il link.</string>
     <string name="scan_explanation">Associa questo telefono mentre configuri Local Happy sul computer, oppure più tardi in Settings › Mobile access.</string>
+    <string name="review_enjoying_happy">Ti sta piacendo Happy?</string>
+    <string name="review_yeah">Sì!</string>
 </resources>

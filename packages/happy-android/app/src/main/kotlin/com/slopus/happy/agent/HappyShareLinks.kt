@@ -25,7 +25,11 @@ data class HappyShareTarget(val url: String, val instanceId: String, val role: H
  *
  *     https://link.happy.page/#1/<instanceId>/<rest>[?<param>=<value>&…]
  *
- * opens `happy://<instanceId>/<rest>`. The parameters are `as` (what an agent
+ * opens `happy://<instanceId>/<rest>`. Besides desktop's entities and files,
+ * `<rest>` may be a Space (`spaces/<id>`), a sidebar's tab folder (`folders/<id>`), one message
+ * (`agents/<a>/messages/<m>`, `channels/<c>/messages/<m>`) or a vault's file
+ * (`surfaces/<s>/files/<path>`), the share sheet's contract on every client
+ * (Steve, 2026-12-22). The parameters are `as` (what an agent
  * is, for the page to say), `version` (an artifact's), and `lines` (a file's);
  * nothing else, no titles and no actions. The grammar is the page's own,
  * `link.happy.page/src/link.ts` in slopus/happy-link, ported exactly as
@@ -45,11 +49,17 @@ object HappyShareLinks {
     private sealed interface Target {
         data class Agent(val id: String, val role: HappyShareRole? = null) : Target
         data class Artifact(val id: String, val version: Int? = null) : Target
-        /** A workspace, project, surface or user: [host] is its plural. */
+        /** A workspace, project, quest, surface or user: [host] is its plural. */
         data class Entity(val host: String, val id: String) : Target
         data class Service(val workspaceId: String, val id: String) : Target
         /** [owner] is `agents` or `workspaces`; [path] is decoded, relative to the workspace root. */
         data class File(val owner: String, val ownerId: String, val path: String, val lines: IntRange? = null) : Target
+        data class Space(val id: String) : Target
+        data class Folder(val id: String) : Target
+        /** [place] is `agents` or `channels`. */
+        data class Message(val place: String, val placeId: String, val messageId: String) : Target
+        /** A vault's file, [path] decoded, from the vault's root. */
+        data class SurfaceFile(val surfaceId: String, val path: String) : Target
     }
 
     private class Link(val instanceId: String, val target: Target)
@@ -58,7 +68,7 @@ object HappyShareLinks {
     private const val NUMBER = "[1-9][0-9]{0,8}"
     private const val INSTANCE = "[a-z][a-z0-9]{23}"
     private const val ENCODED_PATH = "[A-Za-z0-9\\-._~!$&'*+,;=:@%/]+"
-    private const val HOSTS = "agents|artifacts|workspaces|projects|surfaces|users"
+    private const val HOSTS = "agents|artifacts|workspaces|projects|quests|surfaces|users"
 
     // matchEntire throughout: Java's `$` would also match before a final line break, JavaScript's doesn't.
     private val VERSIONED = Regex("^([0-9]+)/")
@@ -66,6 +76,10 @@ object HappyShareLinks {
     private val ENTITY = Regex("($HOSTS)/($ID)")
     private val SERVICE = Regex("workspaces/($ID)/services/($ID)")
     private val FILE = Regex("(agents|workspaces)/($ID)/files/($ENCODED_PATH)")
+    private val SPACE = Regex("spaces/($ID)")
+    private val FOLDER = Regex("folders/([a-z][a-z0-9]{1,95})")
+    private val MESSAGE = Regex("(agents|channels)/($ID)/messages/($ID)")
+    private val SURFACE_FILE = Regex("surfaces/($ID)/files/($ENCODED_PATH)")
     private val PARAM = Regex("([a-z]+)=([A-Za-z0-9\\-._~%]+)")
     private val NUMBER_ONLY = Regex(NUMBER)
     private val LINES = Regex("($NUMBER)(?:-($NUMBER))?")
@@ -94,7 +108,7 @@ object HappyShareLinks {
     fun format(link: HappyLink, instanceId: String?, role: HappyShareRole? = null): String? {
         if (instanceId == null || link is HappyLink.Settings) return null
         val url = try {
-            HappyUrls.format(link, instanceId)
+            HappyUrls.format(link.shared, instanceId)
         } catch (_: IllegalArgumentException) {
             return null
         }
@@ -146,6 +160,10 @@ object HappyShareLinks {
                 "${target.owner}/${target.ownerId}/files/${target.path.split('/').joinToString("/", transform = ::segmentEncode)}"
             }
             is Target.Entity -> "${target.host}/${target.id}"
+            is Target.Space -> "spaces/${target.id}"
+            is Target.Folder -> "folders/${target.id}"
+            is Target.Message -> "${target.place}/${target.placeId}/messages/${target.messageId}"
+            is Target.SurfaceFile -> "surfaces/${target.surfaceId}/files/${target.path.split('/').joinToString("/", transform = ::segmentEncode)}"
         }
         val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")
         val payload = "$PAYLOAD_VERSION/${link.instanceId}/$rest$query"
@@ -185,13 +203,31 @@ object HappyShareLinks {
                 }.orEmpty()
                 "${target.owner}/${target.ownerId}/files/${segments.joinToString("/", transform = ::segmentEncode)}$lines"
             }
+            is Target.Space -> {
+                require(ID_ONLY.matches(target.id)) { INVALID }
+                "spaces/${target.id}"
+            }
+            is Target.Folder -> {
+                require(FOLDER.matches("folders/${target.id}")) { INVALID }
+                "folders/${target.id}"
+            }
+            is Target.Message -> {
+                require((target.place == "agents" || target.place == "channels") && ID_ONLY.matches(target.placeId) && ID_ONLY.matches(target.messageId)) { INVALID }
+                "${target.place}/${target.placeId}/messages/${target.messageId}"
+            }
+            is Target.SurfaceFile -> {
+                require(ID_ONLY.matches(target.surfaceId)) { INVALID }
+                val segments = target.path.split('/')
+                require(segments.all(::isSegment)) { INVALID }
+                "surfaces/${target.surfaceId}/files/${segments.joinToString("/", transform = ::segmentEncode)}"
+            }
         }
         val url = "happy://${link.instanceId}/$rest"
         require(url.length <= MAX_PAYLOAD_LENGTH) { INVALID }
         return url
     }
 
-    private val ENTITY_HOSTS = setOf("workspaces", "projects", "surfaces", "users")
+    private val ENTITY_HOSTS = setOf("workspaces", "projects", "quests", "surfaces", "users")
 
     /** An instance link as a share link, or null for anything that is not exactly one. */
     private fun instanceUrlParse(url: String, role: HappyShareRole?): Link? {
@@ -201,7 +237,9 @@ object HappyShareLinks {
         val entity = HAPPY_ENTITY.matchEntire(rest)
         val service = SERVICE.matchEntire(rest)
         val file = HAPPY_FILE.matchEntire(rest)
+        val other = otherTarget(rest)
         var target: Target = when {
+            other != null -> other
             entity != null -> {
                 val (host, id, version) = entity.destructured
                 val target = entityTarget(host, id)
@@ -237,7 +275,16 @@ object HappyShareLinks {
         val entity = ENTITY.matchEntire(rest)
         val service = SERVICE.matchEntire(rest)
         val file = FILE.matchEntire(rest)
+        val other = otherTarget(rest)
         val target: Target = when {
+            other != null -> {
+                // A vault's file may say its lines, as any file link: the app opens the file and leaves them.
+                if (other is Target.SurfaceFile) {
+                    allowed += "lines"
+                    params["lines"]?.let { LINES.matchEntire(it) ?: return null }
+                }
+                other
+            }
             entity != null -> when (val target = entityTarget(entity.groupValues[1], entity.groupValues[2])) {
                 is Target.Agent -> {
                     allowed += "as"
@@ -276,6 +323,16 @@ object HappyShareLinks {
             params[key] = value
         }
         return params
+    }
+
+    /** A Space, a tab folder, a message or a vault's file, which take no parameter; null for anything else. */
+    private fun otherTarget(rest: String): Target? {
+        SPACE.matchEntire(rest)?.let { return Target.Space(it.groupValues[1]) }
+        FOLDER.matchEntire(rest)?.let { return Target.Folder(it.groupValues[1]) }
+        MESSAGE.matchEntire(rest)?.let { return Target.Message(it.groupValues[1], it.groupValues[2], it.groupValues[3]) }
+        val file = SURFACE_FILE.matchEntire(rest) ?: return null
+        val segments = file.groupValues[2].split('/').map { segment -> valueDecode(segment)?.takeIf(::isSegment) ?: return null }
+        return Target.SurfaceFile(file.groupValues[1], segments.joinToString("/"))
     }
 
     private fun entityTarget(host: String, id: String): Target = when (host) {

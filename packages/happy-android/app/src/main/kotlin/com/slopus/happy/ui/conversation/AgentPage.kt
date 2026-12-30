@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalResources
 import com.slopus.happy.ui.components.PageProgressIndicator as CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -88,6 +89,7 @@ import com.slopus.happy.conversation.SharedLink
 import com.slopus.happy.conversation.SharedMedia
 import com.slopus.happy.conversation.ViewerItem
 import com.slopus.happy.model.settings.ModeOptions
+import com.slopus.happy.text.compactTokenCount
 import com.slopus.happy.text.pluralResource
 import com.slopus.happy.ui.browser.LocalLinkOpener
 import com.slopus.happy.ui.chat.rememberCopyText
@@ -108,8 +110,13 @@ import com.slopus.happy.ui.components.profileStartedText
 import com.slopus.happy.ui.components.avatar.PlaceholderAvatar
 import com.slopus.happy.ui.components.barInsetTop
 import com.slopus.happy.ui.components.hairline
+import com.slopus.happy.ui.components.picturePlace
+import com.slopus.happy.ui.components.rememberPicturePlace
 import com.slopus.happy.ui.components.rememberReduceMotion
 import com.slopus.happy.ui.components.rememberThumbHash
+import com.slopus.happy.ui.connection.shownTitle
+import com.slopus.happy.ui.connection.untitledDraft
+import com.slopus.happy.ui.connection.placeholder
 import com.slopus.happy.ui.connection.AgentHomeSpec
 import com.slopus.happy.ui.connection.BarIconButton
 import com.slopus.happy.ui.connection.ConversationMark
@@ -120,12 +127,16 @@ import com.slopus.happy.ui.layout.LocalWindowLayout
 import com.slopus.happy.ui.layout.contentMaxWidth
 import com.slopus.happy.ui.theme.HappyTheme
 import com.slopus.happy.ui.theme.happyTextStyle
+import kotlinx.coroutines.withContext
 
 object AgentPageTags {
     const val SCREEN = "agentPage.screen"
+    const val RECEIPTS = "agentPage.receipts"
     const val SCROLL = "agentPage.scroll"
     const val ERROR = "agentPage.error"
     const val COPY_LINK = "agentPage.copyLink"
+    /** Edit in the bar: its name and picture. */
+    const val EDIT = "agentPage.edit"
     const val MARK = ProfileHeaderTags.AVATAR
     const val NAME = ProfileHeaderTags.NAME
     const val SUBTITLE = ProfileHeaderTags.SUBTITLE
@@ -239,6 +250,10 @@ data class AgentPageState(
     val awaitingAnswer: Boolean = false,
     /** Home's row for it: its mark. */
     val row: AgentFeedRow.Conversation? = null,
+    /** Its own icon where home lists no row for it: an automation, a task the person isn't in. */
+    val icon: com.slopus.happy.agent.EntityIcon? = null,
+    /** Whether its Edit (its name and picture) is the person's: greyed where not; null for what has neither, which offers none. */
+    val editable: Boolean? = null,
     val family: List<AgentFamily.Member> = emptyList(),
     val mode: Mode? = null,
     /** The model's and provider's names from the computer's catalog, when it has been read. */
@@ -257,15 +272,26 @@ data class AgentPageState(
     val project: String? = null,
     val workspace: String? = null,
     val parent: AgentPageParent? = null,
+    /** The name of the member who started it, once the team's people are read. */
+    val creator: String? = null,
     /** The workspace it works in, whose Git changes it opens; null where it has none known. */
     val workspaceId: String? = null,
+    /** Cloud tasks and subtasks can browse /context without a workspace. */
+    val contextFiles: Boolean = false,
     /** That workspace's changed lines, as home's row counts them. */
     val lineChanges: com.slopus.happy.agent.WorkspaceLineChanges? = null,
     /** The mode of the chat this page was opened over, whose permission mode it shows and picks; null opened from anywhere else. */
     val chatMode: Mode? = null,
     /** It is a bot the person may change (its `editable`): a row opens its settings. */
     val botSettings: Boolean = false,
+    /** Its read receipts as they apply to the reader (§5.4); its switch shows where they may change it. */
+    val receipts: com.slopus.happy.conversation.ReceiptPolicy? = null,
+    /** A private task the reader owns: its card sets its self-destruct timer and deletes it. */
+    val privateTask: PrivateTaskInfo? = null,
 )
+
+/** A private task's own: when it deletes itself (ms), null for no timer. */
+data class PrivateTaskInfo(val selfDestructAt: Long?)
 
 class AgentPageActions(
     val onBack: () -> Unit = {},
@@ -280,7 +306,7 @@ class AgentPageActions(
     val kept: KeptMedia? = null,
     /** The workspace's changes against its base ([WorkspaceChangesRoute]). */
     val onOpenChanges: (String) -> Unit = {},
-    /** The workspace's folder ([com.slopus.happy.ui.files.WorkspaceFilesRoute]). */
+    /** The local workspace's folder, or a Cloud task's folder by its current agent ID. */
     val onOpenFiles: (String) -> Unit = {},
     /** A permission mode picked here, sent through the chat beneath as its header's menu sends it. */
     val onModeChange: (Mode) -> Unit = {},
@@ -291,15 +317,25 @@ class AgentPageActions(
      * daemon reports no instance id.
      */
     val link: String? = null,
+    /** What the bar's Share shares: the agent, with what it is. */
+    val share: com.slopus.happy.ui.shares.Shareable? = null,
+    /** Opens the picker on its name and picture, where [AgentPageState.editable] isn't null. */
+    val onEdit: () -> Unit = {},
     /** The bot's settings ([com.slopus.happy.ui.bots.BotSettingsRoute]), where [AgentPageState.botSettings]. */
     val onOpenBotSettings: () -> Unit = {},
+    /** The conversation's read receipts switched on or off ([AgentPageState.receipts]). */
+    val onReceiptsChange: (Boolean) -> Unit = {},
+    /** A private task's self-destruct timer picked ([AgentPageState.privateTask]). */
+    val onSelfDestruct: (SelfDestructTimer) -> Unit = {},
+    /** A private task deleted for good, once confirmed. */
+    val onDeleteTask: () -> Unit = {},
 )
 
 /**
  * An agent's page, opened from its chat's title or menu: iOS's
  * conversation detail (`SessionDetailViewController`, laid out by
  * `SessionDetailLayout`) in this app's glass and cards. Under the standard
- * glass bar, whose title fades in as the large name scrolls under it, the
+ * glass bar, with Edit (a bot's, task's or automation's name and picture), whose title fades in as the large name scrolls under it, the
  * list scrolls on: the agent's mark (its picture, Happy's, or the
  * placeholder its ID picks, moving with Animated Avatars), its name, and
  * its kind with what it is doing ("Task · Working"); where it sits in
@@ -332,6 +368,10 @@ fun AgentPageScreen(state: AgentPageState, actions: AgentPageActions, now: Long 
                 onBack = actions.onBack,
                 titleAlpha = { ((scroll.value - nameTop) / nameHeight).coerceIn(0f, 1f) },
             ) {
+                state.editable?.let { editable ->
+                    BarIconButton(Ionicon.CreateOutline, stringResource(R.string.entity_icon_edit), actions.onEdit, Modifier.testTag(AgentPageTags.EDIT), enabled = editable)
+                }
+                actions.share?.let { com.slopus.happy.ui.shares.ShareButton(it.copy(title = name ?: it.title)) }
                 actions.link?.let { link ->
                     val context = LocalContext.current
                     val haptics = LocalHapticFeedback.current
@@ -384,13 +424,21 @@ private fun Page(state: AgentPageState, name: String?, actions: AgentPageActions
         Controls(it, actions)
         Spacer(Modifier.height(AgentPageSpec.cardGap))
     }
+    state.receipts?.takeIf { it.canChange }?.let {
+        ReceiptsCard(it.conversation, actions.onReceiptsChange)
+        Spacer(Modifier.height(AgentPageSpec.cardGap))
+    }
+    state.privateTask?.let {
+        PrivateTaskCard(it.selfDestructAt, actions.onSelfDestruct, actions.onDeleteTask)
+        Spacer(Modifier.height(AgentPageSpec.cardGap))
+    }
     SharedSections(state, actions)
     state.detail?.let { Activity(it, now, actions) }
     Details(state, actions)
     Spacer(Modifier.height(AgentPageSpec.bottom - AgentPageSpec.cardGap))
 }
 
-/** The mark, the name and the kind line, centred. */
+/** The mark, the name and the kind line (its kind, who started it, what it does), centred. */
 @Composable
 private fun Hero(state: AgentPageState, name: String?) {
     val kind = state.kind?.let { kindName(it) }
@@ -399,9 +447,11 @@ private fun Hero(state: AgentPageState, name: String?) {
         state.working -> stringResource(R.string.conversation_status_working)
         else -> null
     }
-    ProfileHeader(name, listOfNotNull(kind, doing).joinToString(" · ")) {
+    val creator = state.creator?.let { stringResource(R.string.surface_created_by, it) }
+    ProfileHeader(name, listOfNotNull(kind, creator, doing).joinToString(" · ")) {
         val row = state.row
         if (row != null) ConversationMark(row, ProfileHeaderSpec.mark, AgentPageSpec.markRadius)
+        else if (state.icon != null) com.slopus.happy.ui.connection.EntityIconMark(state.icon, ProfileHeaderSpec.mark, AgentPageSpec.markRadius)
         else PlaceholderAvatar(state.agentId, ProfileHeaderSpec.mark, shape = RoundedCornerShape(AgentPageSpec.markRadius))
     }
 }
@@ -436,16 +486,16 @@ private fun Section(title: String, content: @Composable () -> Unit) {
     Spacer(Modifier.height(AgentPageSpec.cardGap))
 }
 
-/** One card: the page's surface, rounded 26, on the content column's 16 inset. */
+/** One card: home's card colour, rounded 26, on the content column's 16 inset. */
 @Composable
-private fun Card(tag: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Card(tag: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier
             .padding(horizontal = AgentPageSpec.side)
             .fillMaxWidth()
             .testTag(tag)
             .clip(RoundedCornerShape(AgentPageSpec.radius))
-            .background(HappyTheme.colors.surface),
+            .background(HappyTheme.colors.surfaceHigh),
         content = content,
     )
 }
@@ -472,9 +522,9 @@ private fun FamilyRow(member: AgentFamily.Member, last: Boolean, actions: AgentP
         ) {
             if (marked) Box(Modifier.size(AgentHomeSpec.mark)) { ConversationMark(row, AgentHomeSpec.mark) }
             ShimmerText(
-                text = row.title ?: stringResource(R.string.session_new_chat),
-                style = AgentHomeSpec.title,
-                baseColor = colors.text,
+                text = row.shownTitle(),
+                style = AgentHomeSpec.title.placeholder(row.untitledDraft),
+                baseColor = com.slopus.happy.ui.connection.placeholderColor(row.untitledDraft, colors.text),
                 highlightColor = ShimmerSpec.sheen(colors.text, ground),
                 shimmering = row.running,
                 modifier = Modifier
@@ -514,7 +564,7 @@ private fun Tiles(state: AgentPageState, now: Long) {
     val tokens = state.detail?.tokens
     val tiles = buildList {
         add((state.modelName ?: mode?.modelId ?: none.takeUnless { reading }) to stringResource(R.string.conversation_details_model))
-        add((mode?.effort?.let(ModeOptions::effortDisplayName) ?: none.takeUnless { reading }) to stringResource(R.string.conversation_details_effort))
+        add((mode?.effort?.let { ModeOptions.effortDisplayName(it, LocalResources.current::getString) } ?: none.takeUnless { reading }) to stringResource(R.string.conversation_details_effort))
         add((created?.let { profileStartedText(it, now) } ?: none.takeUnless { reading }) to stringResource(R.string.agent_page_started))
         if (tokens != null) add(DetailFormat.tokens(tokens) to stringResource(R.string.usage_tokens))
     }
@@ -684,10 +734,11 @@ private fun BoxScope.PresentedCell(ref: MediaRef, key: String, store: Conversati
             // Read again once it is here, where it waited for a tap.
             val kept = store.kept
             val here = kept?.phase(ref)?.isComplete == true
+            val place = rememberPicturePlace()
             val bytes by produceState<ByteArray?>(null, ref.key, here) {
                 if (value != null) return@produceState
                 value = try {
-                    store.bytes(ref)
+                    withContext(place) { store.bytes(ref) }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -699,7 +750,7 @@ private fun BoxScope.PresentedCell(ref: MediaRef, key: String, store: Conversati
                 contentDescription = null,
                 cacheKey = key,
                 placeholder = rememberThumbHash(item.thumbhash),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(if (bytes == null) Modifier.picturePlace(place) else Modifier),
             )
             if (kept != null) DownloadStatus(ref, kept, video = false)
         }
@@ -835,7 +886,7 @@ private fun ListRow(
 
 /** A glyph on its tinted tile, 30 square rounded 8; [tile] null is the quiet grey of a terminal or a settled agent. */
 @Composable
-private fun GlyphTile(glyph: Ionicon, tile: RowTile?) {
+internal fun GlyphTile(glyph: Ionicon, tile: RowTile?) {
     val colors = HappyTheme.colors
     val fill = tile?.fill(colors.dark) ?: colors.surfaceHighest
     val ink = tile?.ink(colors.dark) ?: colors.textSecondary
@@ -931,7 +982,7 @@ private fun ChildRow(child: AgentChild, last: Boolean, tile: RowTile?, actions: 
             else -> R.string.agent_page_status_working
         },
     )
-    val tokens = child.tokens?.let { stringResource(R.string.agent_page_tokens, DetailFormat.tokens(it)) }
+    val tokens = child.tokens?.let { LocalResources.current.compactTokenCount(it, DetailFormat.tokens(it)) }
     ListRow(
         glyph = Ionicon.PeopleOutline,
         tile = tile,
@@ -971,6 +1022,8 @@ private fun Details(state: AgentPageState, actions: AgentPageActions) {
                     tag = AgentPageTags.CHANGES,
                 )
             }
+        }
+        (if (state.contextFiles) state.agentId else state.workspaceId)?.let { id ->
             add { last ->
                 DetailRow(stringResource(R.string.common_files), "", last, chevron = true, onClick = { actions.onOpenFiles(id) }, tag = AgentPageTags.FILES)
             }
@@ -1038,6 +1091,33 @@ private fun Controls(mode: Mode, actions: AgentPageActions) {
             )
         }
     }
+}
+
+/** The conversation's Read receipts switch, as [Controls]' row, over what it does. */
+@Composable
+private fun ReceiptsCard(on: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = HappyTheme.colors
+    val title = stringResource(R.string.receipts_conversation)
+    Card(AgentPageTags.RECEIPTS) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = AgentPageSpec.row)
+                .clickable(role = Role.Switch) { onChange(!on) }
+                .padding(end = AgentPageSpec.trailing),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(AgentPageSpec.textX), contentAlignment = Alignment.Center) { GlyphTile(Ionicon.CheckmarkDoneOutline, RowTile.Green) }
+            Text(title, style = AgentPageSpec.title, color = colors.text, maxLines = 1, modifier = Modifier.weight(1f).padding(end = 12.dp))
+            com.slopus.happy.ui.components.HappySwitch(on, onChange, label = title)
+        }
+    }
+    Text(
+        stringResource(R.string.receipts_conversation_footer),
+        style = AgentPageSpec.heading,
+        color = colors.textSecondary,
+        modifier = Modifier.padding(horizontal = AgentPageSpec.side + AgentPageSpec.headingInset).padding(top = AgentPageSpec.headingGap),
+    )
 }
 
 /** One row, as [Controls]' is, opening an editable bot's settings: its name, picture and instructions. */

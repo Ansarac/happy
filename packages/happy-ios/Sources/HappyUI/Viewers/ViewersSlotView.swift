@@ -70,7 +70,7 @@ final class ViewersSlotView: UIButton {
         menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in done(self?.menuItems() ?? []) }])
         session.viewerPeople.watch(self) { [weak self] in self?.peopleChanged() }
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, ThemeTrait.self]) { (self: Self, _) in
             for face in self.faces.values { face.groundChanged() }
             self.more.layer.borderColor = self.ground.resolvedColor(with: self.traitCollection).cgColor
         }
@@ -341,7 +341,7 @@ final class ViewerFaceView: UIView {
             setPicture(ThumbHashImages.image(thumbhash))
             let path = TeamUser.photoPath(userId)
             loading = Task { [weak self] in
-                guard let image = await images.picture(path, thumbhash: thumbhash, pixels: Int(M.face * scale)), !Task.isCancelled else { return }
+                guard let image = await images.picture(path, thumbhash: thumbhash, pixels: Int(M.face * scale), place: { [weak self] in Images.place(of: self) }), !Task.isCancelled else { return }
                 self?.setPicture(image)
             }
         } else {

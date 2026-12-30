@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.slopus.happy.MainActivity
@@ -60,23 +61,41 @@ private val SESSION_IN_URL = Regex("(?:^|/)session/([^/?#]+)")
  */
 object NotificationChannels {
     const val DEFAULT = "default"
+    const val URGENT = "urgent"
     const val MESSAGES = "messages"
+    /** Messages from people (channels and DMs), with their own sound ([com.slopus.happy.messaging.HumanSound]): the server's messaging pushes name it. */
+    const val HUMANS = "humans"
     private val VIBRATION = longArrayOf(0, 250, 250, 250)
     private const val LIGHT = 0xFF231F7C.toInt()
+
+    // Android owns the sound (system default initially) and any changes made in Settings.
+    internal fun createUrgent(context: Context) {
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(URGENT, context.getString(R.string.notification_channel_urgent), NotificationManager.IMPORTANCE_HIGH),
+        )
+    }
 
     // _layout.tsx asks for AndroidImportance.MAX, which expo-notifications passes on as IMPORTANCE_MAX:
     // outside the constructor's annotated range, but the system accepts it.
     @SuppressLint("WrongConstant")
     fun create(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
+        createUrgent(context)
         listOf(
-            NotificationChannel(DEFAULT, "Default", NotificationManager.IMPORTANCE_MAX),
-            NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(DEFAULT, context.getString(R.string.notification_channel_default), NotificationManager.IMPORTANCE_MAX),
+            NotificationChannel(MESSAGES, context.getString(R.string.notification_channel_messages), NotificationManager.IMPORTANCE_HIGH),
         ).forEach { channel ->
             channel.vibrationPattern = VIBRATION
             channel.lightColor = LIGHT
             manager.createNotificationChannel(channel)
         }
+        manager.createNotificationChannel(
+            NotificationChannel(HUMANS, context.getString(R.string.notification_channel_humans), NotificationManager.IMPORTANCE_HIGH).apply {
+                vibrationPattern = VIBRATION
+                lightColor = LIGHT
+                setSound(com.slopus.happy.messaging.HumanSound.uri(context), com.slopus.happy.messaging.HumanSound.attributes)
+            },
+        )
     }
 }
 
@@ -126,15 +145,16 @@ fun pushTapIntent(context: Context, sessionId: String?): Intent =
  * tag.
  */
 fun presentPush(context: Context, push: RemotePush) {
-    if (CloudPushNotification.owns(push.body)) return
+    if (CloudPushNotification.owns(push.body) || CloudLinkPush.owns(push.body)) return
     presentNotification(context, push, pushTapIntent(context, push.sessionId))
 }
 
-internal fun presentNotification(context: Context, push: RemotePush, intent: Intent) {
+internal fun presentNotification(context: Context, push: RemotePush, intent: Intent, extras: Bundle? = null, agent: Boolean = false) {
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled()) return
     NotificationChannels.create(context)
-    val channel = push.channelId?.takeIf { context.getSystemService(NotificationManager::class.java).getNotificationChannel(it) != null }
+    // Only a validated agent push can opt into foreground alerts, never a relay session or a link.
+    val channel = push.channelId?.takeUnless { it == NotificationChannels.URGENT && !agent }?.takeIf { context.getSystemService(NotificationManager::class.java).getNotificationChannel(it) != null }
         ?: NotificationChannels.DEFAULT
     val tap = PendingIntent.getActivity(
         context,
@@ -149,8 +169,14 @@ internal fun presentNotification(context: Context, push: RemotePush, intent: Int
         .setStyle(NotificationCompat.BigTextStyle().bigText(push.message))
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setAutoCancel(true)
-        .setSilent(isAppInForeground())
+        // A person's message is heard unless Message sound is off; in the foreground the app plays it itself.
+        .setSilent(when (channel) {
+            NotificationChannels.URGENT -> false
+            NotificationChannels.HUMANS -> isAppInForeground() || !com.slopus.happy.config.MessageSoundSetting.isOn(context)
+            else -> isAppInForeground()
+        })
         .setContentIntent(tap)
+        .apply { extras?.let(::addExtras) }
         .build()
     try {
         manager.notify(push.tag, 0, notification)

@@ -68,6 +68,7 @@ object SettingsPageTags {
     const val EDIT = "settings.edit"
     const val EDIT_AVATAR = "settings.edit.avatar"
     const val EDIT_NAME = "settings.edit.name"
+    const val EDIT_SERVER = "settings.edit.server"
     const val NAME = "settings.name"
     const val SUBTITLE = "settings.subtitle"
     const val ADD_AGENT = "settings.addAgent"
@@ -134,9 +135,12 @@ data class SettingsProfile(
     val thumbhash: String? = null,
     /** What picks the placeholder picture: an agent's own seed, else [id]. */
     val seed: String = id,
+    /** An agent connection's icon, art or emoji, drawn on its tile; null for a picture or none. */
+    val face: com.slopus.happy.agent.EntityIconLook? = null,
+    val faceDark: String? = null,
 ) {
     /** Its placeholder's seed when it has no picture: it moves with Animated Avatars on ([AvatarPlaceholder.liveSeed]). */
-    val liveSeed: String? get() = AvatarPlaceholder.liveSeed(seed, imageUri, thumbhash)
+    val liveSeed: String? get() = if (face != null) null else AvatarPlaceholder.liveSeed(seed, imageUri, thumbhash)
 }
 
 /** The kind, then what else says which one it is (iOS's `AccountKind.subtitle`): "Happy CLI · @steve", "Happy Agent · Connected". */
@@ -144,7 +148,7 @@ fun kindSubtitle(kind: String, detail: String?): String = if (detail.isNullOrEmp
 
 /** One item of the picture's menu. */
 @Immutable
-data class SettingsEditItem(val title: String, val icon: Ionicon, val tag: String, val onClick: () -> Unit)
+data class SettingsEditItem(val title: String, val icon: Ionicon, val tag: String, val enabled: Boolean = true, val onClick: () -> Unit)
 
 /**
  * The top of the page (SettingsLayout's picture, name and subtitle): the
@@ -191,13 +195,15 @@ fun SettingsHeader(profile: SettingsProfile, edit: List<SettingsEditItem>? = nul
                 imageUri = profile.imageUri,
                 thumbhash = profile.thumbhash,
                 animated = profile.liveSeed != null,
+                face = profile.face,
+                faceDark = profile.faceDark,
             )
             if (edit != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .size(SettingsPageSpec.badge)
-                        .glass(picture, CircleShape, GlassColors.of(colors.dark), blurs)
+                        .glass(picture, CircleShape, GlassColors.of(colors), blurs)
                         .testTag(SettingsPageTags.EDIT),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -207,11 +213,12 @@ fun SettingsHeader(profile: SettingsProfile, edit: List<SettingsEditItem>? = nul
                     for (item in edit) {
                         HappyMenuItem(
                             label = item.title,
-                            leading = { Icon(item.icon, MenuSpec.icon, colors.text) },
+                            leading = { Icon(item.icon, MenuSpec.icon, if (item.enabled) colors.text else colors.textSecondary) },
                             onClick = {
                                 open = false
                                 item.onClick()
                             },
+                            enabled = item.enabled,
                             modifier = Modifier.testTag(item.tag),
                         )
                     }
@@ -281,15 +288,18 @@ fun AccountsCard(accounts: AccountMenu, actions: AccountsCardActions) {
                 Item(
                     title = name,
                     subtitle = entry.detail,
-                    icon = { Avatar(entry.seed, SettingsPageSpec.accountAvatar, imageUri = entry.imageUrl, thumbhash = entry.thumbhash, animated = entry.liveSeed != null) },
+                    icon = { Avatar(entry.seed, SettingsPageSpec.accountAvatar, imageUri = entry.imageUrl, thumbhash = entry.thumbhash, face = entry.face, faceDark = entry.faceDark, animated = entry.liveSeed != null) },
                     rightElement = when {
                         entry.active -> { { Icon(Ionicon.Checkmark, SettingsPageSpec.check, colors.textLink) } }
                         entry.attention -> { { Icon(Ionicon.AlertCircleOutline, SettingsPageSpec.check, colors.textDestructive) } }
                         else -> null
                     },
                     showChevron = false,
-                    onClick = { if (!entry.active) actions.onSwitch(entry.id) },
-                    onLongClick = if (removable) { { menu = true } } else null,
+                    onClick = {
+                        com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.AccountSwitch)
+                        if (!entry.active) actions.onSwitch(entry.id)
+                    },
+                    onLongClick = if (removable) { { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.More); menu = true } } else null,
                     modifier = Modifier.testTag(SettingsPageTags.account(entry.id)).semantics { selected = entry.active },
                 )
                 HappyDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -298,6 +308,7 @@ fun AccountsCard(accounts: AccountMenu, actions: AccountsCardActions) {
                         leading = { Icon(Ionicon.LogOutOutline, MenuSpec.icon, colors.textDestructive) },
                         destructive = true,
                         onClick = {
+                            com.slopus.happy.analytics.Analytics.control(if (entry.agent) com.slopus.happy.analytics.Control.AccountRemove else com.slopus.happy.analytics.Control.AccountSignOut)
                             menu = false
                             confirming = entry
                         },
@@ -316,6 +327,7 @@ fun addAgentEntry(actions: AccountsCardActions): SettingsEntry {
     val colors = HappyTheme.colors
     return SettingsEntry(
         id = SettingsPageTags.ADD_AGENT,
+        control = com.slopus.happy.analytics.Control.AccountAdd,
         title = stringResource(R.string.settings_add_agent),
         titleColor = colors.textLink,
         icon = { Icon(Ionicon.Add, 26.dp, colors.textLink) },
@@ -332,13 +344,21 @@ fun addAgentEntry(actions: AccountsCardActions): SettingsEntry {
 @Composable
 fun RemoveConfirm(agent: Boolean, name: String?, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val action = stringResource(if (agent) R.string.modals_disconnect else R.string.settings_account_logout)
+    com.slopus.happy.analytics.OverlayShown(if (agent) com.slopus.happy.analytics.Screen.AccountRemoveConfirm else com.slopus.happy.analytics.Screen.SignOutConfirm)
     HappyAlert(
         Alert(
             title = stringResource(if (agent) R.string.account_kind_disconnect_agent_title else R.string.account_kind_sign_out_cli_title),
             message = if (agent) stringResource(R.string.agent_settings_remove_message) else stringResource(R.string.settings_account_logout_confirm),
             buttons = listOf(
-                AlertButton(stringResource(R.string.common_cancel)),
-                AlertButton(action, destructive = true, onClick = onConfirm),
+                AlertButton(stringResource(R.string.common_cancel)) { com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Cancel) },
+                AlertButton(action, destructive = true) {
+                    com.slopus.happy.analytics.Analytics.control(com.slopus.happy.analytics.Control.Confirm)
+                    // Removed here and now: nothing is asked of a server that could refuse it.
+                    val attempt = com.slopus.happy.analytics.Analytics.config(if (agent) com.slopus.happy.analytics.ConfigAction.AccountRemove else com.slopus.happy.analytics.ConfigAction.AccountSignOut)
+                    com.slopus.happy.analytics.Analytics.left(com.slopus.happy.analytics.LeftHow.SignedOut)
+                    onConfirm()
+                    attempt.ok()
+                },
             ),
             cancelable = false,
         ),
@@ -355,7 +375,10 @@ fun RemoveCard(agent: Boolean, name: String?, onRemove: () -> Unit) {
             title = stringResource(if (agent) R.string.modals_disconnect else R.string.settings_account_logout),
             destructive = true,
             showChevron = false,
-            onClick = { confirming = true },
+            onClick = {
+                com.slopus.happy.analytics.Analytics.control(if (agent) com.slopus.happy.analytics.Control.AccountRemove else com.slopus.happy.analytics.Control.AccountSignOut)
+                confirming = true
+            },
             modifier = Modifier.testTag(SettingsPageTags.REMOVE),
         )
     }
@@ -376,12 +399,15 @@ class AboutActions(
     val onSupport: () -> Unit = {},
     /** Billing belongs to the phone's store/account, even with an agent's proxied browser open. */
     val onManageSubscriptions: () -> Unit = { onOpenUrl(SettingsSpec.SUBSCRIPTIONS_URL) },
+    /** Debug and preview builds: either of the experiment's first screens ([com.slopus.happy.ui.start.FirstScreenTest]). */
+    val onFirstScreen: (() -> Unit)? = null,
 )
 
 /** Support us (29 heart in a red tile; Pro gets the thanks and no action). */
 @Composable
 fun supportEntry(about: AboutInfo, actions: AboutActions) = SettingsEntry(
     id = SettingsTags.SUPPORT,
+    target = com.slopus.happy.analytics.Screen.SettingsSupport,
     title = stringResource(R.string.settings_support_us),
     subtitle = stringResource(if (about.isPro) R.string.settings_support_us_subtitle_pro else R.string.settings_support_us_subtitle),
     icon = { SettingsTile(Ionicon.HeartOutline, SettingsTiles.red) },
@@ -418,15 +444,17 @@ fun supportSection(about: AboutInfo, actions: AboutActions) = SettingsSection(
  */
 @Composable
 fun aboutSection(about: AboutInfo, actions: AboutActions) = SettingsSection(
-    listOf(
+    listOfNotNull(
         SettingsEntry(
             id = SettingsTags.WHATS_NEW,
+            control = com.slopus.happy.analytics.Control.AboutWhatsNew,
             title = stringResource(R.string.settings_whats_new),
             icon = { SettingsTile(Ionicon.SparklesOutline, SettingsTiles.orange) },
             onClick = actions.onWhatsNew,
         ),
         SettingsEntry(
             id = SettingsTags.GITHUB,
+            control = com.slopus.happy.analytics.Control.AboutGithub,
             title = stringResource(R.string.settings_github),
             icon = { SettingsTile(Ionicon.LogoGithub, SettingsTiles.gray) },
             detail = "slopus/happy",
@@ -435,6 +463,7 @@ fun aboutSection(about: AboutInfo, actions: AboutActions) = SettingsSection(
         ),
         SettingsEntry(
             id = SettingsTags.REPORT_ISSUE,
+            control = com.slopus.happy.analytics.Control.AboutReportIssue,
             title = stringResource(R.string.settings_report_issue),
             icon = { SettingsTile(Ionicon.BugOutline, SettingsTiles.red) },
             onClick = { actions.onOpenUrl(SettingsSpec.ISSUES_URL) },
@@ -442,6 +471,7 @@ fun aboutSection(about: AboutInfo, actions: AboutActions) = SettingsSection(
         ),
         SettingsEntry(
             id = SettingsTags.PRIVACY,
+            control = com.slopus.happy.analytics.Control.AboutPrivacy,
             title = stringResource(R.string.settings_privacy_policy),
             icon = { SettingsTile(Ionicon.ShieldCheckmarkOutline, SettingsTiles.blue) },
             onClick = { actions.onOpenUrl(SettingsSpec.PRIVACY_URL) },
@@ -449,6 +479,7 @@ fun aboutSection(about: AboutInfo, actions: AboutActions) = SettingsSection(
         ),
         SettingsEntry(
             id = SettingsTags.TERMS,
+            control = com.slopus.happy.analytics.Control.AboutTerms,
             title = stringResource(R.string.settings_terms_of_service),
             icon = { SettingsTile(Ionicon.DocumentTextOutline, SettingsTiles.gray) },
             onClick = { actions.onOpenUrl(SettingsSpec.TERMS_URL) },
@@ -464,6 +495,14 @@ fun aboutSection(about: AboutInfo, actions: AboutActions) = SettingsSection(
             chevron = false,
             onClick = actions.onVersion,
         ),
+        actions.onFirstScreen?.let {
+            SettingsEntry(
+                id = SettingsTags.FIRST_SCREEN,
+                title = "First screen (test A/B)",
+                icon = { SettingsTile(Ionicon.BugOutline, SettingsTiles.gray) },
+                onClick = it,
+            )
+        },
     ),
     // In developer mode, first under the card: that it is on and how to turn it off.
     footer = listOfNotNull(

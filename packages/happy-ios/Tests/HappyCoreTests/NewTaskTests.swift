@@ -1,3 +1,4 @@
+import HappyTestSupport
 import Foundation
 @testable import HappyCore
 import HappyWire
@@ -49,6 +50,34 @@ final class NewTaskTests: XCTestCase {
         await reopened.stop()
         let after = await computer.writes.map(\.path)
         XCTAssertEqual(after, [])
+    }
+
+    /// A conversation kept for a quick way back says nothing as it is typed
+    /// in: the next screen that opens it still hears those words arrive.
+    func testWhatWasTypedArrivesOnTheNextScreenOfAKeptConversation() async throws {
+        let computer = TaskComputer()
+        let store = Store(client: AgentClient(transport: computer, token: "t"))
+        let task = await store.newTask()
+        let drafts = Drafts(offline: nil)
+        let (chat, _) = conversation(computer, task)
+        var updates = chat.updates.makeAsyncIterator()
+        await chat.start()
+        await chat.useDrafts(drafts)
+        var known = -1
+        while known < 0, let snapshot = await updates.next() {
+            if snapshot.localDraftLoaded { known = snapshot.draftArrivals }
+        }
+        await chat.setDraft("Half a thought", at: Date().timeIntervalSince1970 * 1000)
+        await chat.flushDraft()
+        for _ in 0..<100 where await drafts.draft(task.agentId) == nil { try await Task.sleep(for: .milliseconds(10)) }
+
+        await chat.useDrafts(drafts)
+        while let snapshot = await updates.next() {
+            guard snapshot.draft == "Half a thought" else { continue }
+            XCTAssertGreaterThan(snapshot.draftArrivals, known, "the next screen would not show it")
+            break
+        }
+        await chat.stop()
     }
 
     /// The first message makes the task, once, even sent twice at once,
@@ -210,7 +239,7 @@ final class NewTaskTests: XCTestCase {
         var updates = chat.updates.makeAsyncIterator()
         await chat.start()
 
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = TestScratch.directory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let thumb = folder.appendingPathComponent("thumb.jpg")
@@ -245,6 +274,85 @@ final class NewTaskTests: XCTestCase {
         XCTAssertEqual(images.count, 1, "\(String(describing: send.body))")
         await chat.stop()
     }
+
+    // MARK: Draft tasks
+
+    /// Where the server keeps task drafts, compose makes one at once, as a
+    /// draft, and nothing else; compose again while nothing is typed opens
+    /// the same one.
+    func testComposeMakesADraftTaskAtOnce() async throws {
+        let computer = TaskComputer(makesDrafts: true)
+        let store = Store(client: AgentClient(transport: computer, token: "t"))
+        let drafts = Drafts(offline: nil)
+        let task = await store.newTask(drafts: drafts)
+        XCTAssertTrue(task.isDraft)
+        let made = try await task.made()
+        XCTAssertEqual(made, task.agentId)
+        let creates = await computer.writes.filter { $0.path == "/v0/tasks" }
+        XCTAssertEqual(creates.count, 1)
+        XCTAssertEqual(creates.first?.body?["draft"], .bool(true))
+        XCTAssertEqual(creates.first?.body?["id"], .string(task.identity.taskId))
+
+        let again = await store.newTask(drafts: drafts)
+        XCTAssertTrue(again === task, "an empty draft was not opened again")
+        let after = await computer.writes.filter { $0.path == "/v0/tasks" }
+        XCTAssertEqual(after.count, 1)
+    }
+
+    /// A draft with words in it stays in Recent with them: compose opens
+    /// another. So does one whose first message went.
+    func testATypedOrSentDraftIsLeftForANewOne() async throws {
+        let computer = TaskComputer(makesDrafts: true)
+        let client = AgentClient(transport: computer, token: "t")
+        let store = Store(client: client)
+        let drafts = Drafts(offline: nil)
+        let task = await store.newTask(drafts: drafts)
+        let agentId = try await task.made()
+        await drafts.keep(agentId, Draft(text: "Half a thought", updatedAt: 1, synced: true))
+        let typedOver = await store.newTask(drafts: drafts)
+        XCTAssertFalse(typedOver === task, "a draft with words in it was opened as new work")
+
+        let chat = Conversation(client: client, store: store, agentId: typedOver.agentId, newTask: typedOver, mode: mode)
+        await chat.start()
+        _ = try await typedOver.made()
+        let accepted = await chat.send(id: "m1", text: "Audit the billing exports")
+        XCTAssertTrue(accepted)
+        let sent = await typedOver.isSent
+        XCTAssertTrue(sent)
+        await chat.stop()
+        let next = await store.newTask(drafts: drafts)
+        XCTAssertFalse(next === typedOver, "a published draft was opened as new work")
+    }
+
+    /// The draft an empty new work left in Recent, its row opened: the same
+    /// new work, which opens on the New Tab page, not a plain conversation.
+    /// A draft this store doesn't know is none to open as new work.
+    func testADraftsRowOpensTheSameNewWork() async throws {
+        let computer = TaskComputer(makesDrafts: true)
+        let store = Store(client: AgentClient(transport: computer, token: "t"))
+        let drafts = Drafts(offline: nil)
+        let task = await store.newTask(drafts: drafts)
+        _ = try await task.made()
+        let opened = await store.newTask(openingDraft: task.identity.taskId)
+        XCTAssertTrue(opened === task, "the draft's row didn't open its new work")
+        let unknown = await store.newTask(openingDraft: "not-a-draft")
+        XCTAssertNil(unknown)
+        let again = await store.newTask(drafts: drafts)
+        XCTAssertTrue(again === task)
+        let creates = await computer.writes.filter { $0.path == "/v0/tasks" }
+        XCTAssertEqual(creates.count, 1, "opening the draft made another task")
+    }
+
+    /// Without the capability, compose still makes nothing until the first message.
+    func testWithoutTheCapabilityNothingIsMadeOnCompose() async throws {
+        let computer = TaskComputer()
+        let store = Store(client: AgentClient(transport: computer, token: "t"))
+        let task = await store.newTask(drafts: Drafts(offline: nil))
+        XCTAssertFalse(task.isDraft)
+        try await Task.sleep(for: .milliseconds(100))
+        let writes = await computer.writes
+        XCTAssertEqual(writes.count, 0)
+    }
 }
 
 /// A computer that makes tasks under the names it is given and takes
@@ -255,6 +363,10 @@ private actor TaskComputer: AgentTransport {
     private var holding = false
     private var held: [CheckedContinuation<Void, Never>] = []
     private var refusal: (status: Int, error: String?)?
+    /// Says `capabilities.taskDrafts` in its health.
+    private let makesDrafts: Bool
+
+    init(makesDrafts: Bool = false) { self.makesDrafts = makesDrafts }
 
     func holdCreates() { holding = true }
 
@@ -278,6 +390,10 @@ private actor TaskComputer: AgentTransport {
         }
         if method != "GET" { writes.append(Write(method: method, path: path, body: body)) }
         switch (method, path.split(separator: "?").first.map(String.init) ?? path) {
+        case ("GET", "/v0/health"):
+            return try json(.object(["ready": .bool(true), "capabilities": .object(makesDrafts ? ["taskDrafts": .bool(true)] : [:])]))
+        case ("PUT", let route) where route.hasSuffix("/draft"):
+            return try json(.object(["draft": .object(["value": body?["draft"] ?? .null, "updatedAt": body?["updatedAt"] ?? .null])]))
         case ("POST", "/v0/tasks"):
             if holding { await withCheckedContinuation { held.append($0) } }
             if let refusal { return try json(.object(["error": refusal.error.map(JSONValue.string) ?? .null]), status: refusal.status) }

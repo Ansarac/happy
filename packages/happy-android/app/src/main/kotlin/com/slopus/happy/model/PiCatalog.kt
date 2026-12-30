@@ -21,17 +21,17 @@ class PiCatalog private constructor(private val metadata: SessionMetadata) {
      * level any model takes, pi's own order first. A model the catalog doesn't
      * list gets the session's own levels.
      */
-    fun thinkingLevels(model: String?): List<ModeOption> {
-        if (model != null) return ModeOptions.effortLevelsForModel(PI_FLAVOR, model, metadata)
+    fun thinkingLevels(model: String?, translate: (Int) -> String): List<ModeOption> {
+        if (model != null) return ModeOptions.effortLevelsForModel(PI_FLAVOR, model, metadata, translate)
         val seen = LinkedHashSet<String>()
         metadata.models.orEmpty().forEach { entry -> entry.thinkingLevels?.let(seen::addAll) }
         metadata.thoughtLevels.orEmpty().forEach { seen += it.code }
         val ordered = THINKING_LEVELS.filter { it in seen } + seen.filter { it !in THINKING_LEVELS }
-        return ordered.map { ModeOption(it, ModeOptions.effortDisplayName(it)) }
+        return ordered.map { ModeOption(it, ModeOptions.effortDisplayName(it, translate)) }
     }
 
     /** Whether [level] is one [model] takes, as far as the catalog knows: a model it doesn't list takes anything. */
-    fun accepts(model: String, level: String): Boolean = !hasModel(model) || thinkingLevels(model).any { it.key == level }
+    fun accepts(model: String, level: String): Boolean = !hasModel(model) || thinkingLevels(model) { "" }.any { it.key == level }
 
     companion object {
         /** pi's thinking levels in its order. */

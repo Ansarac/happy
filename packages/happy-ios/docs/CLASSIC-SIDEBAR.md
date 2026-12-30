@@ -21,8 +21,8 @@ own card, parted from the one before by a separator row. Nothing folds:
 every nested row is shown, and no row has a chevron.
 
 1. **Activity** and **Artifacts**, then a Happy Cloud server's Plugins
-   and Pipelines, then the person's **joined chats and vaults** in their
-   member `orderKey` order while `SurfaceKinds.chatsAndVaultsEnabled` is
+   and Pipelines, then, on a Happy Agent, the person's **joined vaults** in their
+   member `orderKey` order while `SurfaceKinds.vaultsEnabled` is
    on. Documents, todo lists and calendars are artifacts, under Artifacts.
 2. **Bots**, in catalog order. Hidden bots (`happy-desktop.bot.<id>`) are
    left out, and muted ones draw quiet. Each bot's active subtasks nest
@@ -33,6 +33,11 @@ every nested row is shown, and no row has a chevron.
    project lists its sessions, then its worktrees (`orderKey`) with their
    sessions. A worktree a subtask works in is listed once, under that
    subtask.
+
+On an iPhone the drawer (`Drawer`) has the first group's places, and home
+keeps the rest (`Drawer.home`): the bots, the tasks and, unless Hide
+projects is on, the projects with their sessions, worktrees and theirs,
+after the tasks, exactly as the iPad's sidebar and desktop's draw them.
 
 Every project wears a face, as desktop's sidebar does: its picture (the
 person's or the one the daemon made, read at `/v0/projects/<id>/avatar`
@@ -74,10 +79,10 @@ list's first row (`SidebarList.notice`), never a card over it: it slides
 down from above with the rows it pushes and rises back into the bar as it
 goes, and read further down, the rows on screen stay where they are.
 
-The list's room under the bar and above the toolbar's search field is read
+The list's room under the bar and above the toolbar's buttons is read
 only while home stands on top of the stack (`HomeListRoom`). Coming or going,
 UIKit lays home out with its toolbar on its way, and no layout follows the
-toolbar's return; read then, the list used to end under the search field
+toolbar's return; read then, the list used to end under the buttons
 after any way back.
 
 A hold on a conversation's row shows its preview. There is no menu.
@@ -109,7 +114,8 @@ the row's custom action.
 
 The engine's one event stream (`/v0/events`): every `project.`,
 `workspace.`, `bot.`, `task.`, `agent.`, `surface.` and `user_settings.`
-event schedules a coalesced re-read of `/v0/bootstrap/desktop`. Status
+event (a cluster's `surface.` events aside, which are for older apps)
+schedules a coalesced re-read of `/v0/bootstrap/desktop`. Status
 lines, activity, renames, new or archived work, and other devices'
 reorders all arrive this way.
 
@@ -117,6 +123,8 @@ reorders all arrive this way.
 
 - `ClassicSidebarTests` (HappyCoreTests): the rows and their order, no
   titles and no folds.
+- `DrawerTests` (HappyCoreTests): what the phone's drawer lists and home
+  keeps.
 - `SidebarReorderTests` (HappyCoreTests): what moves and with what, the
   move as the route's `afterId`, waiting moves replayed in order, and the
   routes. `SidebarSwipeLayoutTests` and `SidebarCarryLayoutTests`

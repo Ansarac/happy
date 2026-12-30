@@ -142,9 +142,9 @@ class BrowserTest {
                     "/v0/artifacts/art3" to """{"artifact":{"source":{"workspaceId":"artifactworkspace"}}}""",
                     "/v0/bots/bot1" to """{"bot":{"id":"bot1","agent":{"id":"botagent1"}}}""",
                     "/v0/agents/maker1" to """{"agent":{"id":"maker1","workspaceId":"makerworkspace","status":"idle"}}""",
-                    "/v0/workspaces/makerworkspace/agents/maker1/proxy" to """{"networkId":"agent-maker1"}""",
+                    "/v0/agents/maker1/proxy" to """{"networkId":"agent-maker1"}""",
                     "/v0/agents/botagent1" to """{"agent":{"id":"botagent1","workspaceId":"botworkspace","status":"idle"}}""",
-                    "/v0/workspaces/botworkspace/agents/botagent1/proxy" to """{"networkId":"agent-botagent1","kind":"container"}""",
+                    "/v0/agents/botagent1/proxy" to """{"networkId":"agent-botagent1","kind":"container"}""",
                     "/v0/agents/chat1" to """{"agent":{"id":"chat1","workspaceId":"chatworkspace","status":"idle"}}""",
                 ),
             ),
@@ -272,7 +272,12 @@ class BrowserTest {
         val target = BrowserPolicy.Authority.of("http://localhost:4191")!!
         suspend fun refusal(network: BrowserNetwork, vararg answers: String) =
             runCatching { BrowserTunnel.open(AgentClient(Sockets(Bytes(*answers)), "token"), network, target) }.exceptionOrNull() as BrowserException
-        for (status in listOf(404, 501, 503)) {
+        // Its machine away for now is not an answer about the page: an artifact's page waits for it.
+        refusal(BrowserNetwork.artifact("away1"), "HTTP/1.1 503 Service Unavailable\r\n\r\n").let {
+            assertEquals(BrowserException.Kind.Upstream, it.kind)
+            assertEquals(BrowserProblem.ServerNotResponding, BrowserFailure.of(BrowserUpstreamException(it)).let { f -> BrowserProxyRefusal(f.status, f.code).problem })
+        }
+        for (status in listOf(404, 501)) {
             assertEquals(BrowserException.Kind.LiveUnavailable, refusal(BrowserNetwork.artifact("gone1"), "HTTP/1.1 $status Refused\r\n\r\n").kind)
         }
         // The same refusal from a workspace's proxy is only its status.
@@ -313,7 +318,7 @@ class BrowserTest {
             Routing(
                 mapOf(
                     "/v0/agents/chat1" to """{"agent":{"id":"chat1","workspaceId":"w1","status":"idle"}}""",
-                    "/v0/workspaces/w1/agents/chat1/proxy" to answer,
+                    "/v0/agents/chat1/proxy" to answer,
                 ),
             ),
             "test",
@@ -365,9 +370,9 @@ class BrowserTest {
             Routing(
                 mapOf(
                     "/v0/agents/chat1" to """{"agent":{"id":"chat1","workspaceId":"botworkspace","status":"idle"}}""",
-                    "/v0/workspaces/botworkspace/agents/chat1/proxy" to """{"error":"No compute","code":"no_compute"}""",
+                    "/v0/agents/chat1/proxy" to """{"error":"No compute","code":"no_compute"}""",
                 ),
-                statuses = mapOf("/v0/workspaces/botworkspace/agents/chat1/proxy" to 409),
+                statuses = mapOf("/v0/agents/chat1/proxy" to 409),
             ),
             "test",
             cloud = true,

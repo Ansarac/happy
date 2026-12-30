@@ -241,7 +241,9 @@ abstract class FoldableLayoutTest(
         val mark = first(AgentHomeTags.ROW_MARK)
         val status = first(AgentHomeTags.ROW_STATUS)
         assertOnRowContent("agent home", glyph(AccountMenuTags.BUTTON, 32.dp), glyph(AgentHomeTags.SETTINGS, 24.dp), mark.left, status.right)
-        assertDp("agent home: search sits 48 before settings", glyph(AgentHomeTags.SETTINGS, 24.dp).right - 48.dp, glyph(AgentHomeTags.SEARCH, 24.dp).right)
+        val search = rule.node(AgentHomeTags.SEARCH).bounds
+        assertDp("agent home: search starts with the cards", card.left, search.left)
+        assertDp("agent home: search ends with the cards", card.right, search.right)
         assertRestsBelowFeather("agent home")
         shot("agent-home")
     }
@@ -311,7 +313,7 @@ abstract class FoldableLayoutTest(
         )
         show { ConversationScreen(state, ConversationScreenActions()) }
         val text = first(MessageTags.AGENT)
-        assertOnKeylines("agent chat", glyph(ConversationScreenTags.BACK, 24.dp), glyph(ConversationScreenTags.COMPOSE, 24.dp), text)
+        assertOnKeylines("agent chat", glyph(ConversationScreenTags.BACK, 24.dp), null, text)
         // The composer is the column's, 12 in, as on a phone.
         val composer = rule.node(ConversationComposerTags.COMPOSER).bounds
         assertDp("the composer is the column", window - (keyline - ContentTokens.inset) * 2, composer.width)
@@ -351,7 +353,7 @@ abstract class FoldableLayoutTest(
             )
         }
         val text = first(MessageTags.AGENT)
-        assertOnKeylines("legacy chat", glyph(HeaderTags.LEFT, 24.dp), glyph(ChatScreenTags.COMPOSE, 24.dp), text)
+        assertOnKeylines("legacy chat", glyph(HeaderTags.LEFT, 24.dp), null, text)
         // The composer's panel is the column's, 8 in, as on a phone.
         val panel = rule.node(ComposerTags.PANEL).bounds
         assertDp("the composer starts 8 inside the column", keyline - ContentTokens.inset + 8.dp, panel.left)

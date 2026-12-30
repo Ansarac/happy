@@ -93,70 +93,82 @@ All three are compiled into the app (`HappyCloud.accounts`,
 The contract shared with Android, desktop and the backend is the accounts
 split contract (v1, frozen 2026-11-15).
 
-- **Where.** The first screen's toggle over Start, Happy Cloud or My
-  computer (`StartViewController`, `ConnectToggle`), and "Connect to Happy
-  Cloud" in the account switcher's menu (the list of accounts and
-  servers, under Add) and in Settings (`AccountAdding.connectToCloud`).
-  Not in any ⋯: the first screen has none, and the next screens' and the
-  scanner's ⋯ hold the self-hosted ways in only. Only while Happy Cloud is
-  offered (`HappyCloud.isOffered`, Kirill): this phone's own, never
-  synced. It is offered when any of three says so:
-  - the build's default (`isOfferedByDefault`: on in development and
-    preview, off in production);
-  - PostHog's `happy-cloud-onboarding` flag for this install (project
-    202516), asked by HappyAnalytics in the same `/flags` request as the
-    migration card's (`FeatureFlagAsk`), when consent allows it and each
-    time the app comes back, and held in memory for the launch
-    (`FeatureFlag.cloudOnboarding`). It follows analytics' rules
-    (docs/product-analytics.md): a release build with a key, every
-    account allowing analytics; with analytics off, or in a debug build,
-    it reads as off;
-  - this phone's override in UserDefaults `happy-cloud`, kept only once
-    something turns it: ten taps on the first screen while Happy Cloud
-    isn't offered (`HappyCloud.turnOnFromStart`), each within two seconds
-    of the last, as Settings › Version's (`MultiClickCounter`); or
-    Settings' switch. A tap on a control (Start, ?, the dots) doesn't
-    count. The tenth gives a success haptic, VoiceOver says "Happy Cloud
-    is on", and the toggle fades in, on My computer, in the place the
-    first screen keeps for it (`StartLayout` is always given the toggle
-    and both ways' words), so nothing else moves. Once the toggle shows
-    the taps do nothing more. The first screen also follows the flag as
-    it arrives. The Cloud welcome's own ten taps on its mark (its test
-    account) are on the next screen and unchanged.
+- **Where.** With no server and no Happy CLI account open, one function
+  (`OnboardingPlace`) says where someone belongs, from each signed-in
+  account's list of servers, and `Landing` takes them there: at launch, at
+  the end of a sign-in, from the switcher's Add and Settings, on a
+  sign-out and for a link.
+  - Nobody signed in: the **first screen**, one of two (the
+    [experiment](../../../docs/product-analytics.md#mobile-onboarding-experiment)).
+    `computer-first` is the slides over Continue (`StartViewController`),
+    which opens Open Happy on your computer. `login-first` is the slides over
+    the four ways to sign in (`CloudWelcomeViewController`, `isFirst`), with
+    no Continue: signing in moves on by itself. Add, signed out, skips the
+    slides of the first.
+  - Every list read, and all empty: **Open Happy on your computer**
+    (`ConnectViewController`, `ConnectLayout`). Where to get Happy and what
+    to do there, over Scan QR code and Continue on mobile, which makes a
+    server in the setup chat. Signed out its second button is Sign in. The
+    button is settled as the screen is made.
+  - Anything else, an unread list too: **Your servers**
+    (`ServersViewController`, `ServersLayout`). The cards, over Create from
+    computer, which pushes Open Happy on your computer, and Create from this
+    phone, the setup chat. Neither ever changes.
 
-  A phone that never turns the override follows each build's default and
-  the flag. While Happy Cloud isn't offered, none of these entries show,
-  and that is all it does (Kirill): it hides the ways in, never protects.
-  A Cloud flow reached anyway opens and works: a signed-out cloud server's
-  Sign In, an invite link that reaches the app, a `servers` settings link,
-  and the welcome's test account. "Sign Out of Happy Cloud" stays in the
-  account menu while the account is signed in. Invite links are claimed
-  and opened by every variant, the App Store app included, whatever the
-  switch says (Invite links, below). The switch is a
-  card above Privacy in Settings, in developer mode only (ten taps on
-  Version), and nowhere else: outside developer mode no card, footer or
-  search result (home's search included), never on Start or in onboarding.
-  It shows whether Happy Cloud is offered, and turning it writes the
-  override either way: its off wins over the build and the flag, and
-  clears what the first screen's taps turned on.
-  Entering or leaving developer mode changes nothing but whether it shows.
-  While developer mode is on, About's footer opens with a line saying so
-  and that ten more taps on Version turn it off
-  (`Strings.developerModeFooter`).
-- **Screens.** Desktop's steps and words (happy-desktop
-  `CloudConnectScreen.tsx`), every one a full-screen page on the first
-  screen's grain gradient, under the standard bar with Back: Welcome, Sign
-  in, Join a server, Bootstrap a server, Connecting.
-  With no account yet it's pushed on the first screen; otherwise it's
-  presented full screen with a Close button. Android has the same steps
-  and copy.
-- **Welcome** (`CloudWelcomeViewController`, `CloudWelcomeLayout`).
-  Desktop's five Cloud slides (`CLOUD_SLIDES`: Happy Cloud, Built for lots
-  of agents, Programmable permissions, No lock-in, Private open source,
-  over the Happy mark, 🤖, 🔒, ✨ and 👐) in the first screen's gallery at
-  its place, moving on every 12 s, and Continue where Start is. Continue
-  signs in, or, while the account's session lasts, goes straight to Join a
-  server. Opened again after the session ended, a top toast says so.
+  `Landing` reads every list first, decides once and then moves once, to a
+  screen that is its stack's root and already filled in. What was tapped
+  spins until the new screen has taken over. A list gets 10 s where a button
+  spins and 3 s where nothing does (a launch, which keeps its launch
+  screen, Add and links). One that isn't read by then is Your servers with
+  Try Again on its card. An answer after that changes the card, never the
+  screen. A servers link already waiting when a root's lists are read is
+  answered by them. One that comes while they are being read (a server just
+  joined in the browser, say) has them read once more before the root is in,
+  and never a third time: one that comes during that second read waits and
+  opens over the new root, as any later one does. That one moves nothing if,
+  by the time they are read, a screen or sheet is over the one it was opened
+  on, or a newer link has come.
+  Add is held to the same. While a new root is being decided (the open server
+  signed out of), a link waits for it and Add does nothing
+  (`AppContext.isRootPending`).
+  `HostedLandingTests` reads every frame of each way.
+
+  The first button has one place on the slides, Open Happy on your computer
+  and Your servers, as do the second and the art and title, the sign-in's
+  too (`StartViewController.Reference`), so nothing jumps between them. The
+  sign-in's four buttons start higher.
+- **⋯.** Either first screen has Scan QR code, Enter link, Restore Happy CLI
+  account and Get help. Open Happy on your computer has the last three and,
+  as the root, each account's name with its Sign out. Your servers has Enter
+  link, for someone invited, Add account and Get help; each card has its
+  account's Sign out. Development and preview builds add First screen
+  (test), which switches between the two first screens.
+- **Scanning.** Whatever the camera reads goes where the code leads
+  (`HappyScan`), signed in or not. Desktop's phone code signs the phone in
+  to that one server, once its emoji are approved on the computer, and opens
+  it with no screen between; it is attached to no account. Where that server
+  is the one open already, Add closes over it (`CloudScreens.open`).
+- **Routing.** On the first screen, Connect, Your servers and a sign-in over them
+  nobody has chosen where their agents run (`OnboardingScan.isNeutral`), so
+  a scan or link needs no setup-switch prompt. Steps of a chosen setup still
+  ask before switching. CLI and device handoffs require explicit
+  confirmation. A scan adds a new CLI account while an opened terminal link
+  follows the existing account rules.
+  A Cloud invite opens its preview before sign-in or joining. Desktop's
+  phone code requires confirmation on the computer. A team-server code
+  works only through the camera, never a pasted or opened link.
+- **Screens.** Every one is a full-screen page on the first screen's grain
+  gradient, under the standard bar with Back. With no account yet it's
+  pushed on the first screen; otherwise it's presented full screen with a
+  Close button.
+- **The sign-in screen** (`CloudWelcomeViewController`,
+  `CloudWelcomeLayout`): one picture, the Happy Cloud mark, where the slides
+  are, over the ways to sign in, a column 280 wide, 50
+  tall, 12 apart. One form, from Connect, an invite or a session that
+  ended (a top toast says so). The last sign-in is a "Last used" badge on
+  its way's button and the address filled in on the email step; there is
+  no Forget, the next sign-in replaces it. On an iPad, both columns stay
+  280 and centred, portrait and landscape.
 - **Sign in** (`CloudSignInViewController`, `CloudAccount`): "Sign in or
   create your Happy Cloud account.", with four buttons, all native to the
   app (Apple, Google, GitHub, then email); there is no other way and no
@@ -168,7 +180,9 @@ split contract (v1, frozen 2026-11-15).
   (`invalid_token`: expired, already used) is a failed sign-in, said as the
   API words it.
   - *Sign in with Apple* (`CloudApple`): the Apple logo and "Sign in
-    with Apple" on the same pill as the other three (`CloudProviderButton`).
+    with Apple" filled black (white in dark mode) like Start, Apple's
+    own logo files; the other three are Scan QR code's regular glass, all
+    in Start's label face (`CloudProviderButton`).
     `ASAuthorizationAppleIDProvider` asking for the name and email, its
     `nonce` the SHA-256 of a fresh random one. `POST /v2/auth/native` gets
     `provider` `apple`, the identity token, the raw nonce, the
@@ -186,14 +200,14 @@ split contract (v1, frozen 2026-11-15).
     to GitHub (`provider=apple` would do the same for Apple; an unknown
     name shows the chooser). It opens in `ASWebAuthenticationSession`, the
     app's own sheet, with `prefersEphemeralWebBrowserSession = true`: no
-    Safari cookie comes in, so after Back signs the account out Continue can
+    Safari cookie comes in, so after Back returns to sign-in Continue can
     pick another GitHub account, and iOS asks no "wants to use … to sign
     in" first; passwords and passkeys still fill. The code goes to the
     accounts service's `/token`, which answers the identity token.
   - *Continue with email* (`CloudEmailViewController`,
     `CloudEmailCodeViewController`, `Screens/CloudEmailSignInScreen.swift`):
     a one-time code by email (WorkOS Magic Auth behind the accounts
-    service), with no browser, a filled button 12 under GitHub's, as wide.
+    service), with no browser, a glass button 12 under GitHub's, as wide.
     Two steps, each on the gradient like the rest:
     1. *Sign in with email*: the address (`.emailAddress`), then Send code,
        `POST /v2/auth/email/start` `{ email }`, answered `202 {}`.
@@ -212,8 +226,8 @@ split contract (v1, frozen 2026-11-15).
        out of something else are never checked. The sixth digit checks
        the code at once: `POST /v2/auth/email/verify` `{ email, code }`
        answers the same identity token as `/v2/auth/native`, traded for
-       the session the same way, then Join a server in the place of the
-       welcome and both steps, as after every sign-in.
+       the session the same way, then Your servers in the place of the
+       sign-in and both steps, as after every sign-in.
 
        Under the field, in the order they are likely to be wanted:
        **Verify**; **Resend code**, which waits 60 s after each code
@@ -252,49 +266,149 @@ split contract (v1, frozen 2026-11-15).
     welcome shows, the switch off too, so a test account's server signs in
     again with it. Operators make these accounts;
     see the cloud's TESTAUTH.md.
-  - The session (`CloudAccount`) is an access token for the API, an hour,
-    and a refresh token, 30 days, held in memory only and never stored. Its
-    access token goes only to the API. One with a minute or less left is
-    refreshed before use, and a 401 refreshes it once at the API's `/token`
-    (`refresh_token` grant, `client_id` `happy`, `resource` the API) and
-    repeats the request; concurrent requests share one refresh, and a
-    rotated refresh token replaces the old one. The API refusing the
-    refresh, or a second 401, goes back to the welcome, which says the
-    sign-in ended. A refresh that fails on the network, a 5xx or a 429
-    keeps the session: the screen says "Happy Cloud couldn't be reached.
-    Check your connection and try again." and stays. Earlier builds'
-    Keychain item (`happy-ios:cloud-account`) is deleted.
-- **Join a server** (`CloudServersViewController`): "Your account is
-  already on these servers. Join as many as you like." Each of the
-  account's servers (`GET /v1/servers`) is a row with its picture, its
-  `displayName` (its node name) over `@name`, and Join, which signs this
-  phone in to it as Connecting does but stays on the list; once in, the row
-  says Joined with a check (as it does for a server already on the phone).
-  Joins run one after another, Back is held while one runs, and Continue
-  appears once one is in and opens the last joined. Under the list, a
-  quiet link: Bootstrap a new one. An account with no server opens on
-  Bootstrap a server instead. There is no join with a code: an invite is a
-  private link, which opens on a screen of its own (Invite links, below);
-  one may also be accepted elsewhere, so the list loads again whenever the
-  app comes back to the foreground, and the first Bootstrap gives way to
-  the list once the account has a server. Back from Join a server,
-  or from that first Bootstrap, signs the account out (revokes the session),
-  so Continue can use another. The picture is the ThumbHash at once, then
-  the bytes from the listed image `url` under the session's token (only
-  ever on the API's origin), or the generated placeholder seeded by the
-  server's name, as desktop's rail and the connection's own avatar are.
-- **Bootstrap a server** (`CloudCreateViewController`): a name under
+  - `CloudDirectory` registers the session with `/v1/me` before opening
+    the picker. The API deployment and directory ID identify one Keychain
+    item. It holds the rotating refresh token and display profile with
+    AfterFirstUnlockThisDeviceOnly protection.
+    API access tokens stay in memory. No credential URL is restored.
+  - `CloudAccount` refreshes at the API's `/token` on restore, foreground,
+    a minute before expiry, or once on a 401. Concurrent calls share the
+    exchange and Keychain write. The resource is the API origin plus `/`.
+    Network errors, rate limits and server outages retry without discarding
+    the grant. An invalid grant requires a new sign-in under that account
+    only. A session revision fences writes after replacement or removal.
+  - Cloud server credentials carry the directory membership (account and
+    server IDs). Each gets its own local connection ID and therefore its
+    own Keychain item, store and navigation. QR and earlier server-only
+    connections remain independent.
+- **The connect flow** (`CloudFlow`, `CloudFlowDriver`): from the
+  sign-in finishing to a server opened, or held on the waitlist, the
+  screens are one state machine's, the model every Happy client shares
+  (`packages/happy-cloud-flow`).
+  - `CloudFlow.step(flow, event) → (flow, effects)` (HappyCore, pure
+    Swift) is the model ported line for line. `CloudFlowVectorsTests`
+    replays every trace of `vectors/cloud_flow.json` against it.
+  - `CloudFlowDriver` (HappyUI, one for the app, `CloudScreens.driver`)
+    owns the `Flow`: taps and answers go in through `send`, it runs the
+    effects, answers each ticketed one with its work's answer or `failed`
+    after 30 seconds (signing in has no limit of its own: it may wait on
+    Create your profile, whose requests are limited), and maps
+    `flow.screen` to the navigation stack. Tickets are never reused, so an
+    answer for a screen the person left, or the second of an answer and
+    its time limit, changes nothing. The screens draw what they are told
+    and send taps; none navigates or reads, makes, asks or keeps a
+    server. Back is the navigation's own pop, told to the model once the
+    screen has gone (an edge swipe let go of halfway is no Back); a stack
+    swapped whole (a new home, a link) takes the flow off screen and signs
+    nobody out.
+
+  | `flow.screen` | on the stack |
+  | --- | --- |
+  | `signedOut` | the sign-in, or Connect once the last account signs out |
+  | `loading` | the sign-in still spinning where it was made, else Your servers |
+  | `loadFailed`, `list` | Your servers |
+  | `naming`, `creating` | Reserve server handle (`CloudWaitlistViewController`) or Create your server (`CloudCreateViewController`), as the list's `server_waitlist` says, over Your servers when the account has a server |
+  | `connecting`, `entering`, `keeping`, `failed` | Connecting (`CloudConnectingViewController`), over Your servers; a handle just reserved keeps its form, spinning, until the server is kept |
+  | `reserved` | You're on the waitlist (`CloudWaitlistViewController`, joined) |
+  | `banned` | This server is unavailable (`CloudServerAccessViewController`) |
+
+  The effects: `load` is `GET /v1/servers`, whose one answer is the list,
+  `server_waitlist` (missing: false) and the account (`CloudHome`).
+  `create` is `POST /v1/servers` (200 and 201 are the same server). `ask`
+  is a token for the server and its own answer (`CloudAccount.admission`);
+  a kept server is asked through its kept connection
+  (`AgentConnections.access`), and its own sign-in ending answers
+  `failed`, never `expired`: nobody is signed out, and the switcher's row
+  says "Sign in again", which opens Happy Cloud's sign-in. `enter` signs
+  in with the token that let the account in, Create your profile first
+  where the server wants one, and saves the connection. `keep` saves a
+  waitlisted server with the token it answered to, before "You're on the
+  waitlist" shows. Nothing in the flow removes a saved connection.
+
+  Outside the model: the sign-in itself (`CloudScreens.signedIn` tells the
+  flow when one finishes), invites (a taken invite hands its server to the
+  flow, which opens it from the list as a tap does:
+  `CloudFlowDriver.join`), the scanner, the name check while typing
+  (`CloudScreens.check`, which sends `sessionEnded` when it finds the
+  session ended), and Set up Happy on my machine over the waitlist.
+  The model is every client's, so what this app does differently is in how
+  the driver uses it, never in the model:
+  - A flow starts from a tap on Your servers, with the list that card read,
+    or on Continue on mobile (`begin(from:entry:home:server:lists:)`). The
+    model makes a chat by itself when a fresh sign-in's list is empty; here
+    nothing is made until that tap. Continue on mobile reads the lists again
+    first: a server that has appeared since is Your servers instead.
+  - Back from a flow's first screen is the screen it began on, still signed
+    in (`left(_:)`); from Continue on mobile, once a server was made, Your
+    servers. The model signs out where the list holds only unfinished
+    chats. The unfinished server is on its card at once, first, and a tap
+    goes on with its chat.
+- **Your servers** (`ServersViewController`). One card an account
+  (`CloudAccountSection`, `CloudAccountSectionLayout`). Each independently
+  reads `GET /v1/servers` through its account session, checks
+  the returned directory ID and ignores results after sign-out or replacement.
+  Server rows and pictures belong to that card. Two memberships of the
+  same server remain distinct. A temporary failure offers a retry, and an
+  expired grant offers sign-in. The other cards remain usable. After a
+  sign-in, the list it read is there as the screen comes in.
+
+  A card is its account's handle and email with its ⋯ (Sign out),
+  then its servers, or why they aren't here: loading, a failure with Try
+  Again, Sign in again, or No servers yet once the list was read and is
+  empty. When every list was read and is empty the line about opening a
+  server is gone.
+
+  Create from this phone goes on as the account's settings say: with the
+  onboarding chat on (`onboarding_chat`), straight to the chat, whose agent
+  names the server at the end, also for an account that has servers; else,
+  or when the chat can't be made, Create your server; on the waitlist, the
+  handle's form. With several accounts, its menu asks which. Reading the list never creates a chat or server.
+
+  The list is read again on return to the foreground. While every card is
+  empty it is read every five seconds too, so someone who restarted Happy
+  during Desktop setup sees their first server appear. Only explicit
+  sign-out ends a saved session.
+
+  An onboarding chat can save a server connection for its setup cards
+  before the person opens the server. With no active or preferred selection,
+  automatic fallback leaves directory memberships for the picker. A chosen
+  server still reopens. During required Cloud setup, ⋯ → Your servers opens
+  it even with a single local connection. Closing it keeps the same
+  step and makes no change to the server's requirements.
+
+  A server is one connection an account. Desktop's phone code for a server
+  this phone already joined through an account, as the same member, goes on
+  with that connection (`AgentConnections.addServer`) rather than listing it
+  twice. While its sign-in works its grant stays, because a session paired by
+  code can't approve a computer's sign-in, and the scanned session is revoked.
+  Once its sign-in has ended, it takes the scanned one. The other way round, a server opened from an account's card after a
+  scan is a connection of its own.
+- **Create your server** (`CloudCreateViewController`): a name under
   `.<base>`, checked as it's typed with `GET /v1/servers/availability`
   ("@acme is available", "is taken.", "is reserved.", in a line kept
-  whether or not it says anything); Bootstrap, enabled once the name is
-  free, `POST /v1/servers`, then straight into it. Connecting takes the
-  step's place (over Join a server when there is one), so Back never
-  returns to a step that is done.
+  whether or not it says anything); Create, enabled once the name is
+  free, tells the flow the name: `POST /v1/servers`, then straight into
+  it. Connecting takes the form's place over Your servers, which now
+  lists the server, so Back never returns to a step that is done. Back
+  works while the name is on its way, and the server made late connects
+  to nothing. A server made whose sign-in fails (offline, Back on Create
+  your profile) says why on Connecting, with Try Again and Back to
+  servers, never Create again, whose name is taken now.
 - **Invite links** (`CloudInviteLink`, `CloudInviteViewController`). An
-  invite is a private link in one of two forms, and both open in the app
+  invite is a private link in one of four forms, and all open in the app
   and finish there, with no browser but a provider's own sign-in sheet:
-  - `https://happybases.com/join#<token>`, the link people are sent: a
-    universal link. Every variant claims `applinks:happybases.com` (the
+  - `https://<name>.happybases.com/join#<token>`, the link people are
+    sent now: a universal link on the server's own web app host, under
+    `applinks:*.happybases.com` (whose site association lists `/join`
+    beside the Happy link paths), the token only ever the fragment. It is
+    an invite and nothing else: never a share link (`CloudWebLink` reads
+    no `/join`) and never a page in the app's browser.
+  - `https://join.happy.engineering/#<token>`, sent before it: a
+    universal link on a host of its own (`HappyCloud.join`), its path `/`
+    or none. Every variant claims `applinks:join.happy.engineering`.
+  - `https://happybases.com/join#<token>`, sent before both, still
+    taken: a universal link. Every variant claims
+    `applinks:happybases.com` (the
     web host, `HappyCloud.web`); the host's
     `/.well-known/apple-app-site-association` lists the apps for `/join`
     only, so its other pages (the server picker at `/`) stay the
@@ -303,13 +417,26 @@ split contract (v1, frozen 2026-11-15).
     takes `/join` alone and ignores anything else that arrives.
   - `happy://cloud/join#<token>`, what the web page's Open in Happy
     opens; it needs no association file.
+- **Server links** (`CloudWebLink`). A Happy Cloud server's links are
+  plain addresses in its web app, `https://<name>.happybases.com/<rest>`
+  for `happy://<rest>` (`/artifacts/<id>?version=2`, `/agents/<id>`,
+  `/agents/<id>/files/<path>#L42-L50`, `/settings/<page>`…), with no
+  instance ID: Copy Link on a cloud server makes one; a Happy Agent
+  installation keeps link.happy.page. Every variant claims
+  `applinks:*.happybases.com`; each server host's site association lists
+  the Happy link paths only. One opens, from outside the app, the
+  scanner, Enter link manually, a message or the app's browser, only on the
+  connection signed in to the server it names (`InstanceLinkRoute`),
+  never another; a waitlisted one shows its waitlist, and a server not
+  on this phone says so and offers Happy Cloud's sign-in. The grammar is
+  `HappyLink`'s, read exactly: a query it doesn't know, a port, another
+  spelling, and the link is none.
 
   Beside them, **`happy://cloud/servers`** (`CloudLink.servers`): what
   the web's join page opens once someone has joined in a phone's
-  browser. It opens the Happy Cloud flow as the account menu's Connect
-  does (`AppCoordinator.open`, `AccountAdding.connectToCloud`): signed
-  in, the account's servers, asked for as it opens, so the one just
-  joined is among them; signed out, the welcome. Like an invite it opens
+  browser. It opens Your servers (`AppCoordinator.open`,
+  `AccountAdding.connectToCloud`), asked for as it opens, so the one just
+  joined is among them; signed out, the sign-in, and then Your servers. Like an invite it opens
   whatever the Happy Cloud switch says, and takes the place of a Cloud
   flow already up. It is read as an invite link is (scheme and host in
   any case, nothing else in the authority, the path exactly `/servers`);
@@ -422,7 +549,7 @@ split contract (v1, frozen 2026-11-15).
     the invite's place with the flow's Close (`CloudScreens.replace`),
     or Close while the account is signed out. One for another email
     reads "Use your invited email" with the hinted address, and Sign in
-    with another email signs the account out and opens the welcome over
+    with another email clears the picker selection and opens the welcome over
     the invite, as Sign in to join does.
   - **What can be tried again is a toast** (`warn`, the email steps'
     toast above): the API out of reach or a 5xx, over Try Again, and
@@ -452,16 +579,37 @@ split contract (v1, frozen 2026-11-15).
   as after any sign-in, the server is asked who signed in, its
   installation is recorded, and the connection is added. The session's
   token goes only to the API.
+- **The waitlist.** With that token, before anything is signed in, the
+  server is asked whether the account may use it:
+  `GET https://<name>.<base>/v0/server/access` answers `{ access:
+  "active" | "waitlisted" | "banned" }` (`CloudAccount.admission`,
+  `CloudServer.Access.ask`). A `401` gets a new token from the API and
+  asks once more; a `404` is a server from before the waitlist, active;
+  `403 forbidden` (not a member) is an error; a word the app doesn't know
+  is waitlisted. Active connects as above. A waitlisted server is on its
+  reservation, joined (`CloudWaitlistViewController`), kept on the phone
+  and asked again as the screen appears, every 5 seconds while it is on
+  top, and at once when the app comes back; banned shows "This server is
+  unavailable" (`CloudServerAccessViewController`), with only Back to
+  servers, and ⋯ with Get help. Once signed in, any route of the server (the event stream too) may answer
+  `403 { code: "server_waitlisted" | "server_banned" }`:
+  `SignedInTransport` tells `AgentConnections.refusals` and passes the
+  refusal on as an ordinary error, nothing refreshed or signed out, and
+  the app shows the banned screen over that server's home
+  (`AppCoordinator.showServerAccess`). `CloudServerAccessTests`,
+  `SignedInTransportTests.testHappyCloudsWaitlistIsToldNotSignedOut`,
+  `AgentConnectionsTests.testAWaitlistedServerIsHeldUntilItSaysActive`,
+  `CloudScreensTests.testAWaitlistedServerShowsItsScreenUntilItIsLetIn`,
+  `CloudFlowDriverTests`.
 - **Your name.** A member the server has no profile for yet
   (`GET /v0/authentication` with `userId: null`) is asked "What's your
   name?" before the connection is added. The field is prefilled with the
   name Apple gave this sign-in (only on an Apple ID's first authorization;
   in memory only), else the server's suggestion, which is
   `GET /v0/profile`'s `name` while the profile is unsaved. What they give
-  is saved with `PATCH /v0/profile`. An invite or an explicit Open then
-  opens the server without popping back to Connecting first. Join on
-  Your servers instead returns to the same row and scroll position with
-  Open. If they cancel, the server still needs a name and can be retried.
+  is saved with `PATCH /v0/profile`. The server then opens without
+  popping back to Connecting first. If they cancel, Connecting says the
+  server still needs a name, and Try Again asks it again.
   The app never makes a name
   up. A connected cloud server whose onboarding still says the member's
   `profile` step isn't done (`Onboarding.needsName`) asks the same over
@@ -477,8 +625,6 @@ split contract (v1, frozen 2026-11-15).
     Dismissing it does not unlock a required step or remove Retry.
   - Neutral helper text may be inline. The Your servers title and account
     are near the top without a hero; rows use the remaining scroll space.
-    Join changes that row's button to Open without moving its row or
-    section, resetting scroll, or opening the server.
   - A step that types (email, code, test account, Bootstrap, Join with an
     invite, Your name) is pushed with its keyboard (`KeyboardPush`): the
     push and the keyboard start together, and the step follows the
@@ -500,11 +646,11 @@ split contract (v1, frozen 2026-11-15).
     these from the presentation layers, the keyboard's top included.
 - **Sign-in methods.** Apple and Google natively, GitHub in the app's own
   sheet, straight to GitHub, and a code by email typed in the app.
-- **Sign Out of Happy Cloud**, in the account switcher's menu while the
-  session is held, ends it: nothing more goes under it, and its refresh
-  token is revoked at the API, `POST /revoke` (RFC 7009), best effort.
-  Back out of the flow, or another sign-in, does the same
-  (`CloudScreens.account`). The servers stay connected.
+- **Happy accounts** is available in the account switcher, on the welcome
+  and in the server picker. Leaving a picker or choosing another account
+  ends only that connect attempt. Explicit Sign out removes this account's
+  connections and revokes the session at the API (`POST /revoke`, best
+  effort).
 - **Removing a cloud server** drops it on the phone and revokes its
   session at the API: `POST https://api.<base>/revoke` (RFC 7009) with its
   refresh token and `client_id`, best effort
@@ -556,15 +702,14 @@ split contract (v1, frozen 2026-11-15).
   agent's asks also need `bots.manage`. The permission table's `403 forbidden`
   ("This needs the <id> permission.") reads "You don’t have permission to
   do that." (`Strings.refusal`); a computer's own `403` keeps its words.
-- **Vault access.** A cloud session reads the vaults' `access` and
-  `policyVault` from `GET /v0/surfaces`, again on `surface.*` and
-  `vault.settings.updated` (`Session.vaultAccess`, `VaultAccess`); a vault
+- **Vault access.** A cloud session reads the vaults' `access`
+  from the engine's vault list (`SyncEngine.vaultLists`,
+  `Session.vaultAccess`, `VaultAccess`); a vault
   not yet read is read-only. `none`: a lock on its row, and opening it
   says so with nothing asked of the server. Writing needs `write` and
   `content.write`; else no add, rename, move, delete, new version,
-  restore, pin or retention. The Policy vault's root `Global` and
-  `Security` and their `AGENTS.md` and `SECURITY.md` are never renamed,
-  moved or deleted, and its retention isn't offered. The phone never
+  restore, pin or retention. No vault is
+  special: the server's `policyVault` isn't read. The phone never
   reads or edits `accessPolicy` or teams.
 - **Profiles.** Someone's profile says whether they are an owner and
   lists the custom teams they are in, by name, nested ones included
@@ -572,13 +717,6 @@ split contract (v1, frozen 2026-11-15).
   `GET /v0/members` and `GET /v0/teams`, read as it opens. A server from
   before teams has its roles as teams (`GET /v0/roles`). Nothing edits
   teams on the phone.
-- **Zones.** Settings › Zones lists `GET /v0/zones` read-only (Zones v2,
-  happy-cluster docs/zones.md; `CloudZone`): whether a zone is
-  restricted, its description, who may join (all members for an open
-  zone; else its people by name and teams by their `GET /v0/teams` name),
-  and its internet and compute. There is no default zone and no critical
-  flag; a server from before Zones v2 reads `critical` as restricted and
-  bare member IDs as people. Zones are managed on desktop.
 - **Display.** A cloud server's address is never shown: it reads like a
   username, `@acme` (`HappyCloud.handle`), in the picker, the create field
   (an `@` in front, no domain), the availability and join messages, the
@@ -586,11 +724,92 @@ split contract (v1, frozen 2026-11-15).
   internally as before.
 - Same-origin and audience binding apply unchanged: a server's token must
   name its address.
+- **Signing in from Happy Desktop** (`PhonePairingLink`, `PhonePairing`,
+  `PhonePairingViewController`; contract: happy-cluster's
+  `crates/hc-accounts/PHONE_PAIRING.md`, v1.1). Happy Desktop, signed in
+  to Happy Cloud and set up, shows
+  `https://link.happy.page/#1/phone?<code>`, the code 43 characters of
+  canonical unpadded base64url (32 bytes); anything else is refused here
+  as a code that can't be used. The scanner, Enter link manually and a
+  universal link (cold or warm, `AppCoordinator`; a newer one replaces
+  the step on screen, which cancels) all take it. The link is a
+  capability, never a URL to open: nothing is fetched from its host, it
+  carries no server, and neither it nor a token is logged
+  (`description` redacted).
+  - Every request is a POST to Happy Cloud's API (`HappyCloud.api`),
+    never the link's host or a server, with no credential. Each scan
+    makes a 32-byte secret, kept in memory only: `claim` sends the code
+    and the secret's lowercase hex SHA-256 and gets four emoji, shown as
+    sent, and `expiresAt`. The step says "Confirm on your computer"; its
+    only action is Cancel (which posts `cancel`).
+  - `redeem` with the secret every 2 s until `expiresAt`: 202 waits; 429
+    and 5xx back off from 3 s, doubling; 410 (expired, cancelled — Desktop
+    said they don't match or started over), 404 and 403 are final, and
+    the step says so with Close. 200 is a fresh token set for the same
+    account and server: installed as that Cloud server's native sign-in
+    (`client_id` happy, resource and audience `<name>.<base>/`, refreshed
+    at the API's `/token`), the member read from the server, and the
+    server opened at once: no sign-in, profile or Done of the phone's
+    own. A session here as the same member takes the new one in place;
+    another member's is never replaced (`AgentConnections.addServer`).
+  - The production app alone claims `applinks:link.happy.page`; its site
+    association has to list `#1/phone?*` for the Camera to open the app.
+  - Happy Desktop's old request for this phone to approve its sign-in
+    (`#1/signin?`, `/v0/desktop-signin/*`) is gone from the app: its code
+    only says it is no longer used, read no further and sent nowhere.
+  - Tests: `PhonePairingTests`, `ScanRouteTests`, `HostedQRScannerTests`
+    (signed in and out; expired, cancelled, used; under a sheet; confirmed
+    on the computer, the server opened and another member's session
+    kept), `HostedCloudEntryTests` (cold and warm links),
+    `StartUITests` (the scanner and manual entry).
+- **Signing a computer in from the phone** (`SignInRequestLink`,
+  `ComputerSignIn`, `ComputerSignInViewController`). Happy Desktop shows
+  `https://link.happy.page/#1/sign-in?<publicKey>` (43 characters, an
+  Ed25519 key) with four emoji. From the scanner, Enter link or a cold
+  or warm universal link, the phone approves it for the Happy Cloud
+  server on screen (none: it says so and claims nothing). It claims the
+  request at the relay (`HappyCloud.accounts`,
+  `/v2/auth/sign-in-request/claim`, with the SHA-256 of a secret kept in
+  memory), verifies the key, the ID, the signature over
+  `happy-sign-in-request:v1\n` ‖ document and the document (v 1), and
+  cancels anything that doesn't verify. It shows the computer's name and
+  platform and the four emoji derived on the phone. They match asks the
+  cluster (`HappyCloud.api`, `POST /v1/device-grants`) with the server's
+  own access token, refreshed once after a 401, and passes the sealed
+  grant to the relay's `/result` unchanged; then Finish on your computer.
+  They don't match, Cancel and any failure after the claim cancel the
+  request. 429 and 503 are asked again after `Retry-After` or 1, 2, 4 s.
+  Every error code has its own words (403 `ineligible`: this phone's
+  sign-in came from another device; 400 "already approved": another
+  device signed it in). Nothing is logged; only `sign_in_failed`
+  (`happy_cloud`) goes to analytics, by kind. Desktop's
+  `desktop-cloud-qr-signin` flag gates Desktop only: the phone always
+  takes the code. Tests: `ComputerSignInTests`, `ScanRouteTests`,
+  `HostedComputerSignInTests`.
+- **Continue on your computer** (`Onboarding.computerStep`,
+  `OnboardingComputerViewController`), a step of a Cloud server's
+  onboarding made on the phone, right after its AI and Tools steps:
+  download Happy from happy.engineering, follow its setup to the QR code,
+  Scan QR code, which runs the approval above for that server and goes
+  on with the walk (no Done). With no AI provider linked it is required
+  and has no Skip for now (Connect your AI no longer offers "Set up AI on
+  your computer", Steve, 2026-12-14); once the computer is signed in the phone passes over
+  AI, which is set up on the computer, and keeps that per server
+  (`OnboardingCache.computerSignedIn`). With AI linked it is optional,
+  titled Set up your computer (Steve, 2026-12-15), and Skip for now goes on. It replaced handing the server's setup to the computer
+  (Continue setup on your computer with Continue on this phone): a
+  server is never held for its computer now, and a mark an older build
+  left is cleared when it opens (`SetupWait` is a pairing's alone).
+  Someone who already has a desktop never sees it (`Onboarding.hasDesktop`):
+  the server says Happy Desktop is signed in to it for them
+  (`desktopHandoff.desktop`), or, from a server that doesn't say, the
+  computer gate says one of their own computers runs work (`data.own`).
+  Their AI and the rest are set up there, as the server's gates say.
 
 ## Sign-in
 
 A fresh install needs nothing else first: no paired computer, Happy
-account or Happy Cloud sign-in. The first screen's Start opens the scanner,
+account or Happy Cloud sign-in. Connect's Scan QR code opens the scanner,
 and a server code scanned there signs in and lands on the server's home.
 
 1. The server comes from a scanned code, Happy Cloud's picker, or the
@@ -816,10 +1035,12 @@ ported from happy-agent-client's `happyLinks.ts`.
   and the server code) aren't instance links. An instance link to a
   settings page opens that page as below.
 - **Settings links** (`happy://settings/<page>`, API.md "Settings
-  links"): a closed list of pages (`HappyLink.SettingsPage`). In an
+  links"): a closed list of pages (`HappyLink.SettingsPage`), the
+  desktop's by its IDs (`computes`, `roles`, `policy` and `mcp` are older names of
+  `compute`, `teams`, `policies` and `plugins`). In an
   agent's message one is drawn as a link and opens where
   `SettingsLinkPlace` says: `general` Settings, `account` Profile, `voice`
-  the computer's Voice row, `servers` Happy Cloud's servers (Settings off
+  the Voice page, `usage` Usage, `servers` Happy Cloud's servers (Settings off
   Happy Cloud). `providers` opens the native Inference list (the AI providers) on Cloud.
   Its `add` chooser offers the server's ChatGPT sign-in, a Claude setup
   token when enabled (Claude's only way in: no browser sign-in, whatever
@@ -827,9 +1048,20 @@ ported from happy-agent-client's `happyLinks.ts`.
   `providers/add/api-key?vendor=openai|anthropic|grok` opens the
   secure key form. Every add link accepts `to=private|team`, subject to
   the member's permissions. Bedrock setup remains on desktop.
+  On Cloud `members`, `teams`, `policies`, `compute`, `secrets` and
+  `devices` open their pages. `plugins`, `system-monitor` and `administration` (the Server
+  page) open where this server and person have them, else as a page the app
+  hasn't, or Settings off Cloud; `payments` opens Billing, or Settings for
+  who may not see it (`BillingViewController.open`).
+  `?setting=<id>` on any page but the providers' flows names one setting
+  there. Settings scrolls to a `general` one's row, or opens the page under it
+  that has it, and flashes it (`SettingsLinkPlace.settingRows`); any other ID
+  just opens the page.
   Every other page opens
-  `https://<name>.happybases.com/#/settings/<page>` in the system browser
-  on a Happy Cloud server, and nothing elsewhere. Opening one only
+  `https://<name>.happybases.com/settings/<page>` (a plain path, never
+  after a `#`) in Safari over the app (`SFSafariViewController`: the app
+  claims that address, so the system's open would bring it back) on a
+  Happy Cloud server, and nothing elsewhere. Opening one only
   navigates. A malformed or blank-labelled settings link is its words.
 - **Buttons.** A well-formed Happy link titled exactly `button` is lifted
   out of its paragraph, header or list item into `MarkdownBlock.buttons`
@@ -849,7 +1081,7 @@ ported from happy-agent-client's `happyLinks.ts`.
   that address as it is drawn (`ChatLinks.kind`), and copying gives the
   message as written. One that resolves on the conversation's server opens
   in the app: an agent or workspace the bots and tasks hold its
-  conversation, an artifact its viewer, a Surface its screen
+  conversation, an artifact its viewer, a vault (or a Happy Agent's Surface) its screen
   (`SurfaceScreens`), and a link to a conversation at work carries the
   sidebar's shimmer (`ChatSheen`, desktop's `sheen`). An unresolved share
   link stays tappable and goes through instance-link routing ("not
@@ -860,8 +1092,32 @@ ported from happy-agent-client's `happyLinks.ts`.
   them, resolved or not (`keepingLabels`), and still opens and shimmers
   where it resolves; only an empty `[]` reads as the name or placeholder.
   Links and code inside bold or italic keep that style. The bots, tasks
-  and Surfaces come from the account's bootstrap (`SyncEngine` →
+  and a Happy Agent's Surfaces come from the account's bootstrap, a
+  cluster's vaults from `GET /v0/vaults` (`SyncEngine` →
   `Store.externalDirectory`).
+- **Vaults on a cluster** (`Vaults`, `VaultItemsTests`). Each vault is its
+  own sidebar item (`vault:<id>`) and screen, and the Files page lists every
+  one the person may read. The list is `GET /v0/vaults`, kept in checkpoint
+  `vaults` and asked for only where health says `vaultsApi`; without it
+  there are none. `AgentClient.cluster` picks the routes: a Happy Agent keeps
+  its vaults under `/v0/surfaces/vault/`, and a cluster is never asked for
+  `/v0/surfaces`, nor its `surface.*` events heard. The layout may still name
+  a vault `surface:<id>`: read as `vault:<id>`, as are a copy and changes
+  kept from before (`SidebarArrangement.namingVaults`). `happy://vaults/<id>`
+  and `happy://surfaces/<id>` both open one; the first is written only where
+  health says `vaultLinks`, and web and share links keep `surfaces/<id>`.
+  The engine alone reads the list: at each connect and once for a burst of
+  `Vaults.moved` events (a vault's own, `policies.changed`, `member.updated`,
+  `team.*`), as nothing says a vault was lost. A lost one leaves home, Files,
+  search and mentions, its open screens say it isn't there and its kept
+  folders go (`VaultLibrary.access`); an upload to it stays, failed. No
+  sidebar removal is sent, so it is back in its place when access returns.
+  A rename is `PATCH /v0/vaults/:id`; a name changed elsewhere shows, an
+  open vault's title included.
+  Vaults have no apps: a `<name>.artifact` made before is a file by its whole
+  name (`VaultEntry.Kind.bundle`), renamed, moved, deleted, restored and saved
+  as its zip, never opened as a page nor given a version, and the server's
+  refusal of a new one shows as any failed upload's. A Happy Agent's stay apps.
 - **File links** (`happy://agents/<id>/files/<path>#L<n>`) are read when
   tapped (`AgentClient.linkedFile`: the agent's workspace, then
   `GET /v0/workspaces/:id/file`), then shown read-only by
@@ -885,12 +1141,12 @@ exchange and at refresh, refresh-and-retry, a single shared refresh, the WebSock
 framing, and tunnel classification.
 
 `scripts/edge-sso-mock/server.mjs` plays the load balancer, the identity
-provider and the daemon in one Node process: HTTPS on 8443 (certificates
-from `certs.sh`) and the same on plain HTTP on 8444. Without a valid
+provider and the daemon in one Node process: HTTPS (certificates
+from `certs.sh`) and plain HTTP on separate assigned loopback ports. Without a valid
 bearer everything but discovery is a `302` to the IdP, CONNECT is a `405`
 HTML page, and `/control/expire`, `/control/revoke` and `/control/restore`
 expire every access token, end the SSO session, or let it sign in again.
-Access tokens are unsigned JWTs for `https://localhost:8443/`;
+Access tokens are unsigned JWTs for the assigned HTTPS origin;
 `/control/audience?aud=…` mints them for another server and
 `/control/split` advertises a token URL on another site (`/control/bind`
 undoes it).
@@ -926,23 +1182,22 @@ the sign-in the tap opened taking the invite, a sign-in that isn't the
 consent's going to the servers, and a late answer for a replaced invite
 (or a Connecting left behind) doing nothing. `CloudInviteInAppLinkTests`
 holds a link a screen opens, and one the app's browser is sent to, going
-to the invite and never loading. `HostedCloudSwitchOffTests` opens both
-forms through the coordinator in the App Store variant with the switch
-off, then one from inside the app, follows Show My Servers from a
+to the invite and never loading. `HostedCloudEntryTests` opens both
+forms through the coordinator in the App Store variant, then one from
+inside the app, follows Show My Servers from a
 refused invite that is the sheet's first screen to a list that keeps the
-sheet's Close, and opens `happy://cloud/servers` signed out (the welcome)
+sheet's Close, and opens `happy://cloud/servers` signed out (the sign-in)
 and signed in (the servers, asked for each time). `CloudInviteTests` holds
 that link's grammar too (`testTheServersLink`).
 
 `scripts/cloud-email-mock/server.mjs` plays the accounts service's email
 routes (`/v2/auth/email/*`, identity tokens; `/v1/auth/*` answers `410
 update_required`) and the API's session, `/token`, `/revoke`, servers
-list and the two invite calls over plain HTTP on 8790 (a fixed code,
+list and the two invite calls over plain HTTP on an assigned loopback port (a fixed code,
 `123456`; special addresses for each refusal; a `429` after three codes a
 minute or three wrong codes; an invite token's first letters pick a
 refusal). `scripts/cloud-email-mock/run-device-test.sh` (on a Mac) starts it
-and runs `CloudEmailSignInUITests` on a connected phone or a simulator
-(`DEVICE`) in the chat harness, whose `-cloudAccounts <origin>` sends the
+and runs `CloudEmailSignInUITests` on a fresh simulator in the chat harness, whose `-cloudAccounts <origin>` sends the
 welcome's sign-ins and the API's calls there, then exports the
 screenshots. Its second test opens an invite (`-cloudScreen invite
 -cloudName happy://cloud/join#<token>`), signs in by email with the code
@@ -960,10 +1215,10 @@ formatting, and every malformed form. `ScanRouteTests` routes it from any
 scan.
 
 - `EdgeMockInteropTests` runs the real code flow, rotation, an edge
-  refusal and a WebSocket tunnel against it: start the mock, then
-  `HAPPY_EDGE_MOCK_PORT=8444 swift test --filter EdgeMockInteropTests`.
+  refusal and a WebSocket tunnel against it. Run
+  `scripts/run-mock-test.sh edge-sso-mock swift test --filter EdgeMockInteropTests`.
 - `scripts/edge-sso-mock/run-ui-test.sh` (on a Mac) runs
-  `ServerSignInUITests` in a freshly erased simulator that trusts the
+  `ServerSignInUITests` in a new simulator that trusts the
   mock's CA. The
   simulator has no camera, so each launch hands the scanner its code with
   `HAPPY_SIMULATED_SCAN` (debug builds only). A code under a path prefix is
