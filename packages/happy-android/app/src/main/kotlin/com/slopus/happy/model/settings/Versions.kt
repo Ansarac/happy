@@ -2,6 +2,8 @@ package com.slopus.happy.model.settings
 
 /** happy-app utils/versionUtils.ts. */
 object Versions {
+    private val FORK_BUILD = Regex("[-.]ansarac\\..*$")
+
     /**
      * compareVersions: the numeric core only, prerelease stripped
      * ("0.10.0-1" equals "0.10.0"), shorter versions padded with zeros.
@@ -23,11 +25,13 @@ object Versions {
     /**
      * compareVersionsWithPrerelease: semver order. A release ranks above any
      * prerelease of its core, numeric prerelease segments compare as
-     * numbers, build metadata is ignored.
+     * numbers, build metadata is ignored. A build of this fork's CLI
+     * (`1.2.10-ansarac.35`, `1.2.10-beta.0.ansarac.12`: scripts/fork-cli-package.cjs)
+     * ranks as the upstream version it is built on.
      */
     fun compareWithPrerelease(rawVersion1: String, rawVersion2: String): Int {
-        val version1 = rawVersion1.split('+')[0]
-        val version2 = rawVersion2.split('+')[0]
+        val version1 = rawVersion1.split('+')[0].replace(FORK_BUILD, "")
+        val version2 = rawVersion2.split('+')[0].replace(FORK_BUILD, "")
         val core = compare(version1, version2)
         if (core != 0) return core
 

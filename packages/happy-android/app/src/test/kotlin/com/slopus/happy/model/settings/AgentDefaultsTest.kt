@@ -104,6 +104,11 @@ class AgentDefaultsTest {
         assertEquals(-1, Versions.compareWithPrerelease("1.2.1-beta", "1.2.1-beta.2"))
         assertEquals(-1, Versions.compareWithPrerelease("1.2.1-1", "1.2.1-alpha"))
         assertEquals(0, Versions.compareWithPrerelease("1.2.1+abc", "1.2.1"))
+        // A fork build is the upstream version it is built on, not a prerelease of it.
+        assertEquals(1, Versions.compareWithPrerelease("1.2.10-ansarac.35", "1.2.10-beta.0"))
+        assertEquals(0, Versions.compareWithPrerelease("1.2.10-ansarac.local.4d1e2aa.dirty", "1.2.10"))
+        assertEquals(0, Versions.compareWithPrerelease("1.2.5-beta.0.ansarac.12", "1.2.5-beta.0"))
+        assertEquals(-1, Versions.compareWithPrerelease("1.2.7-ansarac.34", "1.2.10-beta.0"))
         assertTrue(Versions.isWellFormed("1.2.6-beta.0+build"))
         assertFalse(Versions.isWellFormed("1.2"))
     }
