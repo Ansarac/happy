@@ -3284,8 +3284,8 @@ width and finds the content column in it (`WindowLayout.contentColumn`). The
 foot is in the last bubble, alone there under a table that ends the answer.
 A quoted table, and every table elsewhere, stays a bordered grid (`TableBlock`).
 
-**No copy buttons**: no message, code block, quote or turn end has one.
-A hold offers Copy and Select.
+**Copy buttons**: only a code block has one (fork; upstream has none). No
+message, quote or turn end does: a hold offers Copy and Select.
 
 **Group tool calls** (desktop's tool sections, an agent connection's
 Appearance switch kept on the phone, `ToolCallsGroupedSetting`, on unless
@@ -3353,7 +3353,7 @@ name over its version and how it ended, the cluster's `summary` as sent
 when the run is read. A run's result still `pending` isn't drawn: the
 cluster may withdraw it. The kept history keeps both fields (version 3).
 
-A code block or quote has no copy button. `proseSpans` marks inline code with `INLINE_CODE`. A long
+`proseSpans` marks inline code with `INLINE_CODE`. A long
 press on that code selects the whole span, both in place (`SelectionStart`)
 and in the lift's Select (`LiftSelection`).
 
