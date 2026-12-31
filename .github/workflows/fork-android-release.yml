@@ -41,7 +41,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: packages/happy-android
@@ -71,6 +71,22 @@ jobs:
       # v5, not v6: v6 moves caching into a proprietary component whose use
       # accepts Gradle's Terms of Use.
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      # The app packages two shared Rust cores (happy-calls-core, happy-widget-core)
+      # and refuses a preview build without them for every ABI; Gradle builds them.
+      - name: Rust targets, cargo-ndk and the NDK the app pins
+        run: |
+          # Pinned: the widget core needs Rust 1.96 or newer, the runner image's may be older.
+          rustup toolchain install 1.97 --no-self-update --profile minimal \
+            --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          rustup default 1.97
+          cargo install cargo-ndk --locked --version 4.1.2
+          ndk=$(sed -n 's/^android-ndk = "\(.*\)"$/\1/p' gradle/libs.versions.toml)
+          test -n "$ndk" || { echo "android-ndk is not in gradle/libs.versions.toml"; exit 1; }
+          sdk=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)
+          (yes || true) | "$sdk/sdkmanager" "ndk;$ndk" > /dev/null
+          test -d "$ANDROID_HOME/ndk/$ndk"
+          # An ANDROID_NDK_HOME in the runner's image would override the pinned version.
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.HAPPY_PREVIEW_KEYSTORE_BASE64 }}
