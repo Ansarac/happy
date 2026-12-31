@@ -407,12 +407,16 @@ class ChatLayoutTest {
         assertDp("40 under the path", 40, status.top - path.bottom)
     }
 
-    // MarkdownView code block: radius 8 card with 16 padding, no copy button.
+    // MarkdownView code block: radius 8 card with 16 padding, the copy button 8 from the top right.
     @Test
     fun codeBlock() {
         rule.setHappyContent { MarkdownView(parseMarkdown("```kotlin\nval x = 1\n```"), Modifier.fillMaxWidth()) }
         val block = rule.node(MarkdownTags.CODE_BLOCK).bounds
-        rule.onNodeWithText("Copy").assertDoesNotExist()
+        val copy = rule.node(MarkdownTags.CODE_COPY).bounds
+        assertDp("copy 8 from the right", 8, block.right - copy.right)
+        assertDp("copy 8 into the card", 8, copy.top - block.top)
+        rule.onNodeWithText("Copy").performClick()
+        rule.onNodeWithText("Copied").assertExists()
         assertDp("8 above the card", 8, block.top)
         rule.onNodeWithText("kotlin").assertExists()
     }

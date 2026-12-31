@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.testTag
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.TextUnit
+import com.slopus.happy.R
 import com.slopus.happy.chat.markdown.MarkdownBlock
 import com.slopus.happy.chat.markdown.MarkdownSpan
 import com.slopus.happy.chat.markdown.SpanStyle
@@ -110,6 +112,7 @@ object MarkdownTags {
     const val HEADER = "markdown.header"
     const val LIST = "markdown.list"
     const val CODE_BLOCK = "markdown.codeBlock"
+    const val CODE_COPY = "markdown.codeCopy"
     const val QUOTE = "markdown.quote"
     const val RULE = "markdown.rule"
     const val OPTION = "markdown.option"
@@ -155,6 +158,8 @@ object MarkdownSpec {
     val codePadding = 16.dp
     val codeLanguage = happyTextStyle(fontSize = 12, family = AppMono)
     val codeText = happyTextStyle(fontSize = 14, lineHeight = 20, family = AppMono)
+    val copyButtonText = happyTextStyle(fontSize = 12, lineHeight = 16)
+    const val COPIED_MILLIS = 1500L
     /** A long code block whose words are streaming in is coloured again once they pause this long. */
     const val CODE_SETTLE_MILLIS = 200L
     /** A quote: its blocks [quoteIndent] in, past a round-ended [quoteBar] bar in the divider colour (iOS `MarkdownLayout.Metrics.quoteBar`, `quoteLead`). */
@@ -624,6 +629,40 @@ private fun CodeBlock(content: String, language: String?) {
                 CodeChunks(chunks, chat.syntaxDefault, Modifier.padding(MarkdownSpec.codePadding))
             }
         }
+        CodeCopyButton(content, Modifier.align(Alignment.TopEnd))
+    }
+}
+
+/** A code block's always-shown "Copy" pill. Fork: upstream removed it (ceafe4645) and copies by a hold alone. */
+@Composable
+private fun CodeCopyButton(content: String, modifier: Modifier) {
+    val colors = HappyTheme.colors
+    val copy = rememberCopyText()
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(MarkdownSpec.COPIED_MILLIS)
+            copied = false
+        }
+    }
+    Box(
+        modifier = modifier
+            .padding(top = 8.dp, end = 8.dp)
+            .testTag(MarkdownTags.CODE_COPY)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (copied) colors.success else colors.surfaceHighest)
+            .border(1.dp, if (copied) colors.success else colors.divider, RoundedCornerShape(4.dp))
+            .clickable(role = Role.Button) {
+                copy(content)
+                copied = true
+            }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = stringResource(if (copied) R.string.common_copied else R.string.common_copy),
+            style = MarkdownSpec.copyButtonText,
+            color = colors.text,
+        )
     }
 }
 

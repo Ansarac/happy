@@ -38,7 +38,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /**
- * Copying in a Happy Agent chat: nothing on the page offers it, a hold
+ * Copying in a Happy Agent chat: a code block's button offers it, a hold
  * does, and a long press on inline code takes the span whole. Pictures go
  * under build/conversation-screens.
  */
@@ -94,14 +94,15 @@ class CodeCopyTest {
         return Offset(piece.x + box.center.x, segment.tops[0] + piece.y + box.center.y)
     }
 
-    @Test fun `a fenced block, a quote and an answer have no copy button`() {
+    @Test fun `only a fenced block has a copy button, not a quote or an answer`() {
         showScreen()
         rule.node(MarkdownTags.CODE_BLOCK).assertExists()
         rule.node(MarkdownTags.QUOTE).assertExists()
-        for (label in listOf("Copy", "Copy code")) {
-            assertEquals(label, 0, nodesSaying(label))
-        }
-        shot("code-no-copy")
+        assertEquals(1, nodesSaying("Copy"))
+        rule.node(MarkdownTags.CODE_COPY).performClick()
+        rule.waitForIdle()
+        assertEquals("await setSession(token)\nredirect(next)", context.getSystemService(android.content.ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()?.trimEnd())
+        shot("code-copy")
     }
 
     @Test fun `a long press on inline code selects the span whole, not its word`() {
