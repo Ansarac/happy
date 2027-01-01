@@ -256,8 +256,8 @@ const GITMODULES_DENIED_SETTINGS = join(projectPath(), 'scripts', 'sandbox-git',
 
 /** `includeIf.gitdir:` keys apply `file` where the git directory is `gitDir` (`suffix`: a pattern below it). */
 function includeForGitDir(gitDir: string, file: string, suffix = ''): Array<[key: string, value: string]> {
-    // A newline cannot stand in a key: git would refuse to run at all.
-    return gitDir.includes('\n') ? [] : [[`includeIf.gitdir:${gitDir.replace(/[\\*?[\]]/g, '\\$&')}${suffix}.path`, file]];
+    // With a newline in a key git refuses to run at all, with a NUL in the environment nothing starts.
+    return /[\n\0]/.test(gitDir) ? [] : [[`includeIf.gitdir:${gitDir.replace(/[\\*?[\]]/g, '\\$&')}${suffix}.path`, file]];
 }
 
 /**
@@ -267,11 +267,12 @@ function includeForGitDir(gitDir: string, file: string, suffix = ''): Array<[key
  *
  * `.git/config` is read-only, because git runs what it names (core.hooksPath, core.fsmonitor ...)
  * outside the sandbox too. A branch's upstream can therefore never be saved: do not try on
- * `checkout -b x origin/main`, and let a plain `git push` go to the branch of the same name.
- * (`push -u`, `checkout --track` and `branch -D` still print the error; all do their work.)
+ * `checkout -b x origin/main`, and let a plain `git push` of a branch without one go to the same name.
+ * (That push, `push -u`, `checkout --track` and `branch -D` still print the error; all do their work.)
  *
  * An absent `.gitmodules` is denied with a bind of /dev/null, which git cannot open: every fetch and
- * pull warns. There are no submodules to recurse into then, so tell fetch not to look.
+ * pull warns. Without a submodule's repository in `modules` there is nothing to recurse into, so tell
+ * fetch not to look.
  */
 export function gitSettingsForDenies(destinations: readonly string[]): Array<[key: string, value: string]> {
     const settings: Array<[string, string]> = [];
@@ -285,7 +286,7 @@ export function gitSettingsForDenies(destinations: readonly string[]): Array<[ke
             );
         } else if (basename(destination) === '.gitmodules' && !hasContent(destination)) {
             const gitDir = gitDirOf(directory);
-            if (gitDir) {
+            if (gitDir && !lexists(join(gitDir, 'modules'))) {
                 settings.push(...includeForGitDir(gitDir, GITMODULES_DENIED_SETTINGS));
             }
         }

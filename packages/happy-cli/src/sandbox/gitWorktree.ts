@@ -78,7 +78,7 @@ export function gitDirFromFile(dotGitFile: string): string | undefined {
     if (!match) {
         return undefined;
     }
-    return isAbsolute(match[1]) ? match[1] : resolve(dirname(dotGitFile), match[1]);
+    return resolve(dirname(dotGitFile), match[1]);
 }
 
 /**

@@ -325,26 +325,26 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
         }, 60_000);
 
-        it('git fetches, branches and pushes without tripping over the denied .gitmodules and .git/config', () => {
-            spawnSync('git', ['clone', '-q', '--bare', repo, join(repo, '.git', 'remote.git')]);
-            spawnSync('git', ['remote', 'add', 'origin', join(repo, '.git', 'remote.git')], { cwd: repo });
-            const result = spawnSync(
-                process.execPath,
-                ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c',
-                    'set -e; git fetch -q; git checkout -q -b topic "$(git for-each-ref --format="%(refname:short)" refs/remotes/origin | head -1)"; git push -q; git rev-parse -q --verify origin/topic'],
-                { env, encoding: 'utf8', timeout: 60_000 },
-            );
-            expect(result.stderr).not.toMatch(/unable to access|could not write config/);
-            expect(result.status).toBe(0);
+        // Neither the developer's git configuration nor their language decides the outcome.
+        const gitIn = (script: string) => spawnSync(
+            process.execPath,
+            ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c',
+                `set -e; export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C; ${script}`],
+            { env, encoding: 'utf8', timeout: 60_000 },
+        );
+
+        it('git fetches, branches and pushes despite the denied .gitmodules and .git/config', () => {
+            expect(spawnSync('git', ['clone', '-q', '--bare', repo, join(repo, '.git', 'remote.git')]).status).toBe(0);
+            expect(spawnSync('git', ['remote', 'add', 'origin', join(repo, '.git', 'remote.git')], { cwd: repo }).status).toBe(0);
+            const branched = gitIn('git fetch -q; git checkout -q -b topic "$(git for-each-ref --format="%(refname:short)" refs/remotes/origin | head -1)"');
+            expect(branched.stderr).toBe('');
+            expect(branched.status).toBe(0);
+            const pushed = gitIn('git push -q; git rev-parse -q --verify origin/topic');
+            expect(pushed.status).toBe(0);
         }, 60_000);
 
         it('a repository whose .git/config is writable still saves the upstream of a new branch', () => {
-            const result = spawnSync(
-                process.execPath,
-                ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c',
-                    'set -e; git clone -q . clone; cd clone; git checkout -q -b topic2 "origin/$(git branch --show-current)"; git config --get branch.topic2.merge'],
-                { env, encoding: 'utf8', timeout: 60_000 },
-            );
+            const result = gitIn('git clone -q . clone; cd clone; git checkout -q -b topic2 "origin/$(git branch --show-current)"; git config --get branch.topic2.merge');
             rmSync(join(repo, 'clone'), { recursive: true, force: true });
             expect(result.stderr).toBe('');
             expect(result.stdout).toMatch(/refs\/heads\/\S+\n$/);
