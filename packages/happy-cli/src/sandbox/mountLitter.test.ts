@@ -8,13 +8,14 @@ import {
     absentChain,
     excludeLinesFor,
     gitExcludePattern,
+    gitSettingsForDenies,
     isOwnerAlive,
     processStartTime,
     removeIfMountPoint,
     shellWords,
     startMountLitterTracker,
     sweepStaleMountPoints,
-    withGitExcludesFile,
+    withGitConfig,
     wrappedBindDestinations,
 } from './mountLitter';
 
@@ -150,15 +151,15 @@ describe('excludeLinesFor', () => {
     });
 });
 
-describe('withGitExcludesFile', () => {
+describe('withGitConfig', () => {
     it('adds the setting and the count', () => {
-        expect(withGitExcludesFile({ A: '1' }, '/x/excludes')).toEqual({
+        expect(withGitConfig({ A: '1' }, [['core.excludesFile', '/x/excludes']])).toEqual({
             A: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: '/x/excludes',
         });
     });
 
     it('appends to GIT_CONFIG_* the caller set instead of clobbering them', () => {
-        expect(withGitExcludesFile({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: '1', GIT_CONFIG_KEY_1: 'c.d', GIT_CONFIG_VALUE_1: '2' }, '/x')).toEqual({
+        expect(withGitConfig({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: '1', GIT_CONFIG_KEY_1: 'c.d', GIT_CONFIG_VALUE_1: '2' }, [['core.excludesFile', '/x']])).toEqual({
             GIT_CONFIG_COUNT: '3',
             GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: '1', GIT_CONFIG_KEY_1: 'c.d', GIT_CONFIG_VALUE_1: '2',
             GIT_CONFIG_KEY_2: 'core.excludesFile', GIT_CONFIG_VALUE_2: '/x',
@@ -166,8 +167,23 @@ describe('withGitExcludesFile', () => {
     });
 
     it('leaves an explicit GIT_CONFIG_COUNT=0 opt-out and a bogus count alone', () => {
-        expect(withGitExcludesFile({ GIT_CONFIG_COUNT: '0' }, '/x')).toEqual({ GIT_CONFIG_COUNT: '0' });
-        expect(withGitExcludesFile({ GIT_CONFIG_COUNT: 'many' }, '/x')).toEqual({ GIT_CONFIG_COUNT: 'many' });
+        expect(withGitConfig({ GIT_CONFIG_COUNT: '0' }, [['core.excludesFile', '/x']])).toEqual({ GIT_CONFIG_COUNT: '0' });
+        expect(withGitConfig({ GIT_CONFIG_COUNT: 'many' }, [['core.excludesFile', '/x']])).toEqual({ GIT_CONFIG_COUNT: 'many' });
+    });
+});
+
+describe('gitSettingsForDenies', () => {
+    const keys = (path: string) => gitSettingsForDenies(path).map(([key]) => key);
+
+    it('turns submodule recursion off only in a repository without submodules', () => {
+        expect(keys(root)).toEqual(['branch.autoSetupMerge', 'push.default']);
+        mkdirSync(join(root, '.git'));
+        expect(keys(root)).toContain('fetch.recurseSubmodules');
+        mountPointFile(join(root, '.gitmodules')); // another sandbox's
+        expect(keys(root)).toContain('fetch.recurseSubmodules');
+        rmSync(join(root, '.gitmodules'), { force: true });
+        writeFileSync(join(root, '.gitmodules'), '[submodule "s"]\n');
+        expect(keys(root)).not.toContain('fetch.recurseSubmodules');
     });
 });
 
@@ -342,7 +358,7 @@ describe('startMountLitterTracker', () => {
         writeFileSync(join(root, 'file'), '');
         const tracker = startMountLitterTracker(root, { stateDir: join(root, 'file', 'state') });
         expect(() => tracker.noteWrapped(`bwrap --ro-bind /dev/null ${join(root, 'x')} -- true`)).not.toThrow();
-        expect(tracker.withGitEnv({}).GIT_CONFIG_COUNT).toBe('1');
+        expect(tracker.withGitEnv({}).GIT_CONFIG_COUNT).toBe('3');
         tracker.finish();
     });
 });

@@ -325,6 +325,19 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
         }, 60_000);
 
+        it('git fetches, branches and pushes without tripping over the denied .gitmodules and .git/config', () => {
+            spawnSync('git', ['clone', '-q', '--bare', repo, join(repo, '.git', 'remote.git')]);
+            spawnSync('git', ['remote', 'add', 'origin', join(repo, '.git', 'remote.git')], { cwd: repo });
+            const result = spawnSync(
+                process.execPath,
+                ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c',
+                    'set -e; git fetch -q; git checkout -q -b topic "$(git for-each-ref --format="%(refname:short)" refs/remotes/origin | head -1)"; git push -q; git rev-parse -q --verify origin/topic'],
+                { env, encoding: 'utf8', timeout: 60_000 },
+            );
+            expect(result.stderr).not.toMatch(/unable to access|could not write config/);
+            expect(result.status).toBe(0);
+        }, 60_000);
+
         it('removes what a killed `sandbox exec` left on the next start, and only that', async () => {
             const marker = `sandbox-litter-test-${Math.random().toString(36).slice(2)}`;
             const child = spawn(

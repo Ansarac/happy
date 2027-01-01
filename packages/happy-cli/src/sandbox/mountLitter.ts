@@ -220,12 +220,12 @@ export function excludeLinesFor(paths: readonly string[], exists: (path: string)
 }
 
 /**
- * Append `core.excludesFile=<file>` to the git configuration carried by GIT_CONFIG_COUNT /
+ * Append settings to the git configuration carried by GIT_CONFIG_COUNT /
  * GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n, continuing the numbering of what is already there.
  * `GIT_CONFIG_COUNT=0` is an explicit opt-out of environment git configuration (the runtime reads it
  * so too) and an unparsable count is git's to complain about: both are left alone.
  */
-export function withGitExcludesFile(env: Record<string, string>, file: string): Record<string, string> {
+export function withGitConfig(env: Record<string, string>, settings: ReadonlyArray<readonly [key: string, value: string]>): Record<string, string> {
     const raw = env.GIT_CONFIG_COUNT;
     let count = 0;
     if (raw !== undefined) {
@@ -234,12 +234,40 @@ export function withGitExcludesFile(env: Record<string, string>, file: string): 
         }
         count = Number.parseInt(raw, 10);
     }
-    return {
-        ...env,
-        [`GIT_CONFIG_KEY_${count}`]: 'core.excludesFile',
-        [`GIT_CONFIG_VALUE_${count}`]: file,
-        GIT_CONFIG_COUNT: String(count + 1),
-    };
+    const result = { ...env };
+    for (const [key, value] of settings) {
+        result[`GIT_CONFIG_KEY_${count}`] = key;
+        result[`GIT_CONFIG_VALUE_${count}`] = value;
+        count += 1;
+    }
+    result.GIT_CONFIG_COUNT = String(count);
+    return result;
+}
+
+/**
+ * Settings that keep git from tripping over two denies the sandbox needs.
+ *
+ * `.git/config` is read-only, because git runs what it names (core.hooksPath, core.fsmonitor ...)
+ * outside the sandbox too. A branch's upstream can therefore never be saved: do not try on
+ * `checkout -b x origin/main`, and let a plain `git push` go to the branch of the same name.
+ * (`push -u` and `branch -D` still print the error; both do their work.)
+ *
+ * An absent `.gitmodules` is denied with a bind of /dev/null, which git cannot open: every fetch and
+ * pull warns. There are no submodules to recurse into then, so tell fetch not to look.
+ */
+export function gitSettingsForDenies(sessionPath: string): Array<[key: string, value: string]> {
+    const settings: Array<[string, string]> = [['branch.autoSetupMerge', 'false'], ['push.default', 'current']];
+    let submodules = false;
+    try {
+        // Empty: a mount point of another live sandbox in the same tree.
+        submodules = lstatSync(join(sessionPath, '.gitmodules')).size > 0;
+    } catch {
+        // absent
+    }
+    if (!submodules && lexists(join(sessionPath, '.git'))) {
+        settings.push(['fetch.recurseSubmodules', 'false']);
+    }
+    return settings;
 }
 
 /**
@@ -426,7 +454,7 @@ function writeFileAtomic(file: string, content: string, mode: number): void {
 export interface MountLitterTracker {
     /** Call with every wrapped command before it is run: records and excludes the mount points it will create. */
     noteWrapped(wrapped: string): void;
-    /** Environment for the wrapped command with git pointed at the excludes file (appended to GIT_CONFIG_*). */
+    /** Environment for the wrapped command with git pointed at the excludes file and fitted to the denies (appended to GIT_CONFIG_*). */
     withGitEnv(env: Record<string, string>): Record<string, string>;
     /** After the runtime cleaned up: remove what is left and forget the session. */
     finish(): void;
@@ -542,7 +570,10 @@ export function startMountLitterTracker(sessionPath: string, options: MountLitte
                 logger.warn('[SANDBOX] Cannot track sandbox mount points', error);
             }
         },
-        withGitEnv: (env) => (excludesFile ? withGitExcludesFile(env, excludesFile) : env),
+        withGitEnv: (env) => withGitConfig(env, [
+            ...(excludesFile ? [['core.excludesFile', excludesFile] as const] : []),
+            ...gitSettingsForDenies(sessionPath),
+        ]),
         finish: () => {
             try {
                 const others = new Set(
