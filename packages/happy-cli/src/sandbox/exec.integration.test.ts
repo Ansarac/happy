@@ -5,7 +5,7 @@
  * Skipped unless bwrap, socat and rg are installed and the host passes the preflight.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -360,6 +360,7 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c', `echo started; sleep 20; echo ${marker}`],
                 { env, stdio: ['ignore', 'pipe', 'pipe'] },
             );
+            let bridge = () => '';
             try {
                 await new Promise<void>((resolve, reject) => {
                     child.stdout.on('data', (chunk) => String(chunk).includes('started') && resolve());
@@ -374,6 +375,10 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 // nothing removed them: the owner is dead
                 expect(present()).toEqual(expect.arrayContaining(['.bashrc', '.env', '.vscode']));
                 expect(existsSync(join(happyHome, 'sandbox-mount-points', `${trackedPid}.json`))).toBe(true);
+                const record = JSON.parse(readFileSync(join(happyHome, 'sandbox-mount-points', `${trackedPid}.json`), 'utf8'));
+                expect(record.bridgeSockets).toHaveLength(1);
+                bridge = () => spawnSync('pgrep', ['-f', `UNIX-LISTEN:${record.bridgeSockets[0]}`], { encoding: 'utf8' }).stdout;
+                expect(bridge()).not.toBe('');
                 // a file of the user's own, not 0444 and not recorded, must survive
                 writeFileSync(join(repo, 'empty.txt'), '');
 
@@ -386,9 +391,11 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 expect(next.stdout.split('---\n')[1]).toBe('?? empty.txt\n');
                 expect(present()).toEqual([]);
                 expect(existsSync(join(repo, 'empty.txt'))).toBe(true);
+                await vi.waitFor(() => expect(bridge()).toBe(''));
                 expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
             } finally {
                 spawnSync('pkill', ['-f', marker]);
+                spawnSync('kill', bridge().split('\n').filter(Boolean));
                 rmSync(join(repo, 'empty.txt'), { force: true });
             }
         }, 90_000);

@@ -17,6 +17,8 @@
  *    the sandbox cannot touch (under the Happy home, which is unreadable and
  *    unwritable inside); the next start removes what a dead owner left, but
  *    only while it still looks like a mount point (empty; files also mode 0444).
+ *    The same record names the sockets of the `socat` processes the runtime starts
+ *    for the network; a dead owner's would otherwise run until the next reboot.
  *
  * The set of paths is read from the wrapped command itself (`--ro-bind SRC
  * DEST` where DEST is absent on the host), so it is exactly what the runtime
@@ -352,6 +354,8 @@ export interface MountLitterState {
     startTime?: string;
     /** Directory holding this session's git excludes file. */
     excludesDir?: string;
+    /** Sockets the runtime's `socat` processes listen on; the names are random, so they identify them. */
+    bridgeSockets?: string[];
     /** Everything the runtime may create, absolute, parents before children. */
     paths: string[];
 }
@@ -432,6 +436,7 @@ function parseState(text: string): MountLitterState | undefined {
             pid: value.pid,
             startTime: typeof value.startTime === 'string' ? value.startTime : undefined,
             excludesDir: typeof value.excludesDir === 'string' ? value.excludesDir : undefined,
+            bridgeSockets: Array.isArray(value.bridgeSockets) ? value.bridgeSockets.filter((path) => typeof path === 'string') : [],
             paths: value.paths.filter((path): path is string => typeof path === 'string' && isAbsolute(path) && resolve(path) === path),
         };
     } catch {
@@ -465,6 +470,23 @@ function deepestFirst(paths: readonly string[]): string[] {
     return [...paths].sort((a, b) => b.length - a.length);
 }
 
+/** End the `socat` processes listening on these sockets (they remove the socket themselves). */
+function stopBridges(sockets: readonly string[]): void {
+    if (sockets.length === 0) {
+        return;
+    }
+    for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+        try {
+            const [command, ...args] = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+            if (basename(command!) === 'socat' && sockets.some((socket) => args.some((arg) => arg.startsWith(`UNIX-LISTEN:${socket},`)))) {
+                process.kill(Number(pid), 'SIGTERM');
+            }
+        } catch {
+            // gone by now, or not ours
+        }
+    }
+}
+
 /** Remove the leftovers of sessions whose owning process is dead. Returns the removed paths. */
 export function sweepStaleMountPoints(stateDir: string): string[] {
     const removed: string[] = [];
@@ -478,6 +500,7 @@ export function sweepStaleMountPoints(stateDir: string): string[] {
             }
         }
         removeExcludesDir(state.excludesDir);
+        stopBridges(state.bridgeSockets ?? []);
         rmSync(file, { force: true });
     }
     if (removed.length > 0) {
@@ -497,6 +520,8 @@ function writeFileAtomic(file: string, content: string, mode: number): void {
 // ---------------------------------------------------------------------------
 
 export interface MountLitterTracker {
+    /** Call once the runtime is up: records the sockets of its `socat` processes. */
+    noteBridge(sockets: readonly string[]): void;
     /** Call with every wrapped command before it is run: records and excludes the mount points it will create. */
     noteWrapped(wrapped: string): void;
     /** Environment for the command wrapped last, with git pointed at the excludes file and fitted to the denies (appended to GIT_CONFIG_*). */
@@ -506,6 +531,7 @@ export interface MountLitterTracker {
 }
 
 export const NOOP_MOUNT_LITTER: MountLitterTracker = {
+    noteBridge: () => undefined,
     noteWrapped: () => undefined,
     withGitEnv: (env) => env,
     finish: () => undefined,
@@ -551,6 +577,7 @@ export function startMountLitterTracker(sessionPath: string, options: MountLitte
 
     const stateFile = join(stateDir, `${pid}.json`);
     const owned: string[] = [];
+    let bridgeSockets: readonly string[] = [];
     let ownedTops = new Set<string>();
     let denySettings: Array<[key: string, value: string]> = [];
 
@@ -558,7 +585,7 @@ export function startMountLitterTracker(sessionPath: string, options: MountLitte
         if (!stateReady) {
             return;
         }
-        const state: MountLitterState = { version: 1, pid, startTime: processStartTime(pid), excludesDir, paths: owned };
+        const state: MountLitterState = { version: 1, pid, startTime: processStartTime(pid), excludesDir, bridgeSockets: [...bridgeSockets], paths: owned };
         try {
             writeFileAtomic(stateFile, JSON.stringify(state), 0o600);
         } catch (error) {
@@ -591,6 +618,10 @@ export function startMountLitterTracker(sessionPath: string, options: MountLitte
     writeExcludes();
 
     return {
+        noteBridge: (sockets) => {
+            bridgeSockets = sockets;
+            writeState();
+        },
         noteWrapped: (wrapped) => {
             try {
                 let changed = false;

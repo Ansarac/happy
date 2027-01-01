@@ -13,6 +13,7 @@ const {
     mockLitter,
 } = vi.hoisted(() => ({
     mockLitter: {
+        noteBridge: vi.fn(),
         noteWrapped: vi.fn(),
         withGitEnv: vi.fn((env: Record<string, string>) => ({ ...env, GIT_CONFIG_COUNT: '1' })),
         finish: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock('./mountLitter', () => ({
 vi.mock('./manager', () => ({
     initializeSandboxWithConfig: mockInitializeWithConfig,
     isSandboxInitialized: mockIsInitialized,
+    getLinuxBridgeSockets: () => ['/tmp/bridge.sock'],
     getLinuxGlobPatternWarnings: mockGlobWarnings,
     wrapCommand: mockWrapCommand,
 }));
@@ -445,6 +447,7 @@ describe('startSessionSandbox', () => {
         const sandbox = await startSessionSandbox(config(), '/work', 'pi');
 
         expect(await sandbox?.wrap('cmd')).toBe('bwrap ... -- cmd');
+        expect(mockLitter.noteBridge).toHaveBeenCalledWith(['/tmp/bridge.sock']);
         expect(mockLitter.noteWrapped).toHaveBeenCalledWith('bwrap ... -- cmd');
         await sandbox?.cleanup();
         expect(order).toEqual(['runtime-cleanup', 'litter-finish']);

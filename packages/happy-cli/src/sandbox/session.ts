@@ -20,6 +20,7 @@ import { piAgentDir, piMissingCredentialsReason, readPiModelSetup, reportPiProvi
 import { effectiveAllowEnv, filterSandboxEnv } from './envAllowlist';
 import { SecretEnvError, injectSecretEnv, loadSecretEnv } from './secretEnv';
 import {
+    getLinuxBridgeSockets,
     getLinuxGlobPatternWarnings,
     initializeSandboxWithConfig,
     isSandboxInitialized,
@@ -408,6 +409,7 @@ export async function startSessionSandbox(
         session.litter.finish();
         throw toUnavailable(error, agent);
     }
+    session.litter.noteBridge(getLinuxBridgeSockets());
     return buildSessionSandbox(config, initialized, () => releaseSession(session), session.litter, sessionPath);
 }
 

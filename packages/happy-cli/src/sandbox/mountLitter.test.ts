@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     NOOP_MOUNT_LITTER,
     absentChain,
@@ -305,6 +305,28 @@ describe('sweepStaleMountPoints', () => {
         expect(sweepStaleMountPoints(stateDir).sort()).toEqual([join(ws, '.bashrc'), join(ws, '.claude')].sort());
         expect([...readdirSync(ws)].sort()).toEqual(['.env', 'real']);
         expect(existsSync(file)).toBe(false);
+    });
+
+    it.skipIf(!linux)('ends the socat of a dead owner, not that of a live one or any other process', async () => {
+        const stateDir = join(root, 'state');
+        const [dead, live] = [join(root, 'dead.sock'), join(root, 'live.sock')];
+        const listen = (name: string, socket: string) => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', `UNIX-LISTEN:${socket},fork`], { argv0: name, stdio: 'ignore' });
+        const orphan = listen('socat', dead);
+        const others = [listen('socat', live), listen('socat', `${dead}2`), listen('node', dead)];
+        try {
+            await Promise.all([orphan, ...others].map((child) => new Promise((resolve) => child.once('spawn', resolve))));
+            writeState(stateDir, 'dead', { pid: deadPid(), bridgeSockets: [dead], paths: [] });
+            writeState(stateDir, 'live', { pid: process.pid, bridgeSockets: [live], paths: [] });
+            const kill = vi.spyOn(process, 'kill');
+
+            sweepStaleMountPoints(stateDir);
+
+            // Signal 0 only asks whether an owner is alive.
+            expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([[orphan.pid, 'SIGTERM']]);
+        } finally {
+            vi.restoreAllMocks();
+            [orphan, ...others].forEach((child) => child.kill('SIGKILL'));
+        }
     });
 
     it('leaves a live owner alone', () => {
