@@ -436,7 +436,7 @@ function parseState(text: string): MountLitterState | undefined {
             pid: value.pid,
             startTime: typeof value.startTime === 'string' ? value.startTime : undefined,
             excludesDir: typeof value.excludesDir === 'string' ? value.excludesDir : undefined,
-            bridgeSockets: Array.isArray(value.bridgeSockets) ? value.bridgeSockets.filter((path) => typeof path === 'string' && isAbsolute(path)) : [],
+            bridgeSockets: Array.isArray(value.bridgeSockets) ? value.bridgeSockets.filter((path) => typeof path === 'string') : [],
             paths: value.paths.filter((path): path is string => typeof path === 'string' && isAbsolute(path) && resolve(path) === path),
         };
     } catch {

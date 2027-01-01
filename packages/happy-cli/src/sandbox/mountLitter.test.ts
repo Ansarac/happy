@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     NOOP_MOUNT_LITTER,
     absentChain,
@@ -317,13 +317,14 @@ describe('sweepStaleMountPoints', () => {
             await Promise.all([orphan, ...others].map((child) => new Promise((resolve) => child.once('spawn', resolve))));
             writeState(stateDir, 'dead', { pid: deadPid(), bridgeSockets: [dead], paths: [] });
             writeState(stateDir, 'live', { pid: process.pid, bridgeSockets: [live], paths: [] });
-            const ended = new Promise((resolve) => orphan.once('exit', (_code, signal) => resolve(signal)));
+            const kill = vi.spyOn(process, 'kill');
 
             sweepStaleMountPoints(stateDir);
 
-            expect(await ended).toBe('SIGTERM');
-            expect(others.map((child) => child.signalCode)).toEqual([null, null, null]);
+            // Signal 0 only asks whether an owner is alive.
+            expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([[orphan.pid, 'SIGTERM']]);
         } finally {
+            vi.restoreAllMocks();
             [orphan, ...others].forEach((child) => child.kill('SIGKILL'));
         }
     });

@@ -360,6 +360,7 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c', `echo started; sleep 20; echo ${marker}`],
                 { env, stdio: ['ignore', 'pipe', 'pipe'] },
             );
+            let bridge = () => '';
             try {
                 await new Promise<void>((resolve, reject) => {
                     child.stdout.on('data', (chunk) => String(chunk).includes('started') && resolve());
@@ -376,7 +377,7 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 expect(existsSync(join(happyHome, 'sandbox-mount-points', `${trackedPid}.json`))).toBe(true);
                 const record = JSON.parse(readFileSync(join(happyHome, 'sandbox-mount-points', `${trackedPid}.json`), 'utf8'));
                 expect(record.bridgeSockets).toHaveLength(1);
-                const bridge = () => spawnSync('pgrep', ['-f', `UNIX-LISTEN:${record.bridgeSockets[0]}`], { encoding: 'utf8' }).stdout;
+                bridge = () => spawnSync('pgrep', ['-f', `UNIX-LISTEN:${record.bridgeSockets[0]}`], { encoding: 'utf8' }).stdout;
                 expect(bridge()).not.toBe('');
                 // a file of the user's own, not 0444 and not recorded, must survive
                 writeFileSync(join(repo, 'empty.txt'), '');
@@ -394,6 +395,7 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
             } finally {
                 spawnSync('pkill', ['-f', marker]);
+                spawnSync('kill', bridge().split('\n').filter(Boolean));
                 rmSync(join(repo, 'empty.txt'), { force: true });
             }
         }, 90_000);
