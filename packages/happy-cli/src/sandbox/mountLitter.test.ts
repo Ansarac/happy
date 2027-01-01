@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -178,10 +178,9 @@ describe.skipIf(!hasGit || !linux)('gitSettingsForDenies', () => {
         expect(result).toMatchObject({ status: 0, stderr: '' });
         return result.stdout.trim();
     };
-    const gitEnv = (denied: string[]) => withGitConfig({ ...process.env } as Record<string, string>, gitSettingsForDenies(denied));
-    /** What git, run in `cwd`, makes of the settings for these denies: [autoSetupMerge, autoSetupRemote, recurseSubmodules]. */
-    const effective = (cwd: string, denied: string[]) => ['branch.autoSetupMerge', 'push.autoSetupRemote', 'fetch.recurseSubmodules'].map((key) => {
-        const result = spawnSync('git', ['config', '--get', key], { cwd, encoding: 'utf8', env: gitEnv(denied) });
+    /** What git, run in `cwd`, makes of the settings for these denies: [autoSetupMerge, recurseSubmodules]. */
+    const effective = (cwd: string, denied: string[]) => ['branch.autoSetupMerge', 'fetch.recurseSubmodules'].map((key) => {
+        const result = spawnSync('git', ['config', '--get', key], { cwd, encoding: 'utf8', env: withGitConfig({ ...process.env } as Record<string, string>, gitSettingsForDenies(denied)) });
         expect(result).toMatchObject({ status: result.stdout ? 0 : 1, stderr: '' }); // 1: unset
         return result.stdout.trim();
     });
@@ -201,34 +200,16 @@ describe.skipIf(!hasGit || !linux)('gitSettingsForDenies', () => {
         const denies = [join(denied, '.git', 'hooks'), join(denied, '.git', 'config')];
 
         for (const cwd of [denied, join(denied, 'sub'), join(root, 'linked')]) {
-            expect(effective(cwd, denies)).toEqual(['false', 'true', '']);
+            expect(effective(cwd, denies)).toEqual(['false', '']);
         }
-        expect(effective(other, denies)).toEqual(['', '', '']);
+        expect(effective(other, denies)).toEqual(['', '']);
     });
 
     it('leaves a submodule of it alone: its config is its own and writable', () => {
         const denied = repo('super');
         mkdirSync(join(denied, '.git', 'modules'));
         git(denied, 'init', '-q', '--separate-git-dir', join(denied, '.git', 'modules', 's'), 's');
-        expect(effective(join(denied, 's'), [join(denied, '.git', 'config')])).toEqual(['', '', '']);
-    });
-
-    it('a plain push never goes to another branch than git itself would choose', () => {
-        const source = repo('source');
-        git(source, 'branch', '-M', 'main');
-        git(source, 'branch', 'dev');
-        git(root, 'clone', '-q', '--bare', source, 'remote.git');
-        git(root, 'clone', '-q', 'remote.git', 'work');
-        const work = join(root, 'work');
-        git(work, 'config', 'branch.main.merge', 'refs/heads/dev');
-        git(work, 'commit', '-q', '--allow-empty', '-m', 'ahead of both');
-        const push = (...options: string[]) => spawnSync('git', [...options, 'push', '--dry-run'], { cwd: work, encoding: 'utf8', env: gitEnv([join(work, '.git', 'config')]) });
-
-        expect(push().status).toBe(128); // main tracks dev: not to the remote's main
-        expect(push('-c', 'push.default=nothing').status).toBe(128);
-        git(work, 'checkout', '-q', '--no-track', '-b', 'topic');
-        expect(push()).toMatchObject({ status: 0, stderr: expect.stringContaining('topic -> topic') });
-        expect(push('-c', 'push.default=nothing').status).toBe(128);
+        expect(effective(join(denied, 's'), [join(denied, '.git', 'config')])).toEqual(['', '']);
     });
 
     it('takes a file that only shares the name for no repository', () => {
@@ -242,24 +223,29 @@ describe.skipIf(!hasGit || !linux)('gitSettingsForDenies', () => {
 
         for (const [path, elsewhere] of [[main, linked], [linked, main]] as const) {
             const gitmodules = join(path, '.gitmodules');
-            expect(effective(path, [])).toEqual(['', '', '']);
-            expect(effective(path, [gitmodules])).toEqual(['', '', 'false']);
-            expect(effective(elsewhere, [gitmodules])).toEqual(['', '', '']);
+            expect(effective(path, [])).toEqual(['', '']);
+            expect(effective(path, [gitmodules])).toEqual(['', 'false']);
+            expect(effective(elsewhere, [gitmodules])).toEqual(['', '']);
             mountPointFile(gitmodules); // another sandbox's
-            expect(effective(path, [gitmodules])).toEqual(['', '', 'false']);
+            expect(effective(path, [gitmodules])).toEqual(['', 'false']);
             rmSync(gitmodules, { force: true });
             writeFileSync(gitmodules, '[submodule "s"]\n');
-            expect(effective(path, [gitmodules])).toEqual(['', '', '']);
+            expect(effective(path, [gitmodules])).toEqual(['', '']);
             rmSync(gitmodules);
         }
 
-        // A `.git` file may end in a slash, which in an includeIf would mean "anything below".
-        writeFileSync(join(linked, '.git'), `gitdir: ${join(main, '.git', 'worktrees', 'linked')}/\n`);
-        expect(effective(linked, [join(linked, '.gitmodules')])).toEqual(['', '', 'false']);
+        // In an includeIf a trailing slash would mean "anything below", and git compares real paths.
+        symlinkSync(join(main, '.git', 'worktrees'), join(root, 'alias'));
+        writeFileSync(join(linked, '.git'), `gitdir: ${join(root, 'alias', 'linked')}/\n`);
+        expect(effective(linked, [join(linked, '.gitmodules')])).toEqual(['', 'false']);
+        for (const target of ['/', join(root, 'nowhere'), `/${'x'.repeat(200_000)}`, '/a\0b']) {
+            writeFileSync(join(linked, '.git'), `gitdir: ${target}\n`);
+            expect(gitSettingsForDenies([join(linked, '.gitmodules')])).toEqual([]);
+        }
 
         // The file is gone, a submodule's repository is not.
         mkdirSync(join(main, '.git', 'modules'));
-        expect(effective(main, [join(main, '.gitmodules')])).toEqual(['', '', '']);
+        expect(effective(main, [join(main, '.gitmodules')])).toEqual(['', '']);
     });
 });
 

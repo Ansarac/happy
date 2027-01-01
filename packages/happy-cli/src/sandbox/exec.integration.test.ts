@@ -289,13 +289,18 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
 
     describe('mount points in a git workspace', () => {
         const names = ['.bashrc', '.bash_profile', '.zshrc', '.profile', '.gitconfig', '.gitmodules', '.mcp.json', '.ripgreprc', '.vscode', '.idea', '.env'];
+        // Neither the developer's git configuration nor their language decides the outcome.
+        const hermetic = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' };
         let repo: string;
+        const git = (...args: string[]) => {
+            const result = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...hermetic } });
+            expect(result).toMatchObject({ status: 0, stderr: '' });
+        };
 
         beforeAll(() => {
             repo = join(root, 'repo');
             mkdirSync(repo);
-            const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo, encoding: 'utf8' });
-            git('init', '-q');
+            git('init', '-q', '-b', 'main');
             writeFileSync(join(repo, 'a'), 'a');
             git('add', 'a');
             git('commit', '-qm', 'init');
@@ -325,29 +330,26 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
         }, 60_000);
 
-        // Neither the developer's git configuration nor their language decides the outcome.
         const gitIn = (script: string) => spawnSync(
             process.execPath,
             ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c',
-                `set -e; export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C; ${script}`],
+                `set -e; export ${Object.entries(hermetic).map(([name, value]) => `${name}=${value}`).join(' ')}; ${script}`],
             { env, encoding: 'utf8', timeout: 60_000 },
         );
 
-        it('git fetches, branches and pushes despite the denied .gitmodules and .git/config', () => {
-            expect(spawnSync('git', ['clone', '-q', '--bare', repo, join(repo, '.git', 'remote.git')]).status).toBe(0);
-            expect(spawnSync('git', ['remote', 'add', 'origin', join(repo, '.git', 'remote.git')], { cwd: repo }).status).toBe(0);
-            const branched = gitIn('git fetch -q; git checkout -q -b topic "$(git for-each-ref --format="%(refname:short)" refs/remotes/origin | head -1)"');
-            expect(branched.stderr).toBe('');
-            expect(branched.status).toBe(0);
-            const pushed = gitIn('git push -q; git rev-parse -q --verify origin/topic');
-            expect(pushed.status).toBe(0);
+        it('git fetches, pulls and branches without tripping over the denied .gitmodules and .git/config', () => {
+            git('clone', '-q', '--bare', '.', '.git/remote.git');
+            git('remote', 'add', 'origin', join(repo, '.git', 'remote.git'));
+            const result = gitIn('git fetch -q; git pull -q origin main; git checkout -q -b topic origin/main; git push -q origin topic; git rev-parse -q --verify origin/topic');
+            expect(result.stderr).toBe('');
+            expect(result.status).toBe(0);
         }, 60_000);
 
         it('a repository whose .git/config is writable still saves the upstream of a new branch', () => {
-            const result = gitIn('git clone -q . clone; cd clone; git checkout -q -b topic2 "origin/$(git branch --show-current)"; git config --get branch.topic2.merge');
+            const result = gitIn('git clone -q . clone; cd clone; git checkout -q -b topic2 origin/main; git config --get branch.topic2.merge');
             rmSync(join(repo, 'clone'), { recursive: true, force: true });
             expect(result.stderr).toBe('');
-            expect(result.stdout).toMatch(/refs\/heads\/\S+\n$/);
+            expect(result.stdout).toMatch(/refs\/heads\/main\n$/);
             expect(result.status).toBe(0);
         }, 60_000);
 

@@ -31,6 +31,7 @@ import {
     mkdtempSync,
     readFileSync,
     readdirSync,
+    realpathSync,
     renameSync,
     rmSync,
     rmdirSync,
@@ -256,8 +257,8 @@ const GITMODULES_DENIED_SETTINGS = join(projectPath(), 'scripts', 'sandbox-git',
 
 /** `includeIf.gitdir:` keys apply `file` where the git directory is `gitDir` (`suffix`: a pattern below it). */
 function includeForGitDir(gitDir: string, file: string, suffix = ''): Array<[key: string, value: string]> {
-    // With a newline in a key git refuses to run at all, with a NUL in the environment nothing starts.
-    return /[\n\0]/.test(gitDir) ? [] : [[`includeIf.gitdir:${gitDir.replace(/[\\*?[\]]/g, '\\$&')}${suffix}.path`, file]];
+    // A newline cannot stand in a key: git would refuse to run at all.
+    return gitDir.includes('\n') ? [] : [[`includeIf.gitdir:${gitDir.replace(/[\\*?[\]]/g, '\\$&')}${suffix}.path`, file]];
 }
 
 /**
@@ -267,8 +268,8 @@ function includeForGitDir(gitDir: string, file: string, suffix = ''): Array<[key
  *
  * `.git/config` is read-only, because git runs what it names (core.hooksPath, core.fsmonitor ...)
  * outside the sandbox too. A branch's upstream can therefore never be saved: do not try on
- * `checkout -b x origin/main`, and let a plain `git push` of a branch without one go to the same name.
- * (That push, `push -u`, `checkout --track` and `branch -D` still print the error; all do their work.)
+ * `checkout -b x origin/main`. (`push -u`, `checkout --track` and `branch -D` still print the error;
+ * all do their work.)
  *
  * An absent `.gitmodules` is denied with a bind of /dev/null, which git cannot open: every fetch and
  * pull warns. Without a submodule's repository in `modules` there is nothing to recurse into, so tell
@@ -303,11 +304,12 @@ function hasContent(path: string): boolean {
     }
 }
 
-/** The git directory of the working tree rooted at `root`, or undefined when it is not the root of one. */
+/** The real git directory of the working tree rooted at `root`, or undefined when there is none: a `.git` file can say anything. */
 function gitDirOf(root: string): string | undefined {
     const dotGit = join(root, '.git');
     try {
-        return lstatSync(dotGit).isFile() ? gitDirFromFile(dotGit) : dotGit;
+        const gitDir = realpathSync(lstatSync(dotGit).isFile() ? gitDirFromFile(dotGit) ?? '' : dotGit);
+        return lexists(join(gitDir, 'HEAD')) ? gitDir : undefined;
     } catch {
         return undefined;
     }
