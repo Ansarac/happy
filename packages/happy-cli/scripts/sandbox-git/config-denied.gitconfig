@@ -1,0 +1,5 @@
+# For a repository whose config file the Happy sandbox makes read-only (see src/sandbox/mountLitter.ts):
+# an upstream can never be saved, so do not try. Nothing about push here: where a branch without one
+# should go (the remote of an earlier `push -u`, say) is not known, and git rightly refuses.
+[branch]
+	autoSetupMerge = false

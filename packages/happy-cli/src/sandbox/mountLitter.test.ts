@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,13 +8,14 @@ import {
     absentChain,
     excludeLinesFor,
     gitExcludePattern,
+    gitSettingsForDenies,
     isOwnerAlive,
     processStartTime,
     removeIfMountPoint,
     shellWords,
     startMountLitterTracker,
     sweepStaleMountPoints,
-    withGitExcludesFile,
+    withGitConfig,
     wrappedBindDestinations,
 } from './mountLitter';
 
@@ -150,15 +151,15 @@ describe('excludeLinesFor', () => {
     });
 });
 
-describe('withGitExcludesFile', () => {
+describe('withGitConfig', () => {
     it('adds the setting and the count', () => {
-        expect(withGitExcludesFile({ A: '1' }, '/x/excludes')).toEqual({
+        expect(withGitConfig({ A: '1' }, [['core.excludesFile', '/x/excludes']])).toEqual({
             A: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: '/x/excludes',
         });
     });
 
     it('appends to GIT_CONFIG_* the caller set instead of clobbering them', () => {
-        expect(withGitExcludesFile({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: '1', GIT_CONFIG_KEY_1: 'c.d', GIT_CONFIG_VALUE_1: '2' }, '/x')).toEqual({
+        expect(withGitConfig({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: '1', GIT_CONFIG_KEY_1: 'c.d', GIT_CONFIG_VALUE_1: '2' }, [['core.excludesFile', '/x']])).toEqual({
             GIT_CONFIG_COUNT: '3',
             GIT_CONFIG_KEY_0: 'a.b', GIT_CONFIG_VALUE_0: '1', GIT_CONFIG_KEY_1: 'c.d', GIT_CONFIG_VALUE_1: '2',
             GIT_CONFIG_KEY_2: 'core.excludesFile', GIT_CONFIG_VALUE_2: '/x',
@@ -166,8 +167,85 @@ describe('withGitExcludesFile', () => {
     });
 
     it('leaves an explicit GIT_CONFIG_COUNT=0 opt-out and a bogus count alone', () => {
-        expect(withGitExcludesFile({ GIT_CONFIG_COUNT: '0' }, '/x')).toEqual({ GIT_CONFIG_COUNT: '0' });
-        expect(withGitExcludesFile({ GIT_CONFIG_COUNT: 'many' }, '/x')).toEqual({ GIT_CONFIG_COUNT: 'many' });
+        expect(withGitConfig({ GIT_CONFIG_COUNT: '0' }, [['core.excludesFile', '/x']])).toEqual({ GIT_CONFIG_COUNT: '0' });
+        expect(withGitConfig({ GIT_CONFIG_COUNT: 'many' }, [['core.excludesFile', '/x']])).toEqual({ GIT_CONFIG_COUNT: 'many' });
+    });
+});
+
+describe.skipIf(!hasGit || !linux)('gitSettingsForDenies', () => {
+    const git = (cwd: string, ...args: string[]) => {
+        const result = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' });
+        expect(result).toMatchObject({ status: 0, stderr: '' });
+        return result.stdout.trim();
+    };
+    /** What git, run in `cwd`, makes of the settings for these denies: [autoSetupMerge, recurseSubmodules]. */
+    const effective = (cwd: string, denied: string[]) => ['branch.autoSetupMerge', 'fetch.recurseSubmodules'].map((key) => {
+        const result = spawnSync('git', ['config', '--get', key], { cwd, encoding: 'utf8', env: withGitConfig({ ...process.env } as Record<string, string>, gitSettingsForDenies(denied)) });
+        expect(result).toMatchObject({ status: result.stdout ? 0 : 1, stderr: '' }); // 1: unset
+        return result.stdout.trim();
+    });
+    const repo = (name: string) => {
+        const path = join(root, name);
+        mkdirSync(path);
+        git(path, 'init', '-q');
+        git(path, 'commit', '-q', '--allow-empty', '-m', 'init');
+        return path;
+    };
+
+    it('fits only the repository whose config is denied, its subdirectories and linked worktrees', () => {
+        const denied = repo('a [b] *c');
+        const other = repo('a b c');
+        mkdirSync(join(denied, 'sub'));
+        git(denied, 'worktree', 'add', '-q', join(root, 'linked'));
+        const denies = [join(denied, '.git', 'hooks'), join(denied, '.git', 'config')];
+
+        for (const cwd of [denied, join(denied, 'sub'), join(root, 'linked')]) {
+            expect(effective(cwd, denies)).toEqual(['false', '']);
+        }
+        expect(effective(other, denies)).toEqual(['', '']);
+    });
+
+    it('leaves a submodule of it alone: its config is its own and writable', () => {
+        const denied = repo('super');
+        mkdirSync(join(denied, '.git', 'modules'));
+        git(denied, 'init', '-q', '--separate-git-dir', join(denied, '.git', 'modules', 's'), 's');
+        expect(effective(join(denied, 's'), [join(denied, '.git', 'config')])).toEqual(['', '']);
+    });
+
+    it('takes a file that only shares the name for no repository', () => {
+        expect(gitSettingsForDenies([join(root, 'config'), join(root, '.gitmodules')])).toEqual([]);
+    });
+
+    it('turns submodule recursion off only where an absent .gitmodules is denied', () => {
+        const main = repo('main');
+        const linked = join(root, 'linked');
+        git(main, 'worktree', 'add', '-q', linked);
+
+        for (const [path, elsewhere] of [[main, linked], [linked, main]] as const) {
+            const gitmodules = join(path, '.gitmodules');
+            expect(effective(path, [])).toEqual(['', '']);
+            expect(effective(path, [gitmodules])).toEqual(['', 'false']);
+            expect(effective(elsewhere, [gitmodules])).toEqual(['', '']);
+            mountPointFile(gitmodules); // another sandbox's
+            expect(effective(path, [gitmodules])).toEqual(['', 'false']);
+            rmSync(gitmodules, { force: true });
+            writeFileSync(gitmodules, '[submodule "s"]\n');
+            expect(effective(path, [gitmodules])).toEqual(['', '']);
+            rmSync(gitmodules);
+        }
+
+        // In an includeIf a trailing slash would mean "anything below", and git compares real paths.
+        symlinkSync(join(main, '.git', 'worktrees'), join(root, 'alias'));
+        writeFileSync(join(linked, '.git'), `gitdir: ${join(root, 'alias', 'linked')}/\n`);
+        expect(effective(linked, [join(linked, '.gitmodules')])).toEqual(['', 'false']);
+        for (const target of ['/', join(root, 'nowhere'), `/${'x'.repeat(200_000)}`, '/a\0b']) {
+            writeFileSync(join(linked, '.git'), `gitdir: ${target}\n`);
+            expect(gitSettingsForDenies([join(linked, '.gitmodules')])).toEqual([]);
+        }
+
+        // The file is gone, a submodule's repository is not.
+        mkdirSync(join(main, '.git', 'modules'));
+        expect(effective(main, [join(main, '.gitmodules')])).toEqual(['', '']);
     });
 });
 

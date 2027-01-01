@@ -31,6 +31,7 @@ import {
     mkdtempSync,
     readFileSync,
     readdirSync,
+    realpathSync,
     renameSync,
     rmSync,
     rmdirSync,
@@ -39,7 +40,9 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
+import { gitDirFromFile } from './gitWorktree';
 
 /** Where the records live, relative to the Happy home (unreadable and unwritable inside the sandbox). */
 export const MOUNT_POINT_STATE_DIR_NAME = 'sandbox-mount-points';
@@ -220,12 +223,12 @@ export function excludeLinesFor(paths: readonly string[], exists: (path: string)
 }
 
 /**
- * Append `core.excludesFile=<file>` to the git configuration carried by GIT_CONFIG_COUNT /
+ * Append settings to the git configuration carried by GIT_CONFIG_COUNT /
  * GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n, continuing the numbering of what is already there.
  * `GIT_CONFIG_COUNT=0` is an explicit opt-out of environment git configuration (the runtime reads it
  * so too) and an unparsable count is git's to complain about: both are left alone.
  */
-export function withGitExcludesFile(env: Record<string, string>, file: string): Record<string, string> {
+export function withGitConfig(env: Record<string, string>, settings: ReadonlyArray<readonly [key: string, value: string]>): Record<string, string> {
     const raw = env.GIT_CONFIG_COUNT;
     let count = 0;
     if (raw !== undefined) {
@@ -234,12 +237,82 @@ export function withGitExcludesFile(env: Record<string, string>, file: string): 
         }
         count = Number.parseInt(raw, 10);
     }
-    return {
-        ...env,
-        [`GIT_CONFIG_KEY_${count}`]: 'core.excludesFile',
-        [`GIT_CONFIG_VALUE_${count}`]: file,
-        GIT_CONFIG_COUNT: String(count + 1),
-    };
+    const result = { ...env };
+    for (const [key, value] of settings) {
+        result[`GIT_CONFIG_KEY_${count}`] = key;
+        result[`GIT_CONFIG_VALUE_${count}`] = value;
+        count += 1;
+    }
+    result.GIT_CONFIG_COUNT = String(count);
+    return result;
+}
+
+/**
+ * Settings for a repository whose config is denied, and for one whose absent .gitmodules is. Shipped
+ * with the package rather than written to the temp dir, where another sandboxed session could put
+ * `core.fsmonitor` in them.
+ */
+const CONFIG_DENIED_SETTINGS = join(projectPath(), 'scripts', 'sandbox-git', 'config-denied.gitconfig');
+const GITMODULES_DENIED_SETTINGS = join(projectPath(), 'scripts', 'sandbox-git', 'gitmodules-denied.gitconfig');
+
+/** `includeIf.gitdir:` keys apply `file` where the git directory is `gitDir` (`suffix`: a pattern below it). */
+function includeForGitDir(gitDir: string, file: string, suffix = ''): Array<[key: string, value: string]> {
+    // A newline cannot stand in a key: git would refuse to run at all.
+    return gitDir.includes('\n') ? [] : [[`includeIf.gitdir:${gitDir.replace(/[\\*?[\]]/g, '\\$&')}${suffix}.path`, file]];
+}
+
+/**
+ * Settings that keep git from tripping over two denies the sandbox needs, each only for the
+ * repositories it is in force for: in any other (a clone in /tmp) git works as it always does.
+ * `destinations` are the bind destinations of the wrapped command, i.e. what the runtime denied.
+ *
+ * `.git/config` is read-only, because git runs what it names (core.hooksPath, core.fsmonitor ...)
+ * outside the sandbox too. A branch's upstream can therefore never be saved: do not try on
+ * `checkout -b x origin/main`. (`push -u`, `checkout --track` and `branch -D` still print the error;
+ * all do their work.)
+ *
+ * An absent `.gitmodules` is denied with a bind of /dev/null, which git cannot open: every fetch and
+ * pull warns. Without a submodule's repository in `modules` there is nothing to recurse into, so tell
+ * fetch not to look.
+ */
+export function gitSettingsForDenies(destinations: readonly string[]): Array<[key: string, value: string]> {
+    const settings: Array<[string, string]> = [];
+    for (const destination of destinations) {
+        const directory = dirname(destination);
+        if (basename(destination) === 'config' && lexists(join(directory, 'HEAD'))) {
+            // Its linked worktrees share the config; submodules (`modules/<name>`) have their own.
+            settings.push(
+                ...includeForGitDir(directory, CONFIG_DENIED_SETTINGS),
+                ...includeForGitDir(directory, CONFIG_DENIED_SETTINGS, '/worktrees/*'),
+            );
+        } else if (basename(destination) === '.gitmodules' && !hasContent(destination)) {
+            const gitDir = gitDirOf(directory);
+            if (gitDir && !lexists(join(gitDir, 'modules'))) {
+                settings.push(...includeForGitDir(gitDir, GITMODULES_DENIED_SETTINGS));
+            }
+        }
+    }
+    return settings;
+}
+
+/** False for an absent file and for an empty one: the mount point of another live sandbox in the same tree. */
+function hasContent(path: string): boolean {
+    try {
+        return lstatSync(path).size > 0;
+    } catch {
+        return false;
+    }
+}
+
+/** The real git directory of the working tree rooted at `root`, or undefined when there is none: a `.git` file can say anything. */
+function gitDirOf(root: string): string | undefined {
+    const dotGit = join(root, '.git');
+    try {
+        const gitDir = realpathSync(lstatSync(dotGit).isFile() ? gitDirFromFile(dotGit) ?? '' : dotGit);
+        return lexists(join(gitDir, 'HEAD')) ? gitDir : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -426,7 +499,7 @@ function writeFileAtomic(file: string, content: string, mode: number): void {
 export interface MountLitterTracker {
     /** Call with every wrapped command before it is run: records and excludes the mount points it will create. */
     noteWrapped(wrapped: string): void;
-    /** Environment for the wrapped command with git pointed at the excludes file (appended to GIT_CONFIG_*). */
+    /** Environment for the command wrapped last, with git pointed at the excludes file and fitted to the denies (appended to GIT_CONFIG_*). */
     withGitEnv(env: Record<string, string>): Record<string, string>;
     /** After the runtime cleaned up: remove what is left and forget the session. */
     finish(): void;
@@ -479,6 +552,7 @@ export function startMountLitterTracker(sessionPath: string, options: MountLitte
     const stateFile = join(stateDir, `${pid}.json`);
     const owned: string[] = [];
     let ownedTops = new Set<string>();
+    let denySettings: Array<[key: string, value: string]> = [];
 
     const writeState = (): void => {
         if (!stateReady) {
@@ -520,7 +594,9 @@ export function startMountLitterTracker(sessionPath: string, options: MountLitte
         noteWrapped: (wrapped) => {
             try {
                 let changed = false;
-                for (const destination of wrappedBindDestinations(wrapped)) {
+                const destinations = wrappedBindDestinations(wrapped);
+                denySettings = gitSettingsForDenies(destinations);
+                for (const destination of destinations) {
                     const chain = absentChain(destination);
                     if (chain.length === 0) {
                         continue;
@@ -542,7 +618,10 @@ export function startMountLitterTracker(sessionPath: string, options: MountLitte
                 logger.warn('[SANDBOX] Cannot track sandbox mount points', error);
             }
         },
-        withGitEnv: (env) => (excludesFile ? withGitExcludesFile(env, excludesFile) : env),
+        withGitEnv: (env) => withGitConfig(env, [
+            ...(excludesFile ? [['core.excludesFile', excludesFile] as const] : []),
+            ...denySettings,
+        ]),
         finish: () => {
             try {
                 const others = new Set(
