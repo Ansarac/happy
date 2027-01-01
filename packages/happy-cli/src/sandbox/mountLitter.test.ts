@@ -172,18 +172,63 @@ describe('withGitConfig', () => {
     });
 });
 
-describe('gitSettingsForDenies', () => {
-    const keys = (path: string) => gitSettingsForDenies(path).map(([key]) => key);
+describe.skipIf(!hasGit)('gitSettingsForDenies', () => {
+    const git = (cwd: string, ...args: string[]) => {
+        const result = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' });
+        expect(result.stderr).toBe('');
+        return result.stdout.trim();
+    };
+    /** What git, run in `cwd`, makes of the settings for these denies: [autoSetupMerge, push.default, recurseSubmodules]. */
+    const effective = (cwd: string, denied: string[]) => ['branch.autoSetupMerge', 'push.default', 'fetch.recurseSubmodules'].map((key) =>
+        spawnSync('git', ['config', '--get', key], { cwd, encoding: 'utf8', env: withGitConfig({ ...process.env } as Record<string, string>, gitSettingsForDenies(denied)) }).stdout.trim());
+    const repo = (name: string) => {
+        const path = join(root, name);
+        mkdirSync(path);
+        git(path, 'init', '-q');
+        git(path, 'commit', '-q', '--allow-empty', '-m', 'init');
+        return path;
+    };
 
-    it('turns submodule recursion off only in a repository without submodules', () => {
-        expect(keys(root)).toEqual(['branch.autoSetupMerge', 'push.default']);
-        mkdirSync(join(root, '.git'));
-        expect(keys(root)).toContain('fetch.recurseSubmodules');
-        mountPointFile(join(root, '.gitmodules')); // another sandbox's
-        expect(keys(root)).toContain('fetch.recurseSubmodules');
-        rmSync(join(root, '.gitmodules'), { force: true });
-        writeFileSync(join(root, '.gitmodules'), '[submodule "s"]\n');
-        expect(keys(root)).not.toContain('fetch.recurseSubmodules');
+    it('fits only the repository whose config is denied, its subdirectories and linked worktrees', () => {
+        const denied = repo('a [b] *c');
+        const other = repo('a b c');
+        mkdirSync(join(denied, 'sub'));
+        git(denied, 'worktree', 'add', '-q', join(root, 'linked'));
+        const denies = [join(denied, '.git', 'hooks'), join(denied, '.git', 'config')];
+
+        for (const cwd of [denied, join(denied, 'sub'), join(root, 'linked')]) {
+            expect(effective(cwd, denies)).toEqual(['false', 'current', '']);
+        }
+        expect(effective(other, denies)).toEqual(['', '', '']);
+    });
+
+    it('leaves a submodule of it alone: its config is its own and writable', () => {
+        const denied = repo('super');
+        mkdirSync(join(denied, '.git', 'modules'));
+        git(denied, 'init', '-q', '--separate-git-dir', join(denied, '.git', 'modules', 's'), 's');
+        expect(effective(join(denied, 's'), [join(denied, '.git', 'config')])).toEqual(['', '', '']);
+    });
+
+    it('takes a file that only shares the name for no repository', () => {
+        expect(gitSettingsForDenies([join(root, 'config'), join(root, '.gitmodules')])).toEqual([]);
+    });
+
+    it('turns submodule recursion off only where an absent .gitmodules is denied', () => {
+        const main = repo('main');
+        const linked = join(root, 'linked');
+        git(main, 'worktree', 'add', '-q', linked);
+
+        for (const [path, elsewhere] of [[main, linked], [linked, main]] as const) {
+            const gitmodules = join(path, '.gitmodules');
+            expect(effective(path, [])).toEqual(['', '', '']);
+            expect(effective(path, [gitmodules])).toEqual(['', '', 'false']);
+            expect(effective(elsewhere, [gitmodules])).toEqual(['', '', '']);
+            mountPointFile(gitmodules); // another sandbox's
+            expect(effective(path, [gitmodules])).toEqual(['', '', 'false']);
+            rmSync(gitmodules, { force: true });
+            writeFileSync(gitmodules, '[submodule "s"]\n');
+            expect(effective(path, [gitmodules])).toEqual(['', '', '']);
+        }
     });
 });
 
@@ -358,7 +403,7 @@ describe('startMountLitterTracker', () => {
         writeFileSync(join(root, 'file'), '');
         const tracker = startMountLitterTracker(root, { stateDir: join(root, 'file', 'state') });
         expect(() => tracker.noteWrapped(`bwrap --ro-bind /dev/null ${join(root, 'x')} -- true`)).not.toThrow();
-        expect(tracker.withGitEnv({}).GIT_CONFIG_COUNT).toBe('3');
+        expect(tracker.withGitEnv({}).GIT_CONFIG_COUNT).toBe('1');
         tracker.finish();
     });
 });

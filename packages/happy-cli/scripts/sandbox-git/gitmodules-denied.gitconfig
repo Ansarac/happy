@@ -1,0 +1,4 @@
+# For a repository without submodules whose absent .gitmodules the Happy sandbox masks with /dev/null
+# (see src/sandbox/mountLitter.ts): git cannot open the mask, so do not look.
+[fetch]
+	recurseSubmodules = false

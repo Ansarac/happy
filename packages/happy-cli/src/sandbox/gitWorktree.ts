@@ -73,7 +73,7 @@ function findDotGit(start: string): { path: string; isFile: boolean } | undefine
 }
 
 /** `gitdir: <path>` of a `.git` file, resolved against the file's directory. */
-function gitDirFromFile(dotGitFile: string): string | undefined {
+export function gitDirFromFile(dotGitFile: string): string | undefined {
     const match = /^gitdir:\s*(.+?)\s*$/m.exec(readText(dotGitFile) ?? '');
     if (!match) {
         return undefined;

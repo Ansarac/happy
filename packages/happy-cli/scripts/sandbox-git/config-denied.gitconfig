@@ -1,0 +1,6 @@
+# For a repository whose config file the Happy sandbox makes read-only (see src/sandbox/mountLitter.ts):
+# an upstream can never be saved, so do not try, and push a branch to the one of the same name.
+[branch]
+	autoSetupMerge = false
+[push]
+	default = current

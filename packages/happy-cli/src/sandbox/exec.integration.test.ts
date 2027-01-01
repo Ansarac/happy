@@ -338,6 +338,19 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
             expect(result.status).toBe(0);
         }, 60_000);
 
+        it('a repository whose .git/config is writable still saves the upstream of a new branch', () => {
+            const result = spawnSync(
+                process.execPath,
+                ['--no-warnings', '--no-deprecation', cli, 'sandbox', 'exec', '--agent', 'exec', '--cwd', repo, '--', 'sh', '-c',
+                    'set -e; git clone -q . clone; cd clone; git checkout -q -b topic2 "origin/$(git branch --show-current)"; git config --get branch.topic2.merge'],
+                { env, encoding: 'utf8', timeout: 60_000 },
+            );
+            rmSync(join(repo, 'clone'), { recursive: true, force: true });
+            expect(result.stderr).toBe('');
+            expect(result.stdout).toMatch(/refs\/heads\/\S+\n$/);
+            expect(result.status).toBe(0);
+        }, 60_000);
+
         it('removes what a killed `sandbox exec` left on the next start, and only that', async () => {
             const marker = `sandbox-litter-test-${Math.random().toString(36).slice(2)}`;
             const child = spawn(
