@@ -5,7 +5,7 @@
  * Skipped unless bwrap, socat and rg are installed and the host passes the preflight.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -374,6 +374,10 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 // nothing removed them: the owner is dead
                 expect(present()).toEqual(expect.arrayContaining(['.bashrc', '.env', '.vscode']));
                 expect(existsSync(join(happyHome, 'sandbox-mount-points', `${trackedPid}.json`))).toBe(true);
+                const record = JSON.parse(readFileSync(join(happyHome, 'sandbox-mount-points', `${trackedPid}.json`), 'utf8'));
+                expect(record.bridgeSockets).toHaveLength(1);
+                const bridge = () => spawnSync('pgrep', ['-f', `UNIX-LISTEN:${record.bridgeSockets[0]}`], { encoding: 'utf8' }).stdout;
+                expect(bridge()).not.toBe('');
                 // a file of the user's own, not 0444 and not recorded, must survive
                 writeFileSync(join(repo, 'empty.txt'), '');
 
@@ -386,6 +390,7 @@ describe.skipIf(!supported)('happy sandbox exec around a pi-like child', () => {
                 expect(next.stdout.split('---\n')[1]).toBe('?? empty.txt\n');
                 expect(present()).toEqual([]);
                 expect(existsSync(join(repo, 'empty.txt'))).toBe(true);
+                await vi.waitFor(() => expect(bridge()).toBe(''));
                 expect(readdirSync(join(happyHome, 'sandbox-mount-points'))).toEqual([]);
             } finally {
                 spawnSync('pkill', ['-f', marker]);

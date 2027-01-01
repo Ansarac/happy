@@ -60,6 +60,12 @@ export function getLinuxGlobPatternWarnings(): string[] {
     return SandboxManager.getLinuxGlobPatternWarnings();
 }
 
+/** Unix sockets of the `socat` processes that lead from the Linux sandbox to this process's proxy. Only meaningful after initialize. */
+export function getLinuxBridgeSockets(): string[] {
+    const sockets = [SandboxManager.getLinuxHttpSocketPath(), SandboxManager.getLinuxSocksSocketPath()];
+    return [...new Set(sockets.filter((socket) => socket !== undefined))];
+}
+
 /**
  * The inner shell is `sh`, not the runtime's default bash: a non-interactive
  * bash whose stdin is a socket (every node pipe is one) sources ~/.bashrc,
